@@ -1,0 +1,216 @@
+mod commands;
+
+use commands::AppState;
+use git_core::GitRunner;
+use serde::Serialize;
+use std::path::PathBuf;
+use std::sync::Arc;
+use storage::Storage;
+use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use workspace::WorkspaceManager;
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StaleSummaryEvent {
+    worktree_id: String,
+    degraded: Option<String>,
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let env_data_dir = std::env::var_os("REBASED_LITE_DATA_DIR").map(PathBuf::from);
+            let data_dir = match env_data_dir.clone() {
+                Some(dir) => dir,
+                None => app.path().app_data_dir()?,
+            };
+            std::fs::create_dir_all(&data_dir)?;
+
+            let db_path = data_dir.join("state.sqlite3");
+            let storage = Storage::open(&db_path)?;
+
+            let app_handle = app.handle().clone();
+            let on_stale = Arc::new(move |worktree_id: &str, degraded: Option<String>| {
+                let _ = app_handle.emit(
+                    "repo-summary-stale",
+                    StaleSummaryEvent {
+                        worktree_id: worktree_id.to_string(),
+                        degraded,
+                    },
+                );
+            });
+
+            let workspace = Arc::new(WorkspaceManager::new(storage, GitRunner::new(), on_stale)?);
+
+            // Optional headless/benchmark seed list without touching repository directories.
+            if let Some(seed_file) = std::env::var_os("REBASED_LITE_SEED_REPOS_FILE") {
+                if let Ok(content) = std::fs::read_to_string(seed_file) {
+                    let mut seeded_ids = Vec::new();
+                    for line in content.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                        if let Ok(rec) = workspace.add_repository(std::path::Path::new(line), true) {
+                            seeded_ids.push(rec.worktree_id);
+                        }
+                    }
+                    if std::env::var_os("REBASED_LITE_BENCH_VISIT_ALL").as_deref() == Some(std::ffi::OsStr::new("1")) {
+                        tauri::async_runtime::block_on(async {
+                            for id in &seeded_ids {
+                                let _ = workspace.refresh_snapshot(id, workspace::TaskPriority::Background).await;
+                            }
+                        });
+                    }
+                    if let Some(first_id) = seeded_ids.first() {
+                        let _ = workspace.focus_repo(first_id);
+                    }
+                }
+            }
+
+            app.manage(AppState { workspace });
+
+            let mut win_builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+                .title("Rebased Lite")
+                .inner_size(1360.0, 840.0)
+                .min_inner_size(960.0, 600.0);
+
+            if let Some(dir) = env_data_dir {
+                let webview_dir = dir.join("webview");
+                std::fs::create_dir_all(&webview_dir)?;
+                win_builder = win_builder.data_directory(webview_dir);
+            }
+
+            win_builder.build()?;
+            Ok(())
+        })
+        .invoke_handler(command_handler())
+        .run(tauri::generate_context!())
+        .expect("error while running Rebased Lite");
+}
+
+fn command_handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static {
+    tauri::generate_handler![
+        commands::open_workspace,
+        commands::list_repositories,
+        commands::add_repository,
+        commands::init_repository,
+        commands::clone_repository,
+        commands::remove_repository,
+        commands::trust_repository,
+        commands::toggle_favorite,
+        commands::set_live_watch,
+        commands::focus_repo,
+        commands::refresh_snapshot,
+        commands::read_status,
+        commands::read_snapshot_detail,
+        commands::relocate_repository,
+        commands::expand_untracked_dir,
+        commands::read_log,
+        commands::read_log_next_page,
+        commands::read_commit_detail,
+        commands::read_diff,
+        commands::list_branches,
+        commands::create_branch,
+        commands::checkout_branch,
+        commands::checkout_remote_branch,
+        commands::rename_branch,
+        commands::list_remotes,
+        commands::add_remote,
+        commands::remove_remote,
+        commands::set_remote_url,
+        commands::fetch_single_repo,
+        commands::resolve_revision,
+        commands::compare_revisions,
+        commands::stage_paths,
+        commands::stage_tracked_only,
+        commands::stage_all,
+        commands::unstage_paths,
+        commands::stage_hunk,
+        commands::unstage_hunk,
+        commands::stage_lines,
+        commands::unstage_lines,
+        commands::revert_working_paths,
+        commands::merge_ref,
+        commands::rebase_onto,
+        commands::cherry_pick_commit,
+        commands::revert_commit,
+        commands::continue_ongoing_op,
+        commands::skip_ongoing_op,
+        commands::abort_ongoing_op,
+        commands::read_conflict_sides,
+        commands::resolve_conflict,
+        commands::list_stashes,
+        commands::stash_save,
+        commands::stash_apply,
+        commands::stash_pop,
+        commands::stash_drop,
+        commands::list_shelves,
+        commands::preview_shelf,
+        commands::shelve_changes,
+        commands::unshelve,
+        commands::delete_shelf,
+        commands::list_changelists,
+        commands::create_changelist,
+        commands::rename_changelist,
+        commands::delete_changelist,
+        commands::assign_paths_to_changelist,
+        commands::list_tags,
+        commands::create_tag,
+        commands::delete_tag,
+        commands::push_tag,
+        commands::delete_local_branch,
+        commands::read_file_history,
+        commands::read_file_blame,
+        commands::preview_reset,
+        commands::reset_to_commit,
+        commands::uncommit_head,
+        commands::plan_interactive_rebase,
+        commands::execute_interactive_rebase,
+        commands::reword_commit,
+        commands::create_fixup_commit,
+        commands::find_cherry_picked_oids,
+        commands::list_worktrees,
+        commands::add_worktree,
+        commands::remove_worktree,
+        commands::set_worktree_lock,
+        commands::prune_worktrees,
+        commands::inspect_repo_capabilities,
+        commands::unshallow_repo,
+        commands::update_submodules,
+        commands::set_sparse_checkout,
+        commands::read_exclude_file,
+        commands::write_exclude_file,
+        commands::list_tree_at_revision,
+        commands::read_blob_at_revision,
+        commands::read_block_history,
+        commands::read_combined_diffs,
+        commands::stage_intent_to_add,
+        commands::stash_clear,
+        commands::create_patch,
+        commands::apply_patch_text,
+        commands::import_patch_to_shelf,
+        commands::rename_shelf,
+        commands::set_default_changelist,
+        commands::read_gpg_config,
+        commands::write_gpg_config,
+        commands::get_remote_review_url,
+        commands::launch_external_diff,
+        commands::open_external_url,
+        commands::plan_operation,
+        commands::execute_plan,
+        commands::cancel_task,
+        commands::save_view_state,
+        commands::save_draft,
+        commands::load_draft,
+        commands::list_commit_message_history,
+        commands::list_operation_logs,
+        commands::reveal_in_file_manager,
+        commands::get_settings,
+        commands::update_settings,
+        commands::check_recovery,
+        commands::apply_recovery,
+        commands::dismiss_recovery,
+        commands::get_diagnostics,
+    ]
+}
+
+#[cfg(test)]
+mod e2e;

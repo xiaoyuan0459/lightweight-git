@@ -1,0 +1,512 @@
+use crate::error::{redact_secrets, GitError, GitResult};
+use std::io::{Read, Write};
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+#[cfg(windows)]
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+const UNTRUSTED_CONFIG_ARGS: &[&str] = &[
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "core.sshCommand=false",
+    "-c",
+    "core.hooksPath=",
+    "-c",
+    "diff.external=",
+    "-c",
+    "core.pager=cat",
+    "-c",
+    "credential.helper=",
+];
+
+#[derive(Default)]
+struct CancelInner {
+    cancelled: AtomicBool,
+    hooks: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
+}
+
+#[derive(Clone, Default)]
+pub struct CancelToken {
+    inner: Arc<CancelInner>,
+}
+
+impl std::fmt::Debug for CancelToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CancelToken").field("cancelled", &self.is_cancelled()).finish()
+    }
+}
+
+impl CancelToken {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn is_cancelled(&self) -> bool {
+        self.inner.cancelled.load(Ordering::SeqCst)
+    }
+    pub fn cancel(&self) {
+        self.inner.cancelled.store(true, Ordering::SeqCst);
+        let hooks = std::mem::take(&mut *self.inner.hooks.lock().unwrap_or_else(|e| e.into_inner()));
+        for h in hooks {
+            h();
+        }
+    }
+    pub fn on_cancel(&self, hook: impl FnOnce() + Send + 'static) {
+        let mut guard = self.inner.hooks.lock().unwrap_or_else(|e| e.into_inner());
+        if self.inner.cancelled.load(Ordering::SeqCst) {
+            drop(guard);
+            hook();
+        } else {
+            guard.push(Box::new(hook));
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct GitEnvConfig {
+    pub extra_env: Vec<(String, String)>,
+    pub remove_env: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct GitOutput {
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub exit_code: Option<i32>,
+}
+
+impl GitOutput {
+    pub fn stdout_lossy(&self) -> String {
+        String::from_utf8_lossy(&self.stdout).into_owned()
+    }
+    pub fn stderr_lossy(&self) -> String {
+        String::from_utf8_lossy(&self.stderr).into_owned()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct GitRunner {
+    git_bin: String,
+    env_config: GitEnvConfig,
+}
+
+impl Default for GitRunner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl GitRunner {
+    pub fn new() -> Self {
+        Self {
+            git_bin: "git".into(),
+            env_config: GitEnvConfig::default(),
+        }
+    }
+    pub fn with_env(env_config: GitEnvConfig) -> Self {
+        Self {
+            git_bin: "git".into(),
+            env_config,
+        }
+    }
+
+    pub(crate) fn has_git_dir_override(&self) -> bool {
+        self.env_config
+            .extra_env
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("GIT_DIR") || k.eq_ignore_ascii_case("GIT_WORK_TREE"))
+    }
+
+    pub fn build_command(&self, cwd: Option<&Path>, args: &[&str]) -> Command {
+        let mut cmd = Command::new(&self.git_bin);
+        if let Some(dir) = cwd {
+            cmd.current_dir(dir);
+        }
+        for key in [
+            "GIT_INDEX_FILE",
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_COMMON_DIR",
+            "GIT_PREFIX",
+            "GIT_GLOB_PATHSPECS",
+            "GIT_NOGLOB_PATHSPECS",
+            "GIT_ICASE_PATHSPECS",
+            "GIT_LITERAL_PATHSPECS",
+        ] {
+            cmd.env_remove(key);
+        }
+        // A path after -- can still contain Git wildcards or pathspec magic.
+        if args.contains(&"--") {
+            cmd.env("GIT_LITERAL_PATHSPECS", "1");
+        }
+        cmd.args(args)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_EDITOR", "true")
+            .env("LC_ALL", "C.UTF-8");
+        for k in &self.env_config.remove_env {
+            cmd.env_remove(k);
+        }
+        for (k, v) in &self.env_config.extra_env {
+            cmd.env(k, v);
+        }
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd
+    }
+
+    pub fn run_read(&self, cwd: &Path, args: &[&str], untrusted: bool, cancel: Option<&CancelToken>) -> GitResult<GitOutput> {
+        self.run_read_with_stdin(cwd, args, None, untrusted, cancel)
+    }
+    pub fn run_read_with_stdin(
+        &self,
+        cwd: &Path,
+        args: &[&str],
+        stdin: Option<&[u8]>,
+        untrusted: bool,
+        cancel: Option<&CancelToken>,
+    ) -> GitResult<GitOutput> {
+        Ok(self.exec_read(cwd, args, stdin, None, untrusted, cancel)?.0)
+    }
+    pub fn run_read_capped(
+        &self,
+        cwd: &Path,
+        args: &[&str],
+        max_bytes: usize,
+        untrusted: bool,
+        cancel: Option<&CancelToken>,
+    ) -> GitResult<(GitOutput, bool)> {
+        self.exec_read(cwd, args, None, Some(max_bytes), untrusted, cancel)
+    }
+
+    fn exec_read(
+        &self,
+        cwd: &Path,
+        args: &[&str],
+        stdin: Option<&[u8]>,
+        cap: Option<usize>,
+        untrusted: bool,
+        cancel: Option<&CancelToken>,
+    ) -> GitResult<(GitOutput, bool)> {
+        let mut full = vec!["--no-optional-locks", "-c", "core.quotepath=false"];
+        if untrusted {
+            full.extend_from_slice(UNTRUSTED_CONFIG_ARGS);
+        }
+        full.extend_from_slice(args);
+        self.exec(Some(cwd), &full, &[], None, stdin, cap, cancel)
+    }
+
+    pub fn write(&self, cwd: &Path, args: &[&str]) -> GitResult<GitOutput> {
+        self.run_write(Some(cwd), args, None, None, None)
+    }
+    pub fn run_write(
+        &self,
+        cwd: Option<&Path>,
+        args: &[&str],
+        idx: Option<&Path>,
+        stdin: Option<&[u8]>,
+        cancel: Option<&CancelToken>,
+    ) -> GitResult<GitOutput> {
+        self.run_write_with_env(cwd, args, &[], idx, stdin, cancel)
+    }
+    pub fn run_write_with_env(
+        &self,
+        cwd: Option<&Path>,
+        args: &[&str],
+        env: &[(&str, &str)],
+        idx: Option<&Path>,
+        stdin: Option<&[u8]>,
+        cancel: Option<&CancelToken>,
+    ) -> GitResult<GitOutput> {
+        let mut full = vec!["-c", "core.quotepath=false"];
+        full.extend_from_slice(args);
+        Ok(self.exec(cwd, &full, env, idx, stdin, None, cancel)?.0)
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "internal unified subprocess executor")]
+    fn exec(
+        &self,
+        cwd: Option<&Path>,
+        args: &[&str],
+        env: &[(&str, &str)],
+        idx: Option<&Path>,
+        stdin_bytes: Option<&[u8]>,
+        max_bytes: Option<usize>,
+        cancel: Option<&CancelToken>,
+    ) -> GitResult<(GitOutput, bool)> {
+        if cancel.is_some_and(CancelToken::is_cancelled) {
+            return Err(GitError::Cancelled);
+        }
+        let mut cmd = self.build_command(cwd, args);
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        if let Some(p) = idx {
+            cmd.env("GIT_INDEX_FILE", p);
+        }
+        cmd.stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .stdin(if stdin_bytes.is_some() { Stdio::piped() } else { Stdio::null() });
+        let mut child = cmd.spawn().map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                GitError::GitNotFound
+            } else {
+                GitError::Io(e)
+            }
+        })?;
+
+        let (mut stdout_pipe, mut stderr_pipe) = (child.stdout.take(), child.stderr.take());
+        let trunc = Arc::new(AtomicBool::new(false));
+        let trunc_c = Arc::clone(&trunc);
+        let out_h = thread::spawn(move || -> std::io::Result<Vec<u8>> {
+            let mut buf = Vec::new();
+            if let Some(ref mut pipe) = stdout_pipe {
+                if let Some(lim) = max_bytes {
+                    let mut chunk = [0u8; 8192];
+                    loop {
+                        let n = pipe.read(&mut chunk)?;
+                        if n == 0 {
+                            break;
+                        }
+                        if buf.len() + n > lim {
+                            trunc_c.store(true, Ordering::SeqCst);
+                            break;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                    }
+                } else {
+                    pipe.read_to_end(&mut buf)?;
+                }
+            }
+            Ok(buf)
+        });
+        let err_h = thread::spawn(move || -> std::io::Result<Vec<u8>> {
+            let mut buf = Vec::new();
+            if let Some(ref mut pipe) = stderr_pipe {
+                pipe.read_to_end(&mut buf)?;
+            }
+            Ok(buf)
+        });
+
+        if let Some(bytes) = stdin_bytes {
+            if let Some(mut stdin) = child.stdin.take() {
+                if let Err(err) = stdin.write_all(bytes) {
+                    if err.kind() != std::io::ErrorKind::BrokenPipe {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        let _ = out_h.join();
+                        let _ = err_h.join();
+                        return Err(GitError::Io(err));
+                    }
+                }
+            }
+        }
+
+        let status = if cancel.is_none() && max_bytes.is_none() {
+            child.wait()?
+        } else {
+            let mut ms = 1u64;
+            loop {
+                if cancel.is_some_and(CancelToken::is_cancelled) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = out_h.join();
+                    let _ = err_h.join();
+                    return Err(GitError::Cancelled);
+                }
+                if trunc.load(Ordering::SeqCst) {
+                    let _ = child.kill();
+                    break child.wait()?;
+                }
+                if let Some(st) = child.try_wait()? {
+                    break st;
+                }
+                thread::sleep(Duration::from_millis(ms));
+                ms = (ms * 2).min(8);
+            }
+        };
+
+        let stdout = out_h.join().map_err(|_| std::io::Error::other("stdout reader panicked"))??;
+        let stderr = err_h.join().map_err(|_| std::io::Error::other("stderr reader panicked"))??;
+        let was_trunc = trunc.load(Ordering::SeqCst);
+        let output = GitOutput {
+            stdout,
+            stderr,
+            exit_code: status.code(),
+        };
+        if !was_trunc && !status.success() {
+            let msg = redact_secrets(output.stderr_lossy().trim());
+            if msg.contains("index.lock") || (msg.contains("Unable to create") && msg.contains(".lock")) {
+                return Err(GitError::LockConflict { message: msg });
+            }
+            return Err(GitError::CommandFailed {
+                command: args
+                    .iter()
+                    .copied()
+                    .find(|a| !a.starts_with('-') && !a.contains('='))
+                    .unwrap_or("git")
+                    .into(),
+                exit_code: output.exit_code,
+                message: if msg.is_empty() {
+                    redact_secrets(output.stdout_lossy().trim())
+                } else {
+                    msg
+                },
+            });
+        }
+        Ok((output, was_trunc))
+    }
+}
+
+pub fn normalize_path_key(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    let trimmed = raw.trim_end_matches('/');
+    #[cfg(windows)]
+    {
+        trimmed.trim_start_matches("//?/").to_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        trimmed.to_string()
+    }
+}
+
+pub fn canonical_path_key(path: &Path) -> String {
+    std::fs::canonicalize(path)
+        .map(|p| normalize_path_key(&p))
+        .unwrap_or_else(|_| normalize_path_key(path))
+}
+
+pub fn strip_unc_prefix(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    if let Some(rest) = path.to_string_lossy().strip_prefix(r"\\?\") {
+        return PathBuf::from(rest);
+    }
+    path
+}
+
+fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        (meta.file_attributes() & 0x0400) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+pub fn safe_join_repo_path(worktree_root: &Path, rel_path: &str) -> GitResult<PathBuf> {
+    let trimmed = rel_path;
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed.split('/').any(|s| s.eq_ignore_ascii_case(".git"))
+        || trimmed.contains('\0')
+        || trimmed.contains('\\')
+    {
+        return Err(GitError::Validation {
+            message: format!("Invalid repository relative path `{rel_path}`"),
+        });
+    }
+    let rel = Path::new(trimmed);
+    if rel.is_absolute() {
+        return Err(GitError::Validation {
+            message: format!("Absolute path is not allowed: `{rel_path}`"),
+        });
+    }
+    let (mut joined, mut saw_sym) = (worktree_root.to_path_buf(), false);
+    for comp in rel.components() {
+        match comp {
+            Component::Normal(seg) => {
+                joined.push(seg);
+                if !saw_sym && std::fs::symlink_metadata(&joined).is_ok_and(|m| is_symlink_or_reparse(&m)) {
+                    saw_sym = true;
+                }
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(GitError::Validation {
+                    message: format!("Path traversal outside repository root is blocked: `{rel_path}`"),
+                });
+            }
+        }
+    }
+    if saw_sym {
+        if let Ok(canon_root) = std::fs::canonicalize(worktree_root) {
+            let root_key = normalize_path_key(&canon_root);
+            let mut check = joined.as_path();
+            while !check.exists() {
+                match check.parent() {
+                    Some(p) if p != check => check = p,
+                    _ => break,
+                }
+            }
+            if let Ok(ct) = std::fs::canonicalize(check) {
+                let tk = normalize_path_key(&ct);
+                if tk != root_key && !tk.starts_with(&format!("{root_key}/")) {
+                    return Err(GitError::Validation {
+                        message: format!("Symlink escape outside repository root is blocked: `{rel_path}`"),
+                    });
+                }
+            }
+        }
+    }
+    Ok(joined)
+}
+
+pub fn join_repo_path(worktree_root: &Path, rel_path: &str) -> PathBuf {
+    safe_join_repo_path(worktree_root, rel_path).unwrap_or_else(|_| worktree_root.to_path_buf())
+}
+pub fn short_oid(s: &str) -> String {
+    s.chars().take(7).collect()
+}
+pub fn require_trusted(trusted: bool) -> GitResult<()> {
+    if trusted {
+        Ok(())
+    } else {
+        Err(GitError::UntrustedRepo)
+    }
+}
+
+pub fn validate_ref_arg<'a>(raw: &'a str, label: &str) -> GitResult<&'a str> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return Err(GitError::Validation {
+            message: format!("{label} cannot be empty"),
+        });
+    }
+    if s.starts_with('-') || s.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err(GitError::Validation {
+            message: format!("Invalid {label}: `{s}`"),
+        });
+    }
+    Ok(s)
+}
+pub fn validate_branch_name<'a>(raw: &'a str, label: &str) -> GitResult<&'a str> {
+    let s = validate_ref_arg(raw, label)?;
+    if s.starts_with('+') || s.starts_with(':') || s.chars().any(char::is_whitespace) || s.contains("..") {
+        return Err(GitError::Validation {
+            message: format!("Invalid {label}: `{s}`"),
+        });
+    }
+    Ok(s)
+}
+pub fn validate_oid_arg<'a>(raw: &'a str, label: &str) -> GitResult<&'a str> {
+    let s = validate_ref_arg(raw, label)?;
+    if s.chars().any(char::is_whitespace) {
+        return Err(GitError::Validation {
+            message: format!("Invalid {label}: `{s}`"),
+        });
+    }
+    Ok(s)
+}

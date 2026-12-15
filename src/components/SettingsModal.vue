@@ -1,0 +1,238 @@
+<script setup lang="ts">
+import { computed, ref, watch } from "vue";
+import { api } from "../api/tauri";
+import type { GpgConfig } from "../api/types";
+import { formatCombo, SHORTCUT_DEFINITIONS } from "../composables/useShortcuts";
+import { applyTheme, effectiveCommitMode, extractMessage, refreshCherryPickedHighlights, state, switchCommitMode } from "../stores/appStore";
+
+type SectionKey = "git" | "log" | "signing" | "appearance" | "shortcuts";
+const SECTIONS: Array<[SectionKey, string]> = [
+  ["git", "版本控制 → Git"], ["log", "版本控制 → 日志"], ["signing", "签名与外部工具"],
+  ["appearance", "外观"], ["shortcuts", "快捷键"],
+];
+
+const activeSection = ref<SectionKey>("git");
+const capturingId = ref<string | null>(null);
+const gpgCfg = ref<GpgConfig | null>(null);
+const gpgLoading = ref(false);
+const gpgFeedback = ref<string | null>(null);
+const gpgError = ref<string | null>(null);
+
+async function loadGpgSection() {
+  gpgFeedback.value = null;
+  gpgError.value = null;
+  if (!state.tauriAvailable || !state.activeWorktreeId) { gpgCfg.value = null; return; }
+  gpgLoading.value = true;
+  try { gpgCfg.value = await api.readGpgConfig(state.activeWorktreeId); }
+  catch (err) { gpgError.value = extractMessage(err); }
+  finally { gpgLoading.value = false; }
+}
+
+watch(() => [activeSection.value, state.activeWorktreeId] as const, ([sec]) => {
+  if (sec === "signing") void loadGpgSection();
+}, { immediate: true });
+
+async function saveGpgConfig() {
+  if (!state.activeWorktreeId || !gpgCfg.value) return;
+  gpgFeedback.value = null;
+  gpgError.value = null;
+  try {
+    await api.writeGpgConfig(state.activeWorktreeId, gpgCfg.value);
+    gpgFeedback.value = "已保存提交签名配置";
+  } catch (err) { gpgError.value = extractMessage(err); }
+}
+
+const close = () => { state.modal = { kind: "none" }; };
+
+async function saveSettings() {
+  applyTheme(state.settings.theme);
+  if (state.tauriAvailable) await api.updateSettings(state.settings);
+}
+
+async function toggleCherryPickSetting() {
+  await saveSettings();
+  if (state.settings.highlightCherryPicked) await refreshCherryPickedHighlights();
+  else state.cherryPickedOids = {};
+}
+
+const isMac = typeof navigator !== "undefined" && navigator.platform.toLowerCase().includes("mac");
+function activeShortcutValue(id: string): string {
+  const custom = state.settings.keybindings?.[id];
+  if (custom) return custom;
+  const def = SHORTCUT_DEFINITIONS.find((d) => d.id === id);
+  return def ? (isMac ? def.defaultMac : def.defaultWin) : "";
+}
+
+const shortcutConflicts = computed(() => {
+  const counts = new Map<string, string[]>();
+  for (const def of SHORTCUT_DEFINITIONS) {
+    const val = activeShortcutValue(def.id).toLowerCase();
+    if (!val) continue;
+    const list = counts.get(val);
+    if (list) list.push(def.id); else counts.set(val, [def.id]);
+  }
+  const out = new Set<string>();
+  for (const ids of counts.values()) if (ids.length > 1) for (const id of ids) out.add(id);
+  return out;
+});
+
+async function onCaptureKey(event: KeyboardEvent, id: string) {
+  event.preventDefault();
+  event.stopPropagation();
+  if (["Control", "Meta", "Alt", "Shift"].includes(event.key)) return;
+  if (event.key === "Escape") {
+    capturingId.value = null;
+    (event.target as HTMLInputElement | null)?.blur();
+    return;
+  }
+  const combo = formatCombo(event);
+  if (!combo) return;
+  state.settings.keybindings = { ...(state.settings.keybindings ?? {}), [id]: combo };
+  capturingId.value = null;
+  (event.target as HTMLInputElement | null)?.blur();
+  await saveSettings();
+}
+
+async function resetShortcuts() {
+  state.settings.keybindings = {};
+  capturingId.value = null;
+  await saveSettings();
+}
+</script>
+
+<template>
+  <div class="modal-backdrop" @click.self="close">
+    <div class="modal-card settings-card">
+      <div class="modal-head"><h3>设置</h3><button class="btn btn-ghost" @click="close">✕</button></div>
+
+      <div class="settings-body">
+        <nav class="settings-nav">
+          <button v-for="[key, label] in SECTIONS" :key="key" class="nav-btn" :class="{ active: activeSection === key }" @click="activeSection = key">
+            {{ label }}
+          </button>
+        </nav>
+
+        <div class="settings-panel">
+          <template v-if="activeSection === 'git'">
+            <h4>提交方式</h4>
+            <p class="muted">切换模式只改界面展示与执行策略，绝不自动写入或清空 Git 真实暂存区。</p>
+
+            <div class="field">
+              <div class="strong">全局默认模式</div>
+              <label class="inline-check"><input type="radio" name="globalMode" :checked="state.settings.defaultCommitMode === 'checkbox'" @change="switchCommitMode('checkbox', 'global')" /><span>勾选提交（Rebased 习惯：通过临时索引仅提交勾选项）</span></label>
+              <label class="inline-check"><input type="radio" name="globalMode" :checked="state.settings.defaultCommitMode === 'stage'" @change="switchCommitMode('stage', 'global')" /><span>Git 暂存区模式（直接展示已暂存 / 未暂存并提交真实索引）</span></label>
+            </div>
+
+            <div v-if="state.activeWorktreeId" class="field">
+              <div class="strong">当前仓库覆盖</div>
+              <div class="btn-row">
+                <button class="btn" :class="{ 'btn-primary': effectiveCommitMode === 'checkbox' }" @click="switchCommitMode('checkbox', 'workspace')">当前仓库使用勾选模式</button>
+                <button class="btn" :class="{ 'btn-primary': effectiveCommitMode === 'stage' }" @click="switchCommitMode('stage', 'workspace')">当前仓库使用暂存区模式</button>
+              </div>
+            </div>
+
+            <label class="inline-check"><input v-model="state.settings.singleClickPreview" type="checkbox" @change="saveSettings" /><span>单击变更文件时同步预览 Diff</span></label>
+            <label class="inline-check"><input type="checkbox" :checked="state.settings.syntaxHighlighting !== false" @change="state.settings.syntaxHighlighting = ($event.target as HTMLInputElement).checked; saveSettings()" /><span>Diff 代码语法高亮</span></label>
+            <label class="inline-check"><input v-model="state.settings.showWhitespace" type="checkbox" @change="saveSettings" /><span>Diff 显示空格与制表符标记</span></label>
+          </template>
+
+          <template v-else-if="activeSection === 'log'">
+            <h4>提交日志</h4>
+            <label class="field-row">
+              <span>每次分页加载条数</span>
+              <select v-model.number="state.settings.logPageSize" class="input" @change="saveSettings">
+                <option :value="100">100</option><option :value="200">200（推荐）</option><option :value="500">500</option>
+              </select>
+            </label>
+            <label class="inline-check"><input v-model="state.settings.showTagNames" type="checkbox" @change="saveSettings" /><span>在提交图行内显示标签名称</span></label>
+            <label class="inline-check"><input v-model="state.settings.compactRefs" type="checkbox" @change="saveSettings" /><span>紧凑显示分支/标签徽章</span></label>
+            <label class="inline-check"><input v-model="state.settings.alignRefLabels" type="checkbox" @change="saveSettings" /><span>将分支/标签徽章对齐到行右侧</span></label>
+            <label class="inline-check"><input v-model="state.settings.preferCommitDate" type="checkbox" @change="saveSettings" /><span>日期列优先显示提交时间（默认显示作者时间）</span></label>
+            <label class="inline-check"><input v-model="state.settings.highlightCherryPicked" type="checkbox" @change="toggleCherryPickSetting" /><span>高亮已在对比分支拣选的等效提交</span></label>
+            <label class="field-row">
+              <span>提交详情面板位置</span>
+              <select v-model="state.settings.detailLayout" class="input" @change="saveSettings">
+                <option value="right">右侧（经典三栏）</option><option value="bottom">底部（宽幅日志视图）</option>
+              </select>
+            </label>
+          </template>
+
+          <template v-else-if="activeSection === 'signing'">
+            <h4>外部差异对比工具</h4>
+            <p class="muted">填写已加入 PATH 的命令名称（允许字符：[A-Za-z0-9_.-]+，例如 code、meld、kdiff3、bcomp）。</p>
+            <label class="field-row">
+              <span>工具命令</span>
+              <input v-model="state.settings.externalDiffTool" class="input mono" placeholder="例如：code 或 meld" @change="saveSettings" />
+            </label>
+
+            <h4 style="margin-top: 8px">提交签名 (GPG / SSH / X.509)</h4>
+            <div v-if="!state.activeWorktreeId" class="muted">请先打开一个本地仓库以读取并修改签名配置。</div>
+            <div v-else-if="gpgLoading" class="muted">正在读取 Git 签名配置…</div>
+            <template v-else-if="gpgCfg">
+              <div class="field-row"><span class="muted">环境可用性：</span><span class="mono">{{ gpgCfg.gpgAvailable ? "已检测到可用签名程序" : "未检测到签名程序或密钥" }}</span></div>
+              <label class="inline-check"><input v-model="gpgCfg.commitGpgSign" type="checkbox" /><span>自动签名每次提交 (commit.gpgsign)</span></label>
+              <label class="field-row">
+                <span>签名格式 (gpg.format)</span>
+                <select v-model="gpgCfg.gpgFormat" class="input"><option value="openpgp">openpgp</option><option value="ssh">ssh</option><option value="x509">x509</option></select>
+              </label>
+              <label class="field-row"><span>签名密钥 (user.signingkey)</span><input v-model="gpgCfg.signingKey" class="input mono" placeholder="Key ID / 指纹 / 公钥路径" /></label>
+              <label class="field-row"><span>自定义程序 (gpg.program)</span><input v-model="gpgCfg.gpgProgram" class="input mono" placeholder="留空使用默认" /></label>
+              <div v-if="gpgError" class="err-box">{{ gpgError }}</div>
+              <div v-if="gpgFeedback" class="ok-banner">{{ gpgFeedback }}</div>
+              <div><button class="btn btn-primary" @click="saveGpgConfig">保存签名配置</button></div>
+            </template>
+          </template>
+
+          <template v-else-if="activeSection === 'appearance'">
+            <h4>界面主题</h4>
+            <label class="inline-check"><input v-model="state.settings.theme" type="radio" value="dark" @change="saveSettings" /><span>深色（Dark）</span></label>
+            <label class="inline-check"><input v-model="state.settings.theme" type="radio" value="light" @change="saveSettings" /><span>浅色（Light）</span></label>
+          </template>
+
+          <template v-else>
+            <div class="btn-row"><h4>快捷键设置</h4><button class="btn" @click="resetShortcuts">恢复默认</button></div>
+            <div v-if="shortcutConflicts.size > 0" class="err-box">检测到重复快捷键绑定，请修改冲突项以免按键被覆盖。</div>
+            <table class="keymap-table">
+              <thead><tr><th>动作</th><th>当前快捷键</th><th>默认 (Win / macOS)</th></tr></thead>
+              <tbody>
+                <tr v-for="row in SHORTCUT_DEFINITIONS" :key="row.id">
+                  <td>{{ row.label }}</td>
+                  <td>
+                    <input
+                      readonly
+                      class="input key-capture mono"
+                      :class="{ conflict: shortcutConflicts.has(row.id) }"
+                      :value="capturingId === row.id ? '请按下新组合键…' : activeShortcutValue(row.id)"
+                      @focus="capturingId = row.id"
+                      @blur="capturingId = null"
+                      @keydown="onCaptureKey($event, row.id)"
+                    />
+                  </td>
+                  <td class="muted mono">{{ row.defaultWin }} / {{ row.defaultMac }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </template>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.settings-card { width: 720px; height: 480px; }
+.settings-body { flex: 1; display: flex; min-height: 0; }
+.settings-nav { width: 170px; border-right: 1px solid var(--border-subtle); padding: 8px; display: flex; flex-direction: column; gap: 4px; }
+.nav-btn { border: none; background: transparent; text-align: left; padding: 7px 10px; border-radius: 4px; cursor: pointer; }
+.nav-btn:hover { background: var(--bg-hover); }
+.nav-btn.active { background: var(--bg-selected); color: var(--text-strong); }
+.settings-panel { flex: 1; padding: 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+.settings-panel h4 { margin: 0; color: var(--text-strong); }
+.field-row { display: flex; align-items: center; gap: 8px; }
+.btn-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.keymap-table { width: 100%; border-collapse: collapse; }
+.keymap-table th, .keymap-table td { padding: 6px 8px; border-bottom: 1px solid var(--border-subtle); text-align: left; }
+.key-capture { width: 170px; cursor: pointer; }
+.key-capture.conflict { border-color: var(--status-deleted); }
+.ok-banner { padding: 7px 10px; border-radius: 4px; background: var(--status-added-bg); color: var(--status-added); }
+</style>

@@ -1,0 +1,25 @@
+[package]
+name = "rebased-lite"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[dependencies]
+git-core = { path = "../crates/git-core" }
+serde.workspace = true
+serde_json.workspace = true
+storage = { path = "../crates/storage" }
+tauri.workspace = true
+tauri-plugin-dialog.workspace = true
+tokio.workspace = true
+workspace = { path = "../crates/workspace" }
+
+[dev-dependencies]
+tauri = { workspace = true, features = ["test"] }
+tempfile.workspace = true
