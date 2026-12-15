@@ -2,7 +2,7 @@
 
 [方案首页](README.md) · [开发与验收](engineering.md)
 
-2026-12-14 · Windows 10.0.26300 x64 · Release 构建 (`rebased-lite.exe`) · 采样脚本 [`measure-memory.mjs`](../../lightweight-git/scripts/measure-memory.mjs)
+2026-12-14 · Windows 10.0.26300 x64 · Release 构建 (`rebased-lite.exe`) · 采样脚本 [`measure-memory.mjs`](../scripts/measure-memory.mjs)
 
 ## 1. 测试环境与采样口径
 
@@ -39,7 +39,7 @@
 
 ## 4. 尚未完成的完整放行项
 
-- 仍需使用 [`generate-fixture.mjs`](../../lightweight-git/scripts/generate-fixture.mjs) 的 `--profile full`（5 万提交/1 万文件活跃仓 + 19 个 1,000 提交仓）并在 60 秒静置、120 秒采样、5 轮条件下复测。（已于下方 `0.3.0` 完整基线中完成 Windows 复测。）
+- 仍需使用 [`generate-fixture.mjs`](../scripts/generate-fixture.mjs) 的 `--profile full`（5 万提交/1 万文件活跃仓 + 19 个 1,000 提交仓）并在 60 秒静置、120 秒采样、5 轮条件下复测。（已于下方 `0.3.0` 完整基线中完成 Windows 复测。）
 - 仍需在 macOS 与 Linux 实机运行对应构建与采样。
 
 ## 5. `0.3.0` Full Profile 完整放行实测（5 轮，2026-12-14）
@@ -75,3 +75,33 @@
 | `msedgewebview2.exe`（Crashpad） | `webview-user-data-dir` | 1.84 | 17.09 |
 
 各轮末次采样与静置阶段均无常驻 `git.exe` 或 `conhost.exe` 子进程残留。
+
+## 6. `v0.1.0` 正式发行版 Full Profile 完整放行实测（5 轮，2026-12-15）
+
+- 目标程序：`rebased-lite.exe` `0.1.0`（`12,252,672` 字节，SHA-256：`68D09006F79966BF3DB016EE7AF4D237582ACF4A874DA0DC6DA6C99A84E397BA`）
+- 夹具规模：`generate-fixture.mjs --profile full`（`repo-00-active` 置顶聚焦，含 50,000 次提交 / 10,000 个跟踪文件 / 50 个工作区改动 + `repo-01..19` 各 1,000 次提交 / 1,000 个文件）
+- 采样口径：`20-repos` (`visitAll=true`) · 静置 60 秒 · 采样 120 秒 (1 Hz) · 连续 5 轮独立进程重启采样 · `REBASED_LITE_DATA_DIR` 完全隔离
+
+### 汇总表
+
+| 轮次 | 主指标 | 中位数 (MiB) | P95 (MiB) | 最大值 (MiB) | 原始 WorkingSet P95 (MiB) | 峰值进程数 | 对比 200 MiB 阈值 |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| 1 | PrivateWorkingSetSize (`PROCESS_MEMORY_COUNTERS_EX2`) | 97.17 | 99.62 | 101.71 | 423.05 | 7 | 通过 |
+| 2 | PrivateWorkingSetSize (`PROCESS_MEMORY_COUNTERS_EX2`) | 98.90 | 101.03 | 103.43 | 425.84 | 7 | 通过 |
+| 3 | PrivateWorkingSetSize (`PROCESS_MEMORY_COUNTERS_EX2`) | 111.10 | 119.53 | 123.22 | 466.42 | 8 | 通过 |
+| 4 | PrivateWorkingSetSize (`PROCESS_MEMORY_COUNTERS_EX2`) | 108.88 | 112.48 | 114.07 | 459.80 | 7 | 通过 |
+| 5 | PrivateWorkingSetSize (`PROCESS_MEMORY_COUNTERS_EX2`) | 100.99 | 108.57 | 111.95 | 453.96 | 8 | 通过 |
+
+全部 5 轮 `verified === true` 且 `passed200MiB === true`（`overallPass = true`）。20 仓全访问（含 5 万提交大仓聚焦与详情读取）5 轮 P95 范围为 **99.62–119.53 MiB**，满足 ≤ 200 MiB 验收门槛。
+
+### 进程角色拆分（`v0.1.0` 第 5 轮末次采样，共 7 进程）
+
+| 进程 | 归属依据 | 私有工作集 (MiB) | WorkingSet (MiB) |
+| --- | --- | ---: | ---: |
+| `rebased-lite.exe`（Rust 主进程） | `main-pid` | 6.34 | 36.73 |
+| `msedgewebview2.exe`（Browser 主控） | `webview-user-data-dir` | 27.80 | 141.80 |
+| `msedgewebview2.exe`（Renderer 渲染） | `webview-user-data-dir` | 36.93 | 105.44 |
+| `msedgewebview2.exe`（GPU 进程） | `webview-user-data-dir` | 25.11 | 81.47 |
+| `msedgewebview2.exe`（Utility 1） | `webview-user-data-dir` | 6.27 | 46.70 |
+| `msedgewebview2.exe`（Utility 2） | `webview-user-data-dir` | 2.72 | 24.14 |
+| `msedgewebview2.exe`（Crashpad） | `webview-user-data-dir` | 1.84 | 17.09 |

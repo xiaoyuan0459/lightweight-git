@@ -1,42 +1,66 @@
 # Rebased Lite
 
 Standalone lightweight Git desktop client built with Tauri 2, Vue 3, TypeScript, and Rust.
-It preserves the Rebased 3-pane workflow while activating only the focused repository by default.
+It preserves the classic 3-pane Rebased Git workflow while keeping only the focused repository active by default so 20-repo workspaces stay within the 200 MiB memory budget.
+
+Repository: <https://github.com/xiaoyuan0459/lightweight-git>
+
+## Key Capabilities
+
+- **3-Pane Git Workspace**: Virtualized Canvas commit graph (multi-tab layouts, search & branch filters, merge parent switching), commit details & file browser, and dual-pane / unified diff views with hunk & line selection.
+- **Dual Commit Modes & Write Safety**: Checkbox mode (isolated temporary `GIT_INDEX_FILE` + fingerprint verification + literal pathspecs) and explicit Git Stage mode, with durable SQLite recovery records, single-use operation plans, and amend / reword / fixup / uncommit / reset safety guards.
+- **Multi-Repo Operations**: 20-repo overview with explicit active vs. snapshot states, up to 2 optional live file watchers with replacement selection, branch-isolated commit drafts, changelists, Shelves, Stashes, and per-repo preflighted batch fetch / checkout / commit / push.
+- **Collaboration & Advanced Git**: 3-way conflict resolution, Merge, Rebase, Interactive Rebase (`pick` / `reword` / `squash` / `fixup` / `drop` + reorder), Cherry-pick, Revert, Tags, File/Block History, Blame, Worktrees, Submodules, Shallow unshallow, Sparse Checkout, `.git/info/exclude`, and Git LFS (`ls-files` / `fetch` / `pull` / `prune`).
 
 ## Workspace Layout
 
-- `crates/git-core`: System Git process runner, porcelain v2 status parser, paginated commit graph, diff limits, fingerprint verification, dual-mode commit engine, and recovery checks.
-- `crates/storage`: SQLite state storage in the app data directory with 32 KiB snapshot caps, branch-scoped drafts, and durable recovery records.
-- `crates/workspace`: Priority-aware read scheduler (max 2 concurrent Git reads), per-repo write locks, max 2 live watchers, view generation cancellation, and single-use operation plans.
-- `src-tauri`: Thin Tauri 2 desktop shell, least-privilege capabilities, and streaming IPC channels.
-- `src/`: Vue 3 + TypeScript + Vite 3-pane interface with virtualized Canvas commit graph, split/unified Diff view, and multi-repo overview.
-- `scripts/`: Icon generator (`generate-icons.mjs`), 20-repo fixture generator (`generate-fixture.mjs`), and cross-platform memory benchmark runner (`measure-memory.mjs`).
+- `crates/git-core`: System Git process runner (`GIT_LITERAL_PATHSPECS=1`), porcelain v2 status parser, paginated commit graph, capped diff reader, fingerprint verification, dual-mode commit engine, conflict/rebase/stash/remote/worktree/LFS operations.
+- `crates/storage`: SQLite persistence in the app data directory with capped repository snapshots, branch-scoped drafts, Shelves, changelists, operation logs, and recovery records.
+- `crates/workspace`: Priority-aware read scheduler (max 2 concurrent Git reads), per-repo write locks, max 2 live watchers, view-generation cancellation, single-use guarded plans, and memory-bounded log/diff caches.
+- `src-tauri`: Thin Tauri 2 desktop shell, least-privilege capabilities, IPC commands, and real-Git desktop E2E harness.
+- `src/`: Vue 3 + TypeScript + Vite UI (`stores/` split into `state`, `tabs`, `workspace`, `plans`).
+- `tests/`: Vue store integration tests (`appStore.test.ts`), frontend unit tests (`utils.test.ts`), and 23 real-Git IPC E2E scenarios (`desktop.e2e.mjs`).
+- `scripts/`: Icon generator (`generate-icons.mjs`), 20-repo benchmark fixture generator (`generate-fixture.mjs`), and cross-platform memory benchmark runner (`measure-memory.mjs`).
 
-## Development Commands
+## Prerequisites
 
-Run inside `lightweight-git/`:
+- **System Git** (2.30+ recommended) on `PATH`
+- **Node.js 22** & **pnpm 11** (`corepack enable && corepack prepare pnpm@11.0.9 --activate`)
+- **Rust toolchain** (with `clippy` and `rustfmt`)
+- **Platform WebView & Tauri prerequisites** (WebView2 on Windows, Xcode CLI tools on macOS, `libwebkit2gtk-4.1-dev` etc. on Linux — see [.github/workflows/ci.yml](.github/workflows/ci.yml))
+- **Git LFS** (optional, required for LFS operations and the LFS E2E scenario)
+
+## Development, Testing & Release Build
+
+Run inside the repository root:
 
 ```sh
-pnpm install
+pnpm install --frozen-lockfile
 pnpm typecheck
 pnpm test
 pnpm build
+cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 pnpm tauri dev
 ```
 
-Build release binary without installers:
+Build release binary and platform installers:
 
 ```sh
-pnpm tauri build --no-bundle
+pnpm tauri build --no-bundle   # portable binary only
+pnpm tauri build               # binary + OS installers (NSIS/MSI/DMG/DEB/AppImage)
 ```
 
 ## Memory Benchmark
 
-Generate the 20-repo fixture and measure idle memory over 5 rounds (see `../docs/lightweight-git/m0-windows-baseline.md` for verified Windows results):
+Generate the 20-repo full-profile fixture and measure 5-round idle memory (see [docs/m0-windows-baseline.md](docs/m0-windows-baseline.md)):
 
 ```sh
 node scripts/generate-fixture.mjs --profile full --out .bench-fixture
-node scripts/measure-memory.mjs --bin target/release/rebased-lite.exe --mode 20-repos --repos-file .bench-fixture/repos.txt --visit-all --settle 60 --duration 120 --rounds 5
+node scripts/measure-memory.mjs --bin target/release/rebased-lite.exe --mode 20-repos --repos-file .bench-fixture/repos.txt --visit-all --settle 60 --duration 120 --rounds 5 --out .bench-output
 ```
+
+## License
+
+Licensed under the [Apache License 2.0](LICENSE).

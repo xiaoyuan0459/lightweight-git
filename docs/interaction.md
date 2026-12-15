@@ -2,7 +2,7 @@
 
 [方案首页](README.md) · [开发与验收](engineering.md) · [操作对照表](reference-actions.md)
 
-以[当前主界面](../../screenshot.png)为布局基准。保留入口位置、选择的含义、返回路径和快捷键习惯。
+以[当前主界面](https://github.com/xiaoyuan0459/Rebased/blob/ce76b45f93425c39f2a211f1174e6679c9ece0aa/screenshot.png)为布局基准。保留入口位置、选择的含义、返回路径和快捷键习惯。
 下文是新产品的验收要求。截图没有展示的行为属于拟定规则，需对照运行中的 Rebased 确认。
 
 ## 1. 打开后看到什么
@@ -108,8 +108,8 @@
 
 ## 6. 快捷键基线
 
-下表为建议初始映射。Windows 和 Linux 参考[默认键位](../../platform/platform-resources/src/keymaps/$default.xml)、[提交与更新](../../platform/vcs-impl/resources/META-INF/VcsActions.xml#L10)和[推送](../../platform/dvcs-impl/resources/intellij.platform.vcs.dvcs.impl.xml#L80)。
-macOS 对照[系统键位](../../platform/platform-resources/src/keymaps/Mac%20OS%20X%2010.5+.xml)。系统冲突和运行时映射需要实机确认。
+下表为建议初始映射。Windows 和 Linux 参考[默认键位](https://github.com/xiaoyuan0459/Rebased/blob/ce76b45f93425c39f2a211f1174e6679c9ece0aa/platform/platform-resources/src/keymaps/$default.xml)、[提交与更新](https://github.com/xiaoyuan0459/Rebased/blob/ce76b45f93425c39f2a211f1174e6679c9ece0aa/platform/vcs-impl/resources/META-INF/VcsActions.xml#L10)和[推送](https://github.com/xiaoyuan0459/Rebased/blob/ce76b45f93425c39f2a211f1174e6679c9ece0aa/platform/dvcs-impl/resources/intellij.platform.vcs.dvcs.impl.xml#L80)。
+macOS 对照[系统键位](https://github.com/xiaoyuan0459/Rebased/blob/ce76b45f93425c39f2a211f1174e6679c9ece0aa/platform/platform-resources/src/keymaps/Mac%20OS%20X%2010.5+.xml)。系统冲突和运行时映射需要实机确认。
 
 | 动作 | Windows / Linux | macOS 建议 |
 | --- | --- | --- |

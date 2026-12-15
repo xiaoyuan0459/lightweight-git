@@ -35,11 +35,11 @@
 仓库地址为 `https://github.com/xiaoyuan0459/Rebased.git`。本次以 [master 的 ce76b45f](https://github.com/xiaoyuan0459/Rebased/tree/ce76b45f93425c39f2a211f1174e6679c9ece0aa) 为对照版本。
 轻量版拟使用独立的构建入口。保留现有源码用于核对体验，首版构建不依赖 IntelliJ 工程。
 
-[原项目说明](../../README.md#exclusive-features)和[主界面截图](../../screenshot.png)给出布局、日志位置、集中配置和可选索引的参考。
+[原项目说明](https://github.com/xiaoyuan0459/Rebased/blob/ce76b45f93425c39f2a211f1174e6679c9ece0aa/README.md#exclusive-features)和[主界面截图](https://github.com/xiaoyuan0459/Rebased/blob/ce76b45f93425c39f2a211f1174e6679c9ece0aa/screenshot.png)给出布局、日志位置、集中配置和可选索引的参考。
 Rebased 已经裁掉部分插件，关闭搜索索引后仍需发现未跟踪文件。
-[产品构建配置](../../build/src/org/jetbrains/intellij/build/RebasedProperties.kt#L219)仍引入平台核心和 [IDE 公共模块](../../build/src/org/jetbrains/intellij/build/RebasedProperties.kt#L247)。
-[Git 插件](../../plugins/git4idea/resources/META-INF/plugin.xml#L19)依赖 IDE 实现层。
-[打包清单](../../platform/build-scripts/src/org/jetbrains/intellij/build/BaseIdeaProperties.kt#L13)还包含 GitHub、GitLab、终端和 TextMate。
+[产品构建配置](https://github.com/xiaoyuan0459/Rebased/blob/ce76b45f93425c39f2a211f1174e6679c9ece0aa/build/src/org/jetbrains/intellij/build/RebasedProperties.kt#L219)仍引入平台核心和 [IDE 公共模块](https://github.com/xiaoyuan0459/Rebased/blob/ce76b45f93425c39f2a211f1174e6679c9ece0aa/build/src/org/jetbrains/intellij/build/RebasedProperties.kt#L247)。
+[Git 插件](https://github.com/xiaoyuan0459/Rebased/blob/ce76b45f93425c39f2a211f1174e6679c9ece0aa/plugins/git4idea/resources/META-INF/plugin.xml#L19)依赖 IDE 实现层。
+[打包清单](https://github.com/xiaoyuan0459/Rebased/blob/ce76b45f93425c39f2a211f1174e6679c9ece0aa/platform/build-scripts/src/org/jetbrains/intellij/build/BaseIdeaProperties.kt#L13)还包含 GitHub、GitLab、终端和 TextMate。
 
 因此沿用 Git 交互与信息布局，独立实现页面和执行层。原项目只供对照。
 源码目录大小、打包配置和运行内存分别评估。当前没有原程序的内存基线，不能据此推断节省比例。
