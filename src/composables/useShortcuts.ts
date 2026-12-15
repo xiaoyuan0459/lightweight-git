@@ -1,7 +1,7 @@
 import { onMounted, onUnmounted } from "vue";
 import {
-  activeCenterTab, activeDiffTab, closeDiffTab, openDiffTab, openPushPreview,
-  openUpdateFfPreview, state, stepDiffFile, toggleAmend,
+  activeCenterTab, activeDiffTab, baseNameOf, closeDiffTab, expandUntrackedDirectory, openConflictTab, openDiffTab,
+  openPushPreview, openUpdateFfPreview, state, stepDiffFile, toggleAmend,
 } from "../stores/appStore";
 
 export interface ShortcutDefinition {
@@ -51,9 +51,26 @@ const ACTIONS: Record<string, () => void> = {
   focusCommitPanel: () => { state.triggerFocusMessageTick += 1; },
   updateFf: () => void openUpdateFfPreview(),
   openDiff: () => {
-    if (state.selectedChangePath) {
-      void openDiffTab(state.selectedChangePath, { kind: "worktreeVsHead", path: state.selectedChangePath }, "changes");
+    const path = state.selectedChangePath;
+    if (!path) return;
+    const entries = [...(state.status?.entries ?? []), ...Object.values(state.expandedUntrackedDirs).flat()];
+    const entry = entries.find((e) => e.path === path);
+    if (entry?.isConflict) {
+      void openConflictTab(entry.path);
+      return;
     }
+    if (entry?.isUntracked && entry.path.endsWith("/")) {
+      void expandUntrackedDirectory(entry.path);
+      return;
+    }
+    const kind = entry?.isUntracked
+      ? "untracked"
+      : state.selectedChangeSection === "staged"
+        ? "indexVsHead"
+        : state.selectedChangeSection === "unstaged"
+          ? "worktreeVsIndex"
+          : "worktreeVsHead";
+    void openDiffTab(baseNameOf(path), { kind, path }, "changes");
   },
   search: () => {
     if (activeDiffTab.value) state.triggerDiffSearchTick += 1;

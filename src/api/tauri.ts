@@ -163,6 +163,10 @@ export const api = {
     cmd<void>("set_worktree_lock", { worktreeId, targetPath, locked, reason }),
   pruneWorktrees: (worktreeId: string) => cmd<string>("prune_worktrees", { worktreeId }),
   inspectRepoCapabilities: (worktreeId: string) => cmd<T.RepoCapabilities>("inspect_repo_capabilities", { worktreeId }),
+  listLfsFiles: (worktreeId: string) => cmd<T.LfsFileInfo[]>("list_lfs_files", { worktreeId }),
+  lfsPull: (worktreeId: string) => cmd<string>("lfs_pull", { worktreeId }),
+  lfsFetch: (worktreeId: string) => cmd<string>("lfs_fetch", { worktreeId }),
+  lfsPrune: (worktreeId: string) => cmd<string>("lfs_prune", { worktreeId }),
   unshallowRepo: (worktreeId: string) => cmd<string>("unshallow_repo", { worktreeId }),
   updateSubmodules: (worktreeId: string, init: boolean, recursive: boolean) => cmd<string>("update_submodules", { worktreeId, init, recursive }),
   setSparseCheckout: (worktreeId: string, patterns: string[]) => cmd<string[]>("set_sparse_checkout", { worktreeId, patterns }),
@@ -207,6 +211,7 @@ export const api = {
   applyRecovery: (worktreeId: string, recordId: string) => cmd<T.RecoveryDiagnosis>("apply_recovery", { worktreeId, recordId }),
   dismissRecovery: (recordId: string) => cmd<void>("dismiss_recovery", { recordId }),
   getDiagnostics: () => cmd<T.DiagnosticsSnapshot>("get_diagnostics"),
+  clearCaches: () => cmd<void>("clear_caches"),
   onRepoSummaryStale: (handler: (payload: { worktreeId: string; degraded: string | null }) => void) =>
     listen<{ worktreeId: string; degraded: string | null }>("repo-summary-stale", (e) => handler(e.payload)),
 };

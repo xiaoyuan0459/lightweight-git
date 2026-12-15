@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from "vue";
 import { api, pickFolder } from "../api/tauri";
+import type { LfsFileInfo } from "../api/types";
 import { extractMessage, focusRepository, refreshActiveRepo, setError, state } from "../stores/appStore";
 
 const activeTab = ref<"worktrees" | "special">("worktrees");
@@ -13,6 +14,7 @@ const sparsePatternsText = ref("");
 const excludeText = ref("");
 const localError = ref<string | null>(null);
 const busy = ref(false);
+const lfsFiles = ref<LfsFileInfo[]>([]);
 
 async function loadAllData() {
   if (!state.activeWorktreeId) return;
@@ -27,6 +29,11 @@ async function loadAllData() {
     state.repoCapabilities = caps;
     sparsePatternsText.value = caps.sparsePatterns.join("\n");
     excludeText.value = exc;
+    if (caps.lfsDetected && caps.lfsAvailable) {
+      try { lfsFiles.value = await api.listLfsFiles(state.activeWorktreeId); } catch { lfsFiles.value = []; }
+    } else {
+      lfsFiles.value = [];
+    }
   } catch (err) { localError.value = extractMessage(err); }
 }
 
@@ -111,6 +118,14 @@ const saveExclude = () => state.activeWorktreeId && runOp(async () => {
   state.bannerNotice = "已保存 .git/info/exclude";
   await refreshActiveRepo();
 });
+
+const runLfsOp = (action: "pull" | "fetch" | "prune") => state.activeWorktreeId && runOp(async () => {
+  const id = state.activeWorktreeId!;
+  const msg = action === "pull" ? await api.lfsPull(id) : action === "fetch" ? await api.lfsFetch(id) : await api.lfsPrune(id);
+  state.bannerNotice = msg;
+  await loadAllData();
+  await refreshActiveRepo();
+}, true);
 </script>
 
 <template>
@@ -180,6 +195,18 @@ const saveExclude = () => state.activeWorktreeId && runOp(async () => {
                     : state.repoCapabilities.lfsAvailable ? "工具可用，当前仓未配置" : "未配置"
                 }}
               </div>
+              <div v-if="state.repoCapabilities.lfsDetected && state.repoCapabilities.lfsAvailable" class="add-row">
+                <button class="btn" :disabled="busy" @click="runLfsOp('pull')">拉取对象 (pull)</button>
+                <button class="btn" :disabled="busy" @click="runLfsOp('fetch')">获取对象 (fetch)</button>
+                <button class="btn" :disabled="busy" @click="runLfsOp('prune')">清理缓存 (prune)</button>
+              </div>
+              <div v-if="lfsFiles.length > 0" class="lfs-list">
+                <div v-for="lf in lfsFiles.slice(0, 20)" :key="lf.oid + lf.path" class="muted mono lfs-row">
+                  <span class="badge">{{ lf.downloaded ? "已下载" : "指针" }}</span>
+                  <span>{{ lf.path }}</span>
+                </div>
+                <div v-if="lfsFiles.length > 20" class="muted">… 共 {{ lfsFiles.length }} 个 LFS 文件</div>
+              </div>
             </div>
             <div class="cap-item">
               <div class="strong">子模块 (Submodules: {{ state.repoCapabilities.submodules.length }})</div>
@@ -224,4 +251,6 @@ const saveExclude = () => state.activeWorktreeId && runOp(async () => {
 .section-box, .cap-item { padding: 10px; display: flex; flex-direction: column; gap: 8px; }
 .caps-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; }
 .area-sm { min-height: 74px; resize: vertical; width: 100%; }
+.lfs-list { display: flex; flex-direction: column; gap: 3px; max-height: 120px; overflow-y: auto; }
+.lfs-row { display: flex; align-items: center; gap: 6px; word-break: break-all; }
 </style>

@@ -173,6 +173,10 @@ fn command_handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> boo
         commands::set_worktree_lock,
         commands::prune_worktrees,
         commands::inspect_repo_capabilities,
+        commands::list_lfs_files,
+        commands::lfs_pull,
+        commands::lfs_fetch,
+        commands::lfs_prune,
         commands::unshallow_repo,
         commands::update_submodules,
         commands::set_sparse_checkout,
@@ -209,6 +213,7 @@ fn command_handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> boo
         commands::apply_recovery,
         commands::dismiss_recovery,
         commands::get_diagnostics,
+        commands::clear_caches,
     ]
 }
 

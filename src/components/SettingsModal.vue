@@ -5,10 +5,10 @@ import type { GpgConfig } from "../api/types";
 import { formatCombo, SHORTCUT_DEFINITIONS } from "../composables/useShortcuts";
 import { applyTheme, effectiveCommitMode, extractMessage, refreshCherryPickedHighlights, state, switchCommitMode } from "../stores/appStore";
 
-type SectionKey = "git" | "log" | "signing" | "appearance" | "shortcuts";
+type SectionKey = "git" | "log" | "signing" | "appearance" | "shortcuts" | "storage";
 const SECTIONS: Array<[SectionKey, string]> = [
   ["git", "版本控制 → Git"], ["log", "版本控制 → 日志"], ["signing", "签名与外部工具"],
-  ["appearance", "外观"], ["shortcuts", "快捷键"],
+  ["appearance", "外观"], ["shortcuts", "快捷键"], ["storage", "存储与缓存"],
 ];
 
 const activeSection = ref<SectionKey>("git");
@@ -97,6 +97,26 @@ async function resetShortcuts() {
   state.settings.keybindings = {};
   capturingId.value = null;
   await saveSettings();
+}
+
+const cacheClearing = ref(false);
+const cacheFeedback = ref<string | null>(null);
+const cacheError = ref<string | null>(null);
+
+async function clearWorkspaceCaches() {
+  cacheClearing.value = true;
+  cacheFeedback.value = null;
+  cacheError.value = null;
+  try {
+    await api.clearCaches();
+    state.repositories = await api.listRepositories();
+    state.diagnostics = await api.getDiagnostics();
+    cacheFeedback.value = "已清理快照与内存缓存（草稿、搁置、变更列表与恢复记录已完整保留）";
+  } catch (err) {
+    cacheError.value = extractMessage(err);
+  } finally {
+    cacheClearing.value = false;
+  }
 }
 </script>
 
@@ -189,7 +209,7 @@ async function resetShortcuts() {
             <label class="inline-check"><input v-model="state.settings.theme" type="radio" value="light" @change="saveSettings" /><span>浅色（Light）</span></label>
           </template>
 
-          <template v-else>
+          <template v-else-if="activeSection === 'shortcuts'">
             <div class="btn-row"><h4>快捷键设置</h4><button class="btn" @click="resetShortcuts">恢复默认</button></div>
             <div v-if="shortcutConflicts.size > 0" class="err-box">检测到重复快捷键绑定，请修改冲突项以免按键被覆盖。</div>
             <table class="keymap-table">
@@ -213,6 +233,24 @@ async function resetShortcuts() {
               </tbody>
             </table>
           </template>
+
+          <template v-else>
+            <h4>存储与缓存诊断</h4>
+            <div v-if="state.diagnostics" class="diag-grid">
+              <div>已打开仓库：<strong>{{ state.diagnostics.openRepoCount }}</strong></div>
+              <div>实时关注：<strong>{{ state.diagnostics.liveWatchCount }}</strong>（活跃监听 {{ state.diagnostics.activeWatcherCount }}）</div>
+              <div>日志内存缓存：<strong>{{ (state.diagnostics.logCacheBytes / 1048576).toFixed(2) }} MiB</strong></div>
+              <div>Diff 内存缓存：<strong>{{ (state.diagnostics.diffCacheBytes / 1048576).toFixed(2) }} MiB</strong></div>
+              <div class="muted mono">数据库：{{ state.diagnostics.dbPath }}</div>
+            </div>
+            <div v-if="cacheError" class="err-box">{{ cacheError }}</div>
+            <div v-if="cacheFeedback" class="ok-banner">{{ cacheFeedback }}</div>
+            <div>
+              <button class="btn" :disabled="cacheClearing" @click="clearWorkspaceCaches">
+                {{ cacheClearing ? "清理中..." : "清理快照与内存缓存" }}
+              </button>
+            </div>
+          </template>
         </div>
       </div>
     </div>
@@ -235,4 +273,5 @@ async function resetShortcuts() {
 .key-capture { width: 170px; cursor: pointer; }
 .key-capture.conflict { border-color: var(--status-deleted); }
 .ok-banner { padding: 7px 10px; border-radius: 4px; background: var(--status-added-bg); color: var(--status-added); }
+.diag-grid { display: flex; flex-direction: column; gap: 6px; padding: 10px; border: 1px solid var(--border-subtle); border-radius: 5px; background: var(--bg-canvas); }
 </style>

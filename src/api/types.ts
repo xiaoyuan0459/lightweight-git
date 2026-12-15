@@ -180,9 +180,13 @@ export interface RepoCapabilities {
   isShallow: boolean; isBare: boolean; isLinkedWorktree: boolean; sparseCheckoutEnabled: boolean;
   sparsePatterns: string[]; submodules: SubmoduleInfo[]; lfsDetected: boolean; lfsAvailable: boolean; lfsTrackedCount: number;
 }
+export interface LfsFileInfo { oid: string; path: string; downloaded: boolean; }
 export interface TreeEntry { path: string; name: string; kind: string; oid: string; mode: string; size: number | null; }
 export interface BlobPreview { path: string; rev: string; isBinary: boolean; isTruncated: boolean; sizeBytes: number; content: string; }
-export interface BatchPreflightItem { worktreeId: string; displayName: string; branch: string; remote: string | null; status: BatchStatus; reason: string | null; }
+export interface BatchPreflightItem {
+  worktreeId: string; displayName: string; branch: string; remote: string | null; status: BatchStatus; reason: string | null;
+  previewFiles?: string[]; totalFiles?: number;
+}
 export interface BatchItemOutcome { worktreeId: string; displayName: string; status: BatchStatus; message: string; canRetry: boolean; }
 export interface OperationPlanSummary {
   planId: string; kind: "commit" | "push" | "updateFf" | "batchFetch" | "batchCheckout" | "batchCommit" | "batchPush";

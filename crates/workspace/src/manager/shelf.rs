@@ -1,7 +1,9 @@
 use super::*;
 use git_core::fingerprint::{capture_fingerprint, verify_fingerprint};
+use git_core::status::expand_untracked_dir;
 use std::collections::{BTreeSet, HashSet};
 use std::io::Write;
+use storage::ShelfEntry;
 
 fn invalid(message: impl Into<String>) -> GitError {
     GitError::Validation { message: message.into() }

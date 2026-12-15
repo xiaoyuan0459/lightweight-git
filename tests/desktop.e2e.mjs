@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { execFileSync } from "node:child_process";
+import { pathToFileURL } from "node:url";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { api } from "../src/api/tauri.ts";
 
@@ -239,6 +240,341 @@ await scenario("focusing repo #1 after snapshot refreshes keeps isActive on repo
   await api.refreshSnapshot(c.id,false);
   await api.refreshSnapshot(id,false);
   assert.equal((await api.listRepositories()).find(x=>x.isActive)?.record.worktreeId,id);
+});
+
+await scenario("protected force-with-lease push rejects stale remote and succeeds after fetch", async ({dir,id,git,write,head}) => {
+  const bare = dir + "-lease.git";
+  git("init","--bare",bare);
+  gitAt(bare,"symbolic-ref","HEAD","refs/heads/main");
+  const bareUrl = pathToFileURL(bare).href;
+  git("remote","add","origin",bareUrl);
+  git("push","-u","origin","main");
+  const staleOid = head();
+
+  const cloneDir = dir + "-clone";
+  const cloned = await api.cloneRepository(bareUrl,cloneDir);
+  await api.trustRepository(cloned.worktreeId,true);
+  fs.writeFileSync(path.join(cloneDir,"b"),"from-clone\n");
+  gitAt(cloneDir,"commit","-am","remote update");
+  gitAt(cloneDir,"push","origin","main");
+  const remoteHead = gitAt(cloneDir,"rev-parse","HEAD");
+
+  write("a","diverged\n");
+  git("commit","-am","local diverge");
+
+  const stalePlan = await api.planPush({
+    worktreeId:id,
+    remote:"origin",
+    localBranch:"main",
+    setUpstream:false,
+    forceWithLease:true,
+    expectedRemoteOid:staleOid,
+  });
+  await assert.rejects(execute(stalePlan));
+  assert.equal(gitAt(bare,"rev-parse","refs/heads/main"),remoteHead);
+
+  await api.fetchSingleRepo(id,"origin");
+  const freshOid = git("rev-parse","origin/main");
+  assert.equal(freshOid,remoteHead);
+
+  await assert.rejects(api.planPush({
+    worktreeId:id,
+    remote:"origin",
+    localBranch:"main",
+    setUpstream:false,
+    forceWithLease:true,
+    expectedRemoteOid:staleOid,
+  }), {code:"STALE_PLAN"});
+
+  const freshPlan = await api.planPush({
+    worktreeId:id,
+    remote:"origin",
+    localBranch:"main",
+    setUpstream:false,
+    forceWithLease:true,
+    expectedRemoteOid:freshOid,
+  });
+  await execute(freshPlan);
+  assert.equal(gitAt(bare,"rev-parse","refs/heads/main"),head());
+});
+
+await scenario("BatchCheckout rejects worktree dirtied after preflight snapshot", async ({id,git,write,read}) => {
+  git("branch","feature");
+  const plan = await api.planBatchCheckout([id],"feature",false);
+  assert.equal(plan.batchPreflight.length,1);
+  assert.equal(plan.batchPreflight[0].status,"ready");
+
+  write("b","unsaved edit\n");
+  const done = await execute(plan);
+  assert.equal(done.batchItems.length,1);
+  assert.equal(done.batchItems[0].status,"failed");
+  assert.equal(git("branch","--show-current"),"main");
+  assert.equal(read("b"),"unsaved edit\n");
+});
+
+await scenario("BatchCommit preflight populates previewFiles and totalFiles", async ({id,git,write}) => {
+  write("b","changed in batch\n");
+  write("extra.txt","new batch file\n");
+  const plan = await api.planBatchCommit([{worktreeId:id,mode:"checkbox",message:"batch msg"}]);
+  assert.equal(plan.batchPreflight.length,1);
+  assert.equal(plan.batchPreflight[0].status,"ready");
+  assert.equal(plan.batchPreflight[0].totalFiles,2);
+  assert.ok(plan.batchPreflight[0].previewFiles.includes("b"));
+  assert.ok(plan.batchPreflight[0].previewFiles.includes("extra.txt"));
+
+  const done = await execute(plan);
+  assert.equal(done.batchItems[0].status,"succeeded");
+  assert.equal(git("log","-1","--format=%s"),"batch msg");
+});
+
+await scenario("interactive rebase supports reorder, reword, squash, and drop", async ({dir,id,git,write,read,head}) => {
+  const base = head();
+  for (const n of [1,2,3,4]) {
+    write(`f${n}`,`v${n}\n`);
+    git("add",`f${n}`);
+    git("commit","-m",`c${n}`);
+  }
+  const plan = await api.planInteractiveRebase(id,base);
+  assert.equal(plan.items.length,4);
+  const bySubject = s => plan.items.find(x => x.subject === s);
+  const [c1,c2,c3,c4] = [bySubject("c1"),bySubject("c2"),bySubject("c3"),bySubject("c4")];
+  assert.ok(c1 && c2 && c3 && c4);
+
+  const rewritten = [
+    {...c2,action:"pick",newMessage:null},
+    {...c1,action:"reword",newMessage:"reworded c1"},
+    {...c3,action:"squash",newMessage:"combined c1+c3"},
+    {...c4,action:"drop",newMessage:null},
+  ];
+  const res = await api.executeInteractiveRebase(id,plan.planId,rewritten);
+  assert.equal(res.status,"succeeded");
+  assert.equal(res.ongoingOp,"none");
+  assert.equal(git("rev-list","--count",`${base}..HEAD`),"2");
+  assert.equal(fs.existsSync(path.join(dir,"f4")),false);
+  assert.equal(read("f1"),"v1\n");
+  assert.equal(read("f2"),"v2\n");
+  assert.equal(read("f3"),"v3\n");
+  assert.deepEqual(git("log","--format=%s",`${base}..HEAD`).split("\n"),["combined c1+c3","c2"]);
+});
+
+await scenario("three-way merge conflict resolves cleanly and second conflict aborts", async ({id,git,write,read}) => {
+  git("checkout","-b","side");
+  write("b","from-side\n");
+  git("commit","-am","side change");
+  git("checkout","main");
+  write("b","from-main\n");
+  git("commit","-am","main change");
+
+  const m1 = await api.mergeRef(id,"side");
+  assert.equal(m1.status,"conflict");
+  assert.equal(m1.ongoingOp,"merge");
+  assert.ok(m1.conflictedFiles.includes("b"));
+
+  const sides = await api.readConflictSides(id,"b");
+  assert.equal(sides.baseContent?.trim(),"old");
+  assert.equal(sides.oursContent?.trim(),"from-main");
+  assert.equal(sides.theirsContent?.trim(),"from-side");
+
+  await api.resolveConflict(id,"b",{kind:"saveContent",content:"merged-both\n"});
+  const cont = await api.continueOngoingOp(id);
+  assert.equal(cont.status,"succeeded");
+  assert.equal(cont.ongoingOp,"none");
+  assert.equal(read("b"),"merged-both\n");
+  assert.equal(git("rev-list","--parents","-n","1","HEAD").split(" ").length,3);
+
+  git("checkout","-b","side2","HEAD^");
+  write("b","side2\n");
+  git("commit","-am","side2 change");
+  git("checkout","main");
+  const m2 = await api.mergeRef(id,"side2");
+  assert.equal(m2.status,"conflict");
+  const ab = await api.abortOngoingOp(id);
+  assert.equal(ab.status,"succeeded");
+  assert.equal(ab.ongoingOp,"none");
+  assert.equal(read("b"),"merged-both\n");
+});
+
+await scenario("literal bracket filenames stay isolated in stashSave, stashPop, and revertWorkingPaths", async ({id,git,write,read}) => {
+  write("a[12].txt","orig-bracket\n");
+  write("a1.txt","orig-one\n");
+  git("add","a[12].txt","a1.txt");
+  git("commit","-m","add bracket files");
+
+  write("a[12].txt","dirty-bracket\n");
+  write("a1.txt","dirty-one\n");
+  await api.stashSave(id,"bracket-only",false,["a[12].txt"]);
+  assert.equal(read("a[12].txt"),"orig-bracket\n");
+  assert.equal(read("a1.txt"),"dirty-one\n");
+
+  const popped = await api.stashPop(id,"stash@{0}");
+  assert.equal(popped.hadConflicts,false);
+  assert.equal(read("a[12].txt"),"dirty-bracket\n");
+  assert.equal(read("a1.txt"),"dirty-one\n");
+
+  await api.revertWorkingPaths(id,["a[12].txt"]);
+  assert.equal(read("a[12].txt"),"orig-bracket\n");
+  assert.equal(read("a1.txt"),"dirty-one\n");
+});
+
+await scenario("rewordCommit, createFixupCommit, and uncommitHead update history consistently", async ({id,git,write,head}) => {
+  write("b","c1\n");
+  git("commit","-am","c1");
+  const oid1 = head();
+  write("a","c2\n");
+  git("commit","-am","c2");
+
+  const rw = await api.rewordCommit(id,oid1,"reworded ancestor");
+  assert.equal(rw.status,"succeeded");
+  assert.deepEqual(git("log","--format=%s","-n","2").split("\n"),["c2","reworded ancestor"]);
+
+  write("b","for-fixup\n");
+  await api.stagePaths(id,["b"]);
+  const target = git("rev-parse","HEAD~1");
+  const fxShort = await api.createFixupCommit(id,target);
+  assert.ok(fxShort.length >= 7);
+  assert.equal(git("log","-1","--format=%s"),"fixup! reworded ancestor");
+
+  const parentBeforeUncommit = git("rev-parse","HEAD^");
+  const unc = await api.uncommitHead(id);
+  assert.equal(unc.newHead,parentBeforeUncommit);
+  assert.ok(unc.previousMessage.includes("fixup! reworded ancestor"));
+  assert.equal(head(),parentBeforeUncommit);
+});
+
+await scenario("review reads return file history, blame, block history, tree, blob, and revision comparison", async ({dir,id,gen,git,write}) => {
+  fs.mkdirSync(path.join(dir,"sub"),{recursive:true});
+  write("a",partial);
+  write("sub/doc.txt","hello doc\n");
+  git("add","a","sub/doc.txt");
+  git("commit","-m","touch a and sub/doc");
+
+  const fh = await api.readFileHistory(id,"a",gen,20);
+  assert.ok(fh.length >= 2);
+
+  const blame = await api.readFileBlame(id,"a",gen,null);
+  assert.equal(blame.length,30);
+  assert.ok(blame.every(l => l.oid && l.author && typeof l.text === "string"));
+
+  const bh = await api.readBlockHistory(id,"a",1,5,null,gen);
+  assert.ok(bh.length >= 2);
+
+  const tree = await api.listTreeAtRevision(id,"HEAD",null,gen);
+  assert.ok(tree.some(e => e.name === "a"));
+  assert.ok(tree.some(e => e.name === "sub"));
+
+  const blob = await api.readBlobAtRevision(id,"HEAD","sub/doc.txt",gen);
+  assert.equal(blob.isBinary,false);
+  assert.equal(blob.content,"hello doc\n");
+
+  const cmp = await api.compareRevisions(id,"HEAD~1","HEAD",gen);
+  assert.equal(cmp.commits.length,1);
+  assert.ok(cmp.files.some(f => f.path === "a"));
+  assert.ok(cmp.files.some(f => f.path === "sub/doc.txt"));
+});
+
+await scenario("worktrees, sparse checkout, unshallow, submodules, exclude file, and clearCaches work via IPC", async ({dir,id,git,write}) => {
+  const wtPath = dir + "-wt";
+  await api.addWorktree(id,wtPath,"wt-branch",true,null,false);
+  assert.equal((await api.listWorktrees(id)).length,2);
+  await api.setWorktreeLock(id,wtPath,true,"busy");
+  const lockedWt = (await api.listWorktrees(id)).find(w => w.branch === "wt-branch");
+  assert.equal(lockedWt?.isLocked,true);
+  assert.equal(lockedWt?.lockReason,"busy");
+  await api.setWorktreeLock(id,wtPath,false,null);
+  await api.removeWorktree(id,wtPath,false);
+  assert.equal((await api.listWorktrees(id)).length,1);
+
+  fs.mkdirSync(path.join(dir,"dirA"),{recursive:true});
+  fs.mkdirSync(path.join(dir,"dirB"),{recursive:true});
+  write("dirA/x.txt","x\n");
+  write("dirB/y.txt","y\n");
+  git("add","dirA/x.txt","dirB/y.txt");
+  git("commit","-m","sparse dirs");
+  await api.setSparseCheckout(id,["dirA"]);
+  assert.equal(fs.existsSync(path.join(dir,"dirA","x.txt")),true);
+  assert.equal(fs.existsSync(path.join(dir,"dirB","y.txt")),false);
+  assert.equal((await api.inspectRepoCapabilities(id)).sparseCheckoutEnabled,true);
+  await api.setSparseCheckout(id,[]);
+  assert.equal(fs.existsSync(path.join(dir,"dirB","y.txt")),true);
+  assert.equal((await api.inspectRepoCapabilities(id)).sparseCheckoutEnabled,false);
+
+  const bareShallow = dir + "-shallow-bare.git";
+  git("init","--bare",bareShallow);
+  gitAt(bareShallow,"symbolic-ref","HEAD","refs/heads/main");
+  git("remote","add","origin",pathToFileURL(bareShallow).href);
+  git("push","-u","origin","main");
+  const shallowDir = dir + "-shallow";
+  gitAt(root,"clone","--depth=1",pathToFileURL(bareShallow).href,shallowDir);
+  const shallowRec = await api.addRepository(shallowDir,true);
+  assert.equal((await api.inspectRepoCapabilities(shallowRec.worktreeId)).isShallow,true);
+  await api.unshallowRepo(shallowRec.worktreeId);
+  assert.equal((await api.inspectRepoCapabilities(shallowRec.worktreeId)).isShallow,false);
+  assert.equal(gitAt(shallowDir,"rev-list","--count","HEAD"),git("rev-list","--count","HEAD"));
+
+  const subDir = fs.mkdtempSync(path.join(root,"submod-"));
+  gitAt(subDir,"init","-b","main");
+  fs.writeFileSync(path.join(subDir,"hello.txt"),"sub\n");
+  gitAt(subDir,"add",".");
+  gitAt(subDir,"commit","-m","sub init");
+  const parentDir = fs.mkdtempSync(path.join(root,"subparent-"));
+  gitAt(parentDir,"init","-b","main");
+  fs.writeFileSync(path.join(parentDir,"root.txt"),"root\n");
+  gitAt(parentDir,"add",".");
+  gitAt(parentDir,"commit","-m","parent init");
+  gitAt(parentDir,"-c","protocol.file.allow=always","submodule","add",pathToFileURL(subDir).href,"libs/sub");
+  gitAt(parentDir,"commit","-m","add submodule");
+  const clonedParent = parentDir + "-cloned";
+  gitAt(root,"clone",pathToFileURL(parentDir).href,clonedParent);
+  const clonedParentRec = await api.addRepository(clonedParent,true);
+  assert.equal((await api.inspectRepoCapabilities(clonedParentRec.worktreeId)).submodules[0]?.status,"uninitialized");
+  await api.updateSubmodules(clonedParentRec.worktreeId,true,true);
+  assert.equal((await api.inspectRepoCapabilities(clonedParentRec.worktreeId)).submodules[0]?.status,"clean");
+  assert.equal(fs.existsSync(path.join(clonedParent,"libs","sub","hello.txt")),true);
+
+  await api.writeExcludeFile(id,"*.local-ignore\n");
+  assert.ok((await api.readExcludeFile(id)).includes("*.local-ignore"));
+
+  await api.saveDraft(id,"main","draft-survives",false);
+  write("b","for-shelf\n");
+  await api.shelveChanges(id,"shelf-survives",["b"]);
+  await api.clearCaches();
+  const diag = await api.getDiagnostics();
+  assert.equal(diag.logCacheBytes,0);
+  assert.equal(diag.diffCacheBytes,0);
+  assert.equal((await api.loadDraft(id,"main"))?.message,"draft-survives");
+  assert.ok((await api.listShelves(id)).some(s => s.name === "shelf-survives"));
+});
+
+await scenario("Git LFS inspect, list, fetch, pull, prune, and untrusted guard", async ({dir,id,git,write}) => {
+  const bare = dir + "-lfs.git";
+  git("init","--bare",bare);
+  gitAt(bare,"symbolic-ref","HEAD","refs/heads/main");
+  git("remote","add","origin",pathToFileURL(bare).href);
+
+  git("lfs","install","--local");
+  git("lfs","track","*.bin");
+  write("payload.bin",Buffer.from([0,1,2,3,255,42,99,100]));
+  git("add",".gitattributes","payload.bin");
+  git("commit","-m","add lfs payload");
+  git("push","-u","origin","main");
+
+  const caps = await api.inspectRepoCapabilities(id);
+  assert.equal(caps.lfsDetected,true);
+  assert.equal(caps.lfsAvailable,true);
+  assert.ok(caps.lfsTrackedCount >= 1);
+
+  const files = await api.listLfsFiles(id);
+  assert.ok(files.some(f => f.path === "payload.bin" && f.downloaded === true && f.oid.length > 0));
+
+  const fetched = await api.lfsFetch(id);
+  const pulled = await api.lfsPull(id);
+  const pruned = await api.lfsPrune(id);
+  assert.ok(typeof fetched === "string" && fetched.length > 0);
+  assert.ok(typeof pulled === "string" && pulled.length > 0);
+  assert.ok(typeof pruned === "string" && pruned.length > 0);
+
+  await api.trustRepository(id,false);
+  await assert.rejects(() => api.lfsPull(id));
 });
 
 io.close();

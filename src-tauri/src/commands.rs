@@ -8,7 +8,7 @@ use git_core::remote::FetchOutcome;
 use git_core::rewrite::{InteractiveRebasePlan, RebaseTodoItem, ResetMode, ResetPreview, UncommitOutcome};
 use git_core::stash::{StashApplyOutcome, StashEntry};
 use git_core::status::{FileChangeEntry, RepoStatus};
-use git_core::worktree::{RepoCapabilities, WorktreeInfo};
+use git_core::worktree::{LfsFileInfo, RepoCapabilities, WorktreeInfo};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -151,6 +151,7 @@ blocking_cmd!(check_recovery(worktree_id: String) -> Vec<(RecoveryRecord, Recove
 async_cmd!(apply_recovery(worktree_id: String, record_id: String) -> RecoveryDiagnosis => |ws| ws.apply_recovery_by_id(&worktree_id, &record_id));
 sync_cmd!(dismiss_recovery(record_id: String) -> () => |ws| ws.dismiss_recovery(&record_id));
 sync_cmd!(get_diagnostics() -> DiagnosticsSnapshot => |ws| ws.get_diagnostics());
+sync_cmd!(clear_caches() -> () => |ws| ws.clear_caches());
 
 // --- Status, Log, Diff & Review Reads ---
 
@@ -246,6 +247,10 @@ async_cmd!(remove_worktree(worktree_id: String, target_path: String, force: bool
 async_cmd!(set_worktree_lock(worktree_id: String, target_path: String, locked: bool, reason: Option<String>) -> () => |ws| ws.set_worktree_lock(&worktree_id, target_path, locked, reason));
 async_cmd!(prune_worktrees(worktree_id: String) -> String => |ws| ws.prune_worktrees(&worktree_id));
 async_cmd!(inspect_repo_capabilities(worktree_id: String) -> RepoCapabilities => |ws| ws.inspect_repo_capabilities(&worktree_id));
+async_cmd!(list_lfs_files(worktree_id: String) -> Vec<LfsFileInfo> => |ws| ws.list_lfs_files(&worktree_id));
+async_cmd!(lfs_pull(worktree_id: String) -> String => |ws| ws.lfs_pull(&worktree_id));
+async_cmd!(lfs_fetch(worktree_id: String) -> String => |ws| ws.lfs_fetch(&worktree_id));
+async_cmd!(lfs_prune(worktree_id: String) -> String => |ws| ws.lfs_prune(&worktree_id));
 async_cmd!(unshallow_repo(worktree_id: String) -> String => |ws| ws.unshallow_repo(&worktree_id));
 async_cmd!(update_submodules(worktree_id: String, init: bool, recursive: bool) -> String => |ws| ws.update_submodules(&worktree_id, init, recursive));
 async_cmd!(set_sparse_checkout(worktree_id: String, patterns: Vec<String>) -> Vec<String> => |ws| ws.set_sparse_checkout(&worktree_id, patterns));

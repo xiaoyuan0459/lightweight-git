@@ -57,17 +57,32 @@ async function relocateMissingRepo(item: RepoOverviewItem) {
   } catch (err) { setError(err); }
 }
 
+const batchRefreshing = ref(false);
+const batchRefreshProgress = ref("");
+
 async function batchLocalRefresh() {
+  if (batchRefreshing.value) return;
   const targets = selectedBatchIds.value.length > 0 ? selectedBatchIds.value : state.repositories.map((r) => r.record.worktreeId);
+  if (targets.length === 0) return;
+  batchRefreshing.value = true;
   let cursor = 0;
-  const worker = async () => {
-    while (cursor < targets.length) {
-      const id = targets[cursor++];
-      try { await api.refreshSnapshot(id, false); } catch { /* surfaced in snapshot status */ }
-    }
-  };
-  await Promise.all([worker(), worker()]);
-  state.repositories = await api.listRepositories();
+  let done = 0;
+  batchRefreshProgress.value = `刷新中 0/${targets.length}...`;
+  try {
+    const worker = async () => {
+      while (cursor < targets.length) {
+        const id = targets[cursor++];
+        try { await api.refreshSnapshot(id, false); } catch { /* surfaced in snapshot status */ }
+        done += 1;
+        batchRefreshProgress.value = `刷新中 ${done}/${targets.length}...`;
+      }
+    };
+    await Promise.all([worker(), worker()]);
+    state.repositories = await api.listRepositories();
+  } finally {
+    batchRefreshing.value = false;
+    batchRefreshProgress.value = "";
+  }
 }
 
 function statusPillLabel(item: RepoOverviewItem): string {
@@ -106,7 +121,9 @@ function statusPillLabel(item: RepoOverviewItem): string {
           <button class="btn" @click="selectAllBatch(selectedBatchIds.length < state.repositories.length)">
             {{ selectedBatchIds.length === state.repositories.length ? "取消全选" : "全选" }}
           </button>
-          <button class="btn" @click="batchLocalRefresh">批量本地刷新</button>
+          <button class="btn" :disabled="batchRefreshing" @click="batchLocalRefresh">
+            {{ batchRefreshing ? (batchRefreshProgress || "刷新中...") : "批量本地刷新" }}
+          </button>
           <button class="btn btn-primary" :disabled="selectedBatchIds.length === 0" @click="openBatchFetchPreview(selectedBatchIds)">
             批量获取 (Fetch {{ selectedBatchIds.length }})
           </button>

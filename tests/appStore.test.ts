@@ -1,0 +1,464 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { registerHooks } from "node:module";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if ((specifier.startsWith("./") || specifier.startsWith("../")) && !path.extname(specifier) && context.parentURL) {
+      const parentPath = fileURLToPath(context.parentURL);
+      const candidate = path.resolve(path.dirname(parentPath), `${specifier}.ts`);
+      if (fs.existsSync(candidate)) {
+        return { shortCircuit: true, url: pathToFileURL(candidate).href };
+      }
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+globalThis.window = { crypto: globalThis.crypto } as unknown as Window & typeof globalThis;
+const { clearMocks, mockIPC } = await import("@tauri-apps/api/mocks");
+mockIPC(() => null, { shouldMockEvents: true });
+
+const store = await import("../src/stores/appStore.ts");
+const { MAX_LOADED_LOG_COMMITS } = await import("../src/utils/workspaceState.ts");
+
+function makeRepoOverview(worktreeId: string, isActive = false, branchHead = "main") {
+  return {
+    record: {
+      worktreeId,
+      repoId: `repo-${worktreeId}`,
+      path: `/tmp/${worktreeId}`,
+      displayName: worktreeId,
+      trusted: true,
+      isFavorite: false,
+      watchLive: false,
+      lastCheckedAt: 1000,
+      snapshot: {
+        branchHead,
+        detached: false,
+        unborn: false,
+        upstream: null,
+        ahead: 0,
+        behind: 0,
+        changedCount: 0,
+        untrackedCount: 0,
+        conflictCount: 0,
+        lastCommitOid: "abc1234",
+        lastCommitSubject: "init",
+        lastCommitTime: 1000,
+        ongoingOp: "none",
+        available: true,
+        unavailableReason: null,
+        snapshotTruncated: false,
+      },
+      updatedAt: 1000,
+    },
+    isActive,
+    watchDegraded: null,
+  };
+}
+
+function makeCommit(idx: number) {
+  const oid = idx.toString(16).padStart(40, "0");
+  return {
+    oid,
+    shortOid: oid.slice(0, 7),
+    parents: [],
+    authorName: "Tester",
+    authorEmail: "tester@example.invalid",
+    authorTime: 1700000000 + idx,
+    committerTime: 1700000000 + idx,
+    subject: `commit ${idx}`,
+    refs: [],
+    graph: { column: 0, color: 0, laneCountBefore: 1, laneCountAfter: 1, passThrough: [], mergeLines: [] },
+  };
+}
+
+function makeDefaultHandlers(overrides: Record<string, (args: Record<string, unknown>) => unknown> = {}) {
+  let viewGen = 1;
+  const savedDrafts = new Map<string, { worktreeId: string; branchName: string; message: string; amend: boolean; updatedAt: number }>();
+  const repos = [makeRepoOverview("wt1", true)];
+  const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
+    open_workspace: () => ({ repositories: repos, settings: store.state.settings, diagnostics: makeDiag() }),
+    list_repositories: () => repos,
+    get_diagnostics: makeDiag,
+    focus_repo: (args) => {
+      viewGen += 1;
+      const worktreeId = String(args.worktreeId);
+      const item = repos.find((r) => r.record.worktreeId === worktreeId) ?? repos[0];
+      const branch = item.record.snapshot?.branchHead ?? "main";
+      return {
+        identity: {
+          repoId: item.record.repoId,
+          worktreeId,
+          commonDir: `${item.record.path}/.git`,
+          gitDir: `${item.record.path}/.git`,
+          worktreeRoot: item.record.path,
+          displayName: item.record.displayName,
+          isLinkedWorktree: false,
+          isBare: false,
+          ongoingOp: "none",
+        },
+        record: item.record,
+        viewGen,
+        viewState: {
+          activeTab: "log",
+          selectedCommitOid: null,
+          logScrollTop: 0,
+          filterText: null,
+          filterBranch: null,
+          filterAuthor: null,
+          filterPath: null,
+          filterMatchCase: false,
+          filterUseRegex: false,
+          checkedPaths: {},
+          checkedLines: {},
+          checkedFingerprint: null,
+          commitModeOverride: null,
+          paneLeftPct: 20,
+          paneRightPct: 23,
+        },
+        draft: savedDrafts.get(`${worktreeId}:${branch}`) ?? null,
+        pendingRecoveries: [],
+      };
+    },
+    read_status: () => ({
+      branchOid: "1".repeat(40),
+      branchHead: "main",
+      detached: false,
+      unborn: false,
+      upstream: null,
+      ahead: 0,
+      behind: 0,
+      ongoingOp: "none",
+      stateFingerprint: "fp-default",
+      entries: [],
+    }),
+    list_branches: () => [],
+    list_stashes: () => [],
+    list_shelves: () => [],
+    list_changelists: () => [],
+    list_tags: () => [],
+    inspect_repo_capabilities: () => ({
+      isShallow: false,
+      isBare: false,
+      isLinkedWorktree: false,
+      sparseCheckoutEnabled: false,
+      sparsePatterns: [],
+      submodules: [],
+      lfsDetected: false,
+      lfsAvailable: false,
+      lfsTrackedCount: 0,
+    }),
+    read_log: (args) => ({
+      taskId: "t-log",
+      queryId: "q-1",
+      viewGen: args.viewGen,
+      commits: [makeCommit(1)],
+      hasMore: false,
+      totalEmitted: 1,
+      done: true,
+    }),
+    read_commit_detail: (args) => ({
+      oid: String(args.oid),
+      shortOid: String(args.oid).slice(0, 7),
+      parents: [],
+      parentIndex: 0,
+      authorName: "Tester",
+      authorEmail: "tester@example.invalid",
+      authorTime: 1700000000,
+      committerName: "Tester",
+      committerTime: 1700000000,
+      subject: "commit 1",
+      body: "",
+      branches: ["main"],
+      files: [],
+    }),
+    list_operation_logs: () => [],
+    save_view_state: () => null,
+    save_draft: (args) => {
+      savedDrafts.set(`${args.worktreeId}:${args.branchName}`, {
+        worktreeId: String(args.worktreeId),
+        branchName: String(args.branchName),
+        message: String(args.message),
+        amend: Boolean(args.amend),
+        updatedAt: 1001,
+      });
+      return null;
+    },
+    load_draft: (args) => savedDrafts.get(`${args.worktreeId}:${args.branchName}`) ?? null,
+    ...overrides,
+  };
+  return { handlers, savedDrafts };
+}
+
+function makeDiag() {
+  return {
+    openRepoCount: 1,
+    liveWatchCount: 0,
+    activeWatcherCount: 1,
+    activeTaskCount: 0,
+    logCacheBytes: 0,
+    diffCacheBytes: 0,
+    viewGen: 2,
+    dbPath: "/tmp/state.sqlite3",
+  };
+}
+
+function resetStoreState() {
+  store.clearDraftDirty();
+  Object.assign(store.state, {
+    tauriAvailable: true,
+    loadingWorkspace: false,
+    repositories: [],
+    activeWorktreeId: null,
+    activeIdentity: null,
+    viewMode: "single",
+    viewGen: 0,
+    status: null,
+    expandedUntrackedDirs: {},
+    branches: [],
+    logCommits: [],
+    logQueryId: null,
+    logHasMore: false,
+    logCapped: false,
+    logTotalEmitted: 0,
+    logLoading: false,
+    logScrollTop: 0,
+    selectedCommitOid: null,
+    commitDetail: null,
+    centerTabs: [],
+    activeCenterTabId: "log",
+    checkedFiles: {},
+    checkedHunks: {},
+    checkedLines: {},
+    commitMessage: "",
+    amendMode: false,
+    savedNonAmendDraft: null,
+    bannerError: null,
+    bannerNotice: null,
+    modal: { kind: "none" },
+  });
+}
+
+test.beforeEach(() => {
+  clearMocks();
+  resetStoreState();
+});
+
+test("initializeWorkspace focuses active repository rather than index 0", async () => {
+  const repos = [makeRepoOverview("wt-cold", false), makeRepoOverview("wt-active", true)];
+  const focused: string[] = [];
+  const { handlers } = makeDefaultHandlers({
+    open_workspace: () => ({ repositories: repos, settings: store.state.settings, diagnostics: makeDiag() }),
+    list_repositories: () => repos,
+    focus_repo: (args) => {
+      focused.push(String(args.worktreeId));
+      return makeDefaultHandlers().handlers.focus_repo(args);
+    },
+  });
+  mockIPC((cmd, args = {}) => handlers[cmd]?.(args as Record<string, unknown>) ?? null, { shouldMockEvents: true });
+
+  await store.initializeWorkspace();
+  assert.deepEqual(focused, ["wt-active"]);
+  assert.equal(store.state.activeWorktreeId, "wt-active");
+});
+
+test("branch switch flushes active draft to previous branch and isolates editor per branch", async () => {
+  let currentBranch = "main";
+  const { handlers, savedDrafts } = makeDefaultHandlers({
+    read_status: () => ({
+      branchOid: "1".repeat(40),
+      branchHead: currentBranch,
+      detached: false,
+      unborn: false,
+      upstream: null,
+      ahead: 0,
+      behind: 0,
+      ongoingOp: "none",
+      stateFingerprint: `fp-${currentBranch}`,
+      entries: [],
+    }),
+  });
+  mockIPC((cmd, args = {}) => handlers[cmd]?.(args as Record<string, unknown>) ?? null, { shouldMockEvents: true });
+
+  await store.focusRepository("wt1");
+  store.state.commitMessage = "draft on main";
+  store.markDraftDirty();
+
+  currentBranch = "feature/alpha";
+  await store.refreshActiveRepo();
+  assert.equal(savedDrafts.get("wt1:main")?.message, "draft on main");
+  assert.equal(store.state.commitMessage, "");
+
+  currentBranch = "main";
+  await store.refreshActiveRepo();
+  assert.equal(store.state.commitMessage, "draft on main");
+});
+
+test("confirmAndExecutePlan surfaces commit_done_push_failed in pushPending modal without dropping receipt", async () => {
+  const { handlers } = makeDefaultHandlers({
+    execute_plan: () => ({
+      taskId: "task-commit",
+      planId: "plan-1",
+      stage: "commit_done_push_failed",
+      commitOutcome: {
+        newHead: "a".repeat(40),
+        shortHead: "aaaaaaa",
+        newTree: "b".repeat(40),
+        committedPaths: ["a.txt"],
+        mode: "checkbox",
+        recoveryId: "rec-1",
+        syncedIndex: true,
+        warning: null,
+      },
+      pushOutcome: null,
+      updateOutcome: null,
+      batchItems: [],
+      pushPendingAfterCommit: null,
+      error: "Validation error: No remotes configured for push",
+      finished: true,
+    }),
+  });
+  mockIPC((cmd, args = {}) => handlers[cmd]?.(args as Record<string, unknown>) ?? null, { shouldMockEvents: true });
+
+  await store.focusRepository("wt1");
+  store.state.commitMessage = "local commit";
+  store.state.modal = { kind: "operationPreview" };
+  await store.confirmAndExecutePlan("plan-1");
+
+  assert.equal(store.state.commitMessage, "");
+  assert.ok(store.state.bannerNotice?.includes("aaaaaaa"));
+  assert.ok(store.state.bannerError?.includes("No remotes"));
+  assert.equal(store.state.modal.kind, "pushPending");
+  assert.equal(store.state.modal.pushPending?.preview, null);
+  assert.ok(store.state.modal.pushPending?.pushError?.includes("No remotes"));
+});
+
+test("focusRepository warns when restored checked paths have a changed stateFingerprint", async () => {
+  const base = makeDefaultHandlers();
+  const handlers = {
+    ...base.handlers,
+    focus_repo: (args: Record<string, unknown>) => {
+      const res = base.handlers.focus_repo(args) as Record<string, unknown>;
+      (res.viewState as Record<string, unknown>).checkedPaths = { "a.txt": [] };
+      (res.viewState as Record<string, unknown>).checkedFingerprint = "fp-old";
+      return res;
+    },
+    read_status: () => ({
+      branchOid: "1".repeat(40),
+      branchHead: "main",
+      detached: false,
+      unborn: false,
+      upstream: null,
+      ahead: 0,
+      behind: 0,
+      ongoingOp: "none",
+      stateFingerprint: "fp-new",
+      entries: [],
+    }),
+  };
+  mockIPC((cmd, args = {}) => handlers[cmd]?.(args as Record<string, unknown>) ?? null, { shouldMockEvents: true });
+
+  await store.focusRepository("wt1");
+  assert.equal(store.state.checkedFiles["a.txt"], true);
+  assert.ok(store.state.bannerNotice?.includes("已变化"));
+});
+
+test("focusRepository restores deep scroll position and loadMoreLog caps at MAX_LOADED_LOG_COMMITS", async () => {
+  const base = makeDefaultHandlers();
+  const page1 = Array.from({ length: 40 }, (_, i) => makeCommit(i + 1));
+  const page2 = Array.from({ length: 40 }, (_, i) => makeCommit(i + 41));
+  const handlers = {
+    ...base.handlers,
+    focus_repo: (args: Record<string, unknown>) => {
+      const res = base.handlers.focus_repo(args) as Record<string, unknown>;
+      (res.viewState as Record<string, unknown>).logScrollTop = 1400;
+      return res;
+    },
+    read_log: (args: Record<string, unknown>) => ({
+      taskId: "t1",
+      queryId: "q-deep",
+      viewGen: args.viewGen,
+      commits: page1,
+      hasMore: true,
+      totalEmitted: 40,
+      done: true,
+    }),
+    read_log_next_page: (args: Record<string, unknown>) => ({
+      taskId: "t2",
+      queryId: String(args.queryId),
+      viewGen: args.viewGen,
+      commits: page2,
+      hasMore: false,
+      totalEmitted: 80,
+      done: true,
+    }),
+  };
+  mockIPC((cmd, args = {}) => handlers[cmd]?.(args as Record<string, unknown>) ?? null, { shouldMockEvents: true });
+
+  const prevTick = store.state.logScrollRestoreTick;
+  await store.focusRepository("wt1");
+  assert.equal(store.state.logCommits.length, 80);
+  assert.equal(store.state.logScrollTop, 1400);
+  assert.equal(store.state.logScrollRestoreTick, prevTick + 1);
+
+  // Verify MAX_LOADED_LOG_COMMITS cap on further paging
+  store.state.logCommits = Array.from({ length: MAX_LOADED_LOG_COMMITS - 10 }, (_, i) => makeCommit(i + 1));
+  store.state.logQueryId = "q-cap";
+  store.state.logHasMore = true;
+  store.state.logCapped = false;
+  handlers.read_log_next_page = (args: Record<string, unknown>) => ({
+    taskId: "t3",
+    queryId: String(args.queryId),
+    viewGen: args.viewGen,
+    commits: Array.from({ length: 20 }, (_, i) => makeCommit(i + 5000)),
+    hasMore: true,
+    totalEmitted: MAX_LOADED_LOG_COMMITS + 10,
+    done: true,
+  });
+
+  await store.loadMoreLog();
+  assert.equal(store.state.logCommits.length, MAX_LOADED_LOG_COMMITS);
+  assert.equal(store.state.logCapped, true);
+  assert.equal(store.state.logHasMore, false);
+});
+
+test("toggleLiveWatchWithPrompt opens watchLimit modal with candidates and openCombinedDiffTab tracks truncation", async () => {
+  const watchA = makeRepoOverview("wt-a").record;
+  const watchB = makeRepoOverview("wt-b").record;
+  const { handlers } = makeDefaultHandlers({
+    set_live_watch: () => ({ kind: "limitReached", limit: 2, currentWatched: [watchA, watchB] }),
+    read_combined_diffs: () => Array.from({ length: 100 }, (_, i) => ({
+      path: `file-${i}.txt`,
+      target: { kind: "worktreeVsHead", path: `file-${i}.txt` },
+      readOnly: false,
+      isBinary: false,
+      isTruncated: false,
+      truncateReason: null,
+      fileSizeBytes: 10,
+      lineCount: 1,
+      isNewFile: false,
+      isDeletedFile: false,
+      fileHeader: "",
+      hunks: [],
+    })),
+  });
+  mockIPC((cmd, args = {}) => handlers[cmd]?.(args as Record<string, unknown>) ?? null, { shouldMockEvents: true });
+
+  await store.focusRepository("wt1");
+  await store.toggleLiveWatchWithPrompt("wt-c", true);
+  assert.equal(store.state.modal.kind, "watchLimit");
+  assert.equal(store.state.modal.watchTargetId, "wt-c");
+  assert.equal(store.state.modal.watchCandidates?.length, 2);
+
+  const targets = Array.from({ length: 105 }, (_, i) => ({ kind: "worktreeVsHead" as const, path: `file-${i}.txt` }));
+  await store.openCombinedDiffTab("工作区组合差异", targets);
+  const tab = store.activeCenterTab.value;
+  assert.ok(tab && tab.tabKind === "combinedDiff");
+  assert.equal(tab.diffs.length, 100);
+  assert.equal(tab.truncatedTargetCount, 5);
+});

@@ -1,0 +1,283 @@
+use super::guarded::{PushPlan, Rewrite, Snapshot};
+use git_core::commit::{CommitMode, CommitOutcome, CommitPlanData, PathSelection};
+use git_core::diff::DiffResult;
+use git_core::identity::RepoIdentity;
+use git_core::log::CommitRow;
+use git_core::remote::{PushOutcome, PushPreview, UpdateOutcome};
+use git_core::status::RepoStatus;
+use serde::{Deserialize, Serialize};
+use std::time::Instant;
+use storage::{DraftRecord, RepositoryRecord, ViewStateRecord};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoOverviewItem {
+    pub record: RepositoryRecord,
+    pub is_active: bool,
+    pub watch_degraded: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FocusRepoResult {
+    pub identity: RepoIdentity,
+    pub record: RepositoryRecord,
+    pub view_gen: u64,
+    pub view_state: ViewStateRecord,
+    pub draft: Option<DraftRecord>,
+    pub pending_recoveries: Vec<git_core::commit::RecoveryRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogChunk {
+    pub task_id: String,
+    pub query_id: String,
+    pub view_gen: u64,
+    pub commits: Vec<CommitRow>,
+    pub has_more: bool,
+    pub total_emitted: usize,
+    pub done: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffChunk {
+    pub task_id: String,
+    pub view_gen: u64,
+    pub result: DiffResult,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum WatchChangeResult {
+    Updated {
+        watched_ids: Vec<String>,
+    },
+    LimitReached {
+        limit: usize,
+        current_watched: Vec<RepositoryRecord>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PlanKind {
+    Commit,
+    Push,
+    UpdateFf,
+    BatchFetch,
+    BatchCheckout,
+    BatchCommit,
+    BatchPush,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchCommitTarget {
+    pub worktree_id: String,
+    pub mode: CommitMode,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum OperationPlanRequest {
+    Commit {
+        worktree_id: String,
+        mode: CommitMode,
+        selections: Vec<PathSelection>,
+        message: String,
+        amend: bool,
+        and_push: bool,
+    },
+    Push {
+        worktree_id: String,
+        remote: String,
+        local_branch: String,
+        set_upstream: bool,
+        #[serde(default)]
+        force_with_lease: bool,
+        #[serde(default)]
+        expected_remote_oid: Option<String>,
+        #[serde(default)]
+        target_commit_oid: Option<String>,
+    },
+    UpdateFf {
+        worktree_id: String,
+    },
+    BatchFetch {
+        worktree_ids: Vec<String>,
+    },
+    BatchCheckout {
+        worktree_ids: Vec<String>,
+        branch_name: String,
+        create_if_missing: bool,
+    },
+    BatchCommit {
+        items: Vec<BatchCommitTarget>,
+    },
+    BatchPush {
+        worktree_ids: Vec<String>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BatchItemStatus {
+    Ready,
+    Succeeded,
+    Failed,
+    Skipped,
+    Cancelled,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchPreflightItem {
+    pub worktree_id: String,
+    pub display_name: String,
+    pub branch: String,
+    pub remote: Option<String>,
+    pub status: BatchItemStatus,
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub preview_files: Vec<String>,
+    #[serde(default)]
+    pub total_files: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchItemOutcome {
+    pub worktree_id: String,
+    pub display_name: String,
+    pub status: BatchItemStatus,
+    pub message: String,
+    pub can_retry: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OperationPlanSummary {
+    pub plan_id: String,
+    pub kind: PlanKind,
+    pub worktree_id: Option<String>,
+    pub commit_preview: Option<CommitPlanData>,
+    pub and_push: bool,
+    pub push_preview: Option<PushPreview>,
+    pub batch_preflight: Vec<BatchPreflightItem>,
+    pub trusted: bool,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanProgressEvent {
+    pub task_id: String,
+    pub plan_id: String,
+    pub stage: String,
+    pub commit_outcome: Option<CommitOutcome>,
+    pub push_outcome: Option<PushOutcome>,
+    pub update_outcome: Option<UpdateOutcome>,
+    pub batch_items: Vec<BatchItemOutcome>,
+    pub push_pending_after_commit: Option<PushPreview>,
+    pub error: Option<String>,
+    pub finished: bool,
+}
+
+impl PlanProgressEvent {
+    pub(super) fn base(task_id: String, plan_id: &str, stage: &str, finished: bool) -> Self {
+        Self {
+            task_id,
+            plan_id: plan_id.into(),
+            stage: stage.into(),
+            finished,
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotDetail {
+    pub worktree_id: String,
+    pub status: RepoStatus,
+    pub recent_commits: Vec<CommitRow>,
+}
+
+#[derive(Debug, Clone)]
+pub struct BlockHistoryParams {
+    pub path: String,
+    pub start_line: usize,
+    pub end_line: usize,
+    pub rev_opt: Option<String>,
+    pub limit: usize,
+    pub expected_view_gen: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosticsSnapshot {
+    pub open_repo_count: usize,
+    pub live_watch_count: usize,
+    pub active_watcher_count: usize,
+    pub active_task_count: usize,
+    pub log_cache_bytes: usize,
+    pub diff_cache_bytes: usize,
+    pub view_gen: u64,
+    pub db_path: String,
+}
+
+pub(super) enum StoredPlan {
+    Commit {
+        identity: RepoIdentity,
+        data: Box<CommitPlanData>,
+        and_push: bool,
+    },
+    Push {
+        identity: RepoIdentity,
+        plan: Box<PushPlan>,
+    },
+    Rewrite {
+        snapshot: Box<Snapshot>,
+        action: Rewrite,
+    },
+    UpdateFf {
+        identity: RepoIdentity,
+        snapshot: Box<Snapshot>,
+    },
+    BatchFetch {
+        targets: Vec<(RepoIdentity, BatchPreflightItem)>,
+    },
+    BatchCheckout {
+        branch_name: String,
+        create_if_missing: bool,
+        targets: Vec<(RepoIdentity, Snapshot, BatchPreflightItem)>,
+    },
+    BatchCommit {
+        targets: Vec<(RepoIdentity, CommitPlanData, BatchPreflightItem)>,
+    },
+    BatchPush {
+        targets: Vec<(RepoIdentity, PushPlan, BatchPreflightItem)>,
+    },
+}
+
+impl StoredPlan {
+    pub(super) fn touches_worktree(&self, wt_id: &str) -> bool {
+        match self {
+            Self::Commit { identity, .. } | Self::Push { identity, .. } | Self::UpdateFf { identity, .. } => identity.worktree_id == wt_id,
+            Self::Rewrite { snapshot, .. } => snapshot.state.worktree_id == wt_id,
+            Self::BatchFetch { targets } => targets.iter().any(|(id, _)| id.worktree_id == wt_id),
+            Self::BatchCheckout { targets, .. } => targets.iter().any(|(id, _, _)| id.worktree_id == wt_id),
+            Self::BatchCommit { targets } => targets.iter().any(|(id, _, _)| id.worktree_id == wt_id),
+            Self::BatchPush { targets } => targets.iter().any(|(id, _, _)| id.worktree_id == wt_id),
+        }
+    }
+}
+
+pub(super) struct PlanEntry {
+    pub(super) plan: StoredPlan,
+    pub(super) created_at: Instant,
+}

@@ -1,6 +1,12 @@
 use super::*;
 use git_core::fingerprint::{capture_fingerprint, WorktreeFingerprint};
 use git_core::identity::OngoingGitOp;
+use git_core::ops::GitOpResult;
+use git_core::remote::{execute_push_with_options, preview_push_up_to, PushOptions, PushOutcome, PushPreview};
+use git_core::rewrite::{
+    execute_interactive_rebase, plan_interactive_rebase, preview_reset, reset_to_commit, InteractiveRebasePlan, RebaseTodoItem, ResetMode,
+    ResetPreview,
+};
 use git_core::status::read_status;
 use std::collections::BTreeSet;
 

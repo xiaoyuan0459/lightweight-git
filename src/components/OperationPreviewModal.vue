@@ -219,11 +219,17 @@ const pickTargetFolder = async () => { const p = await pickFolder("选择目标�
         <template v-else-if="state.modal.kind === 'batchFetch' && state.modal.plan">
           <div v-for="(w, i) in state.modal.plan.warnings" :key="i" class="warn-box">{{ w }}</div>
           <div class="preview-list">
-            <div v-for="item in state.modal.plan.batchPreflight" :key="item.worktreeId" class="preview-row">
-              <div><strong>{{ item.displayName }}</strong><span class="mono muted"> ({{ item.branch }})</span></div>
-              <div class="muted">
-                <template v-if="batchOutcomeMap.get(item.worktreeId)">{{ STATUS_LABELS[batchOutcomeMap.get(item.worktreeId)!.status] }} · {{ batchOutcomeMap.get(item.worktreeId)!.message }}</template>
-                <template v-else>{{ item.status === "ready" ? (item.remote ? `就绪 (${item.remote})` : "就绪") : `已跳过: ${item.reason ?? ""}` }}</template>
+            <div v-for="item in state.modal.plan.batchPreflight" :key="item.worktreeId" class="preview-row batch-pf-row">
+              <div class="between-row">
+                <div><strong>{{ item.displayName }}</strong><span class="mono muted"> ({{ item.branch }})</span></div>
+                <div class="muted">
+                  <template v-if="batchOutcomeMap.get(item.worktreeId)">{{ STATUS_LABELS[batchOutcomeMap.get(item.worktreeId)!.status] }} · {{ batchOutcomeMap.get(item.worktreeId)!.message }}</template>
+                  <template v-else>{{ item.status === "ready" ? (item.remote ? `就绪 (${item.remote})` : "就绪") : `已跳过: ${item.reason ?? ""}` }}</template>
+                </div>
+              </div>
+              <div v-if="item.previewFiles && item.previewFiles.length > 0" class="muted mono batch-files">
+                {{ item.previewFiles.join(", ") }}
+                <template v-if="(item.totalFiles ?? item.previewFiles.length) > item.previewFiles.length"> … 共 {{ item.totalFiles }} 个文件</template>
               </div>
             </div>
           </div>
@@ -437,4 +443,6 @@ const pickTargetFolder = async () => { const p = await pickFolder("选择目标�
 .flex-row { display: flex; gap: 8px; align-items: center; }
 .between-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .preview-patch { max-height: 280px; overflow: auto; margin: 0; padding: 8px; background: var(--bg-canvas); border: 1px solid var(--border-subtle); border-radius: 4px; font-size: 11.5px; white-space: pre; }
+.batch-pf-row { flex-direction: column; align-items: stretch; gap: 4px; }
+.batch-files { font-size: 11.5px; white-space: normal; word-break: break-all; }
 </style>

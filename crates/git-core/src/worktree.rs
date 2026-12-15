@@ -44,6 +44,14 @@ pub struct RepoCapabilities {
     pub lfs_tracked_count: usize,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LfsFileInfo {
+    pub oid: String,
+    pub path: String,
+    pub downloaded: bool,
+}
+
 fn resolve_worktree_target(id: &RepoIdentity, target_path: &Path) -> GitResult<PathBuf> {
     let s = target_path.to_string_lossy();
     if s.trim().is_empty() || s.trim().starts_with('-') {
@@ -238,7 +246,8 @@ pub fn inspect_repo_capabilities(r: &GitRunner, id: &RepoIdentity, untrusted: bo
         Vec::new()
     };
     let attrs = id.worktree_root.join(".gitattributes");
-    let has_lfs = attrs.is_file() && std::fs::read_to_string(attrs).unwrap_or_default().contains("filter=lfs");
+    let attrs_has_lfs = attrs.is_file() && std::fs::read_to_string(attrs).unwrap_or_default().contains("filter=lfs");
+    let has_lfs = attrs_has_lfs || id.common_dir.join("lfs").is_dir();
     let (lfs_available, lfs_tracked_count) = if has_lfs {
         let avail = r.run_read(&id.worktree_root, &["lfs", "version"], untrusted, None).is_ok();
         let cnt = if avail {
@@ -371,4 +380,67 @@ pub fn write_exclude_file(id: &RepoIdentity, content: &str, trusted: bool) -> Gi
     std::fs::create_dir_all(&dir)?;
     std::fs::write(dir.join("exclude"), content)?;
     Ok(())
+}
+
+fn ensure_lfs_available(r: &GitRunner, id: &RepoIdentity, untrusted: bool) -> GitResult<()> {
+    r.run_read(&id.worktree_root, &["lfs", "version"], untrusted, None)
+        .map(|_| ())
+        .map_err(|_| GitError::Validation {
+            message: "未检测到 git-lfs，请先安装 Git LFS".into(),
+        })
+}
+
+pub fn list_lfs_files(r: &GitRunner, id: &RepoIdentity, untrusted: bool) -> GitResult<Vec<LfsFileInfo>> {
+    ensure_lfs_available(r, id, untrusted)?;
+    let out = r.run_read(&id.worktree_root, &["lfs", "ls-files", "-l"], untrusted, None)?;
+    Ok(out
+        .stdout_lossy()
+        .lines()
+        .filter_map(|raw| {
+            let line = raw.trim_end();
+            if line.is_empty() {
+                return None;
+            }
+            let (oid, rest) = line.split_once(' ')?;
+            let rest = rest.trim_start();
+            let mut chars = rest.chars();
+            let status = chars.next()?;
+            let path = chars.as_str().strip_prefix(' ').unwrap_or(chars.as_str()).to_string();
+            if oid.is_empty() || path.is_empty() {
+                return None;
+            }
+            Some(LfsFileInfo {
+                oid: oid.to_string(),
+                path,
+                downloaded: status == '*',
+            })
+        })
+        .collect())
+}
+
+fn run_lfs_write(r: &GitRunner, id: &RepoIdentity, subcmd: &str, fallback: &str, trusted: bool) -> GitResult<String> {
+    require_trusted(trusted)?;
+    ensure_lfs_available(r, id, false)?;
+    let out = r.write(&id.worktree_root, &["lfs", subcmd])?;
+    let stdout = out.stdout_lossy();
+    let stderr = out.stderr_lossy();
+    let combined = [stdout.trim(), stderr.trim()]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let clean = redact_secrets(combined.trim());
+    Ok(if clean.is_empty() { fallback.into() } else { clean })
+}
+
+pub fn lfs_pull(r: &GitRunner, id: &RepoIdentity, trusted: bool) -> GitResult<String> {
+    run_lfs_write(r, id, "pull", "已拉取并检出 LFS 对象", trusted)
+}
+
+pub fn lfs_fetch(r: &GitRunner, id: &RepoIdentity, trusted: bool) -> GitResult<String> {
+    run_lfs_write(r, id, "fetch", "已从远端获取 LFS 对象", trusted)
+}
+
+pub fn lfs_prune(r: &GitRunner, id: &RepoIdentity, trusted: bool) -> GitResult<String> {
+    run_lfs_write(r, id, "prune", "已清理过期本地 LFS 缓存对象", trusted)
 }
