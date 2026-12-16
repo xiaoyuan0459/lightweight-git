@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import type { CommitRow } from "../api/types";
 import { closeDiffTab, openDiffTab, selectCommit, type OpenBlockHistoryTab, type OpenHistoryTab } from "../stores/appStore";
+import FileIcon from "./FileIcon.vue";
+import Icons from "./Icons.vue";
 
 const props = defineProps<{ tab: OpenHistoryTab | OpenBlockHistoryTab }>();
 
@@ -20,14 +22,15 @@ async function openCommitFileDiff(commit: CommitRow) {
   <section class="history-pane">
     <div class="hist-head">
       <div class="hist-left">
-        <span class="mono strong">{{ tab.path }}</span>
+        <FileIcon :path="tab.path" :size="15" style="flex-shrink: 0" />
+        <span class="mono strong path-cut" :title="tab.path">{{ tab.path }}</span>
         <span v-if="tab.tabKind === 'blockHistory'" class="badge mono">L{{ tab.startLine }}–L{{ tab.endLine }}</span>
       </div>
       <div class="hist-right">
         <span class="muted">
           {{ tab.tabKind === "blockHistory" ? "选区历史 (-L)" : "文件历史 (--follow)" }} · 共 {{ tab.commits.length }} 条
         </span>
-        <button class="btn btn-ghost" @click="closeDiffTab(tab.id)">关闭</button>
+        <button class="icon-btn sm" title="关闭" @click="closeDiffTab(tab.id)"><Icons name="close" :size="14" /></button>
       </div>
     </div>
 
@@ -57,14 +60,17 @@ async function openCommitFileDiff(commit: CommitRow) {
 </template>
 
 <style scoped>
-.history-pane { display: flex; flex-direction: column; height: 100%; background: var(--bg-canvas); }
-.hist-head { padding: 6px 10px; background: var(--bg-surface); border-bottom: 1px solid var(--border-subtle); display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-.hist-left, .hist-right { display: flex; align-items: center; gap: 8px; }
+.history-pane { display: flex; flex-direction: column; height: 100%; background: var(--bg-island); min-width: 0; }
+.hist-head { height: 36px; padding: 0 10px; background: var(--bg-island); border-bottom: 1px solid var(--border-subtle); display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-shrink: 0; }
+.hist-left { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1; overflow: hidden; }
+.hist-right { display: flex; align-items: center; gap: 7px; flex-shrink: 0; white-space: nowrap; }
+.path-cut { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.icon-btn.sm { width: 24px; height: 24px; border-radius: 5px; }
 .hist-table-wrap { flex: 1; overflow: auto; }
-.hist-table { width: 100%; border-collapse: collapse; }
+.hist-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 .hist-table th, .hist-table td { padding: 5px 10px; border-bottom: 1px solid var(--border-subtle); text-align: left; }
-.hist-table th { background: var(--bg-surface-alt); color: var(--text-muted); }
+.hist-table th { background: var(--bg-surface); color: var(--text-muted); font-weight: 500; position: sticky; top: 0; }
 .hist-table tbody tr { cursor: pointer; }
 .hist-table tbody tr:hover { background: var(--bg-hover); }
-.hash { color: var(--accent); }
+.hash { color: var(--accent-text); }
 </style>

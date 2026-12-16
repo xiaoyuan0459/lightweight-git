@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { DropdownMenuItem, DropdownMenuSeparator } from "reka-ui";
 import { api } from "../api/tauri";
 import type { DiffHunk, DiffLine } from "../api/types";
 import { applyHighlightRanges, computeIntralineDiff, type HighlightRange, type StyledSegment } from "../utils/intralineDiff";
@@ -8,6 +9,10 @@ import {
   closeDiffTab, effectiveCommitMode, openBlameTab, openBlockHistoryTab, openDiffTab,
   openFileHistoryTab, refreshActiveRepo, setError, state, stepDiffFile, type OpenDiffTab,
 } from "../stores/appStore";
+import FileIcon from "./FileIcon.vue";
+import Icons from "./Icons.vue";
+import UiDropdown from "./ui/UiDropdown.vue";
+import UiTooltip from "./ui/UiTooltip.vue";
 
 const props = defineProps<{ tab: OpenDiffTab }>();
 
@@ -45,7 +50,6 @@ const fileAlreadyStagedInCheckboxMode = computed(() => {
   return Boolean(state.status?.entries.find((e) => e.path === props.tab.diff?.path)?.isStaged);
 });
 
-// Checkbox line editing maps strictly to `worktreeVsHead` hunk IDs.
 const canEditCheckboxLines = computed(() =>
   Boolean(props.tab.diff) && !props.tab.diff?.readOnly && effectiveCommitMode.value === "checkbox" &&
   !fileAlreadyStagedInCheckboxMode.value && props.tab.target.kind === "worktreeVsHead",
@@ -68,7 +72,6 @@ const changedIndicesByHunk = computed(() => {
   return map;
 });
 
-// O(1) membership lookup sets replace O(L^2) `.includes()` scans during render.
 const selectedLineSets = computed<Record<string, Set<number>>>(() => {
   const diff = props.tab.diff;
   if (!diff) return {};
@@ -226,7 +229,6 @@ interface RenderedSplitRow {
   second: DiffLine | null; secondIdx: number | null; secondLn: number | null; secondSelectKind: "delete" | "add"; secondSegs: StyledSegment[];
 }
 
-// Memoized syntax + intraline rendering per hunk (zero re-lexing on checkbox/search updates).
 const renderedHunks = computed(() => {
   const diff = props.tab.diff;
   if (!diff) return { split: {} as Record<string, RenderedSplitRow[]>, unified: {} as Record<string, StyledSegment[][]> };
@@ -329,49 +331,107 @@ const onKeyDown = (event: KeyboardEvent) => {
     jumpHunk(event.shiftKey ? -1 : 1);
   }
 };
-onMounted(() => window.addEventListener("keydown", onKeyDown));
-onUnmounted(() => window.removeEventListener("keydown", onKeyDown));
+onMounted(() => {
+  window.addEventListener("keydown", onKeyDown);
+});
+onUnmounted(() => {
+  window.removeEventListener("keydown", onKeyDown);
+});
 </script>
 
 <template>
   <section class="diff-pane">
     <div class="diff-header">
       <div class="diff-title-wrap">
-        <span class="mono diff-path">{{ tab.target.path }}</span>
+        <FileIcon :path="tab.target.path" :size="15" />
+        <span class="mono diff-path" :title="tab.target.path">{{ tab.target.path }}</span>
         <span class="badge">{{ targetBadge }}</span>
         <div v-if="!tab.diff?.readOnly && tab.target.kind !== 'untracked'" class="pair-switcher">
-          <button v-for="[k, lbl] in ([['indexVsHead', 'HEAD↔暂存'], ['worktreeVsIndex', '暂存↔本地'], ['worktreeVsHead', 'HEAD↔本地']] as const)" :key="k" class="mini-btn" :class="{ active: tab.target.kind === k }" @click="switchPair(k)">{{ lbl }}</button>
+          <button
+            v-for="[k, lbl] in ([['indexVsHead', 'HEAD↔暂存'], ['worktreeVsIndex', '暂存↔本地'], ['worktreeVsHead', 'HEAD↔本地']] as const)"
+            :key="k"
+            class="seg-btn"
+            :class="{ active: tab.target.kind === k }"
+            @click="switchPair(k)"
+          >
+            {{ lbl }}
+          </button>
         </div>
       </div>
 
       <div class="diff-tools">
-        <button v-if="canEditStageLines && totalSelectedStageLines > 0" class="btn btn-primary" @click="applyStageLinesSelection()">
+        <button v-if="canEditStageLines && totalSelectedStageLines > 0" class="mini-action primary-mini" @click="applyStageLinesSelection()">
           {{ tab.target.kind === "worktreeVsIndex" ? `+ 暂存所选行 (${totalSelectedStageLines})` : `− 取消暂存所选行 (${totalSelectedStageLines})` }}
         </button>
-        <button class="btn btn-ghost" title="上一个文件 (Alt+Shift+←)" @click="stepDiffFile(-1)">← 上一文件</button>
-        <button class="btn btn-ghost" title="下一个文件 (Alt+Shift+→)" @click="stepDiffFile(1)">下一文件 →</button>
-        <button class="btn btn-ghost" title="上一个代码块 (Shift+F7)" @click="jumpHunk(-1)">↑ 上一块</button>
-        <button class="btn btn-ghost" title="下一个代码块 (F7)" @click="jumpHunk(1)">↓ 下一块</button>
-        <button class="btn btn-ghost" title="在 Diff 中搜索 (Ctrl+F)" @click="searchOpen = !searchOpen">搜索</button>
-        <button class="btn btn-ghost" @click="openFileHistoryTab(tab.target.path)">文件历史</button>
-        <button class="btn btn-ghost" @click="blockHistOpen = !blockHistOpen">选区历史</button>
-        <button class="btn btn-ghost" @click="openBlameTab(tab.target.path, tab.target.kind === 'commitVsParent' ? tab.target.commitOid : null)">Blame</button>
-        <button v-if="!tab.diff?.readOnly" class="btn btn-ghost" @click="state.activeWorktreeId && api.revealInFileManager(state.activeWorktreeId, tab.target.path).catch(setError)">显示文件</button>
-        <button v-if="!tab.diff?.readOnly" class="btn btn-ghost" title="使用配置的外部比较工具打开" @click="state.activeWorktreeId && api.launchExternalDiff(state.activeWorktreeId, tab.target.path).catch(setError)">外部工具</button>
-        <button class="btn btn-ghost" :class="{ 'tool-active': state.settings.syntaxHighlighting !== false }" @click="toggleDiffDisplayOption('syntaxHighlighting')">高亮</button>
-        <button class="btn btn-ghost" :class="{ 'tool-active': state.settings.showWhitespace }" @click="toggleDiffDisplayOption('showWhitespace')">空白</button>
-        <button v-if="viewMode === 'split'" class="btn btn-ghost" @click="swapSides = !swapSides">{{ swapSides ? "还原左右" : "交换左右" }}</button>
-        <button class="btn btn-ghost" @click="viewMode = viewMode === 'split' ? 'unified' : 'split'">{{ viewMode === "split" ? "统一视图" : "双栏对比" }}</button>
-        <button class="btn btn-ghost" title="关闭 Diff (Esc)" @click="closeDiffTab(tab.id)">关闭</button>
+        <UiTooltip text="上一个文件" shortcut="Alt+Shift+←" side="bottom">
+          <button class="icon-btn sm" aria-label="上一个文件" @click="stepDiffFile(-1)"><Icons name="arrow-left" :size="14" /></button>
+        </UiTooltip>
+        <UiTooltip text="下一个文件" shortcut="Alt+Shift+→" side="bottom">
+          <button class="icon-btn sm" aria-label="下一个文件" @click="stepDiffFile(1)"><Icons name="arrow-right" :size="14" /></button>
+        </UiTooltip>
+        <span class="tool-sep" />
+        <UiTooltip text="上一个代码块" shortcut="Shift+F7" side="bottom">
+          <button class="icon-btn sm" aria-label="上一个代码块" @click="jumpHunk(-1)"><Icons name="arrow-up" :size="14" /></button>
+        </UiTooltip>
+        <UiTooltip text="下一个代码块" shortcut="F7" side="bottom">
+          <button class="icon-btn sm" aria-label="下一个代码块" @click="jumpHunk(1)"><Icons name="arrow-down" :size="14" /></button>
+        </UiTooltip>
+        <span class="tool-sep" />
+        <UiTooltip text="在 Diff 中搜索" shortcut="Ctrl+F" side="bottom">
+          <button class="icon-btn sm" :class="{ active: searchOpen }" aria-label="在 Diff 中搜索" @click="searchOpen = !searchOpen"><Icons name="search" :size="14" /></button>
+        </UiTooltip>
+        <UiTooltip :text="viewMode === 'split' ? '切换到统一视图' : '切换到双栏对比'" side="bottom">
+          <button class="icon-btn sm" :class="{ active: viewMode === 'unified' }" :aria-label="viewMode === 'split' ? '切换到统一视图' : '切换到双栏对比'" @click="viewMode = viewMode === 'split' ? 'unified' : 'split'">
+            <Icons :name="viewMode === 'split' ? 'side-by-side' : 'unified'" :size="14" />
+          </button>
+        </UiTooltip>
+        <UiTooltip v-if="viewMode === 'split'" text="交换左右侧" side="bottom">
+          <button class="icon-btn sm" :class="{ active: swapSides }" aria-label="交换左右侧" @click="swapSides = !swapSides">
+            <Icons name="swap" :size="14" />
+          </button>
+        </UiTooltip>
+
+        <UiDropdown align="end" :width="224" tooltip="更多 Diff 工具" tooltip-side="bottom">
+          <template #trigger>
+            <button class="icon-btn sm" aria-label="更多 Diff 工具"><Icons name="more-v" :size="14" /></button>
+          </template>
+          <DropdownMenuItem class="ui-menu-item" @select="openFileHistoryTab(tab.target.path)">查看文件历史</DropdownMenuItem>
+          <DropdownMenuItem class="ui-menu-item" @select="blockHistOpen = !blockHistOpen">查看选区行历史 (-L)…</DropdownMenuItem>
+          <DropdownMenuItem class="ui-menu-item" @select="openBlameTab(tab.target.path, tab.target.kind === 'commitVsParent' ? tab.target.commitOid : null)">查看逐行追溯 (Blame)</DropdownMenuItem>
+          <template v-if="!tab.diff?.readOnly">
+            <DropdownMenuSeparator class="ui-menu-sep" />
+            <DropdownMenuItem class="ui-menu-item" @select="state.activeWorktreeId && api.revealInFileManager(state.activeWorktreeId, tab.target.path).catch(setError)">在文件管理器中显示</DropdownMenuItem>
+            <DropdownMenuItem class="ui-menu-item" @select="state.activeWorktreeId && api.launchExternalDiff(state.activeWorktreeId, tab.target.path).catch(setError)">在外部工具中打开</DropdownMenuItem>
+          </template>
+          <DropdownMenuSeparator class="ui-menu-sep" />
+          <DropdownMenuItem class="ui-menu-item" @select="toggleDiffDisplayOption('syntaxHighlighting')">
+            <span>语法高亮</span>
+            <Icons v-if="state.settings.syntaxHighlighting !== false" name="check" :size="12" />
+          </DropdownMenuItem>
+          <DropdownMenuItem class="ui-menu-item" @select="toggleDiffDisplayOption('showWhitespace')">
+            <span>显示空白字符</span>
+            <Icons v-if="state.settings.showWhitespace" name="check" :size="12" />
+          </DropdownMenuItem>
+        </UiDropdown>
+
+        <UiTooltip text="关闭 Diff" shortcut="Esc" side="bottom">
+          <button class="icon-btn sm" aria-label="关闭 Diff" @click="closeDiffTab(tab.id)"><Icons name="close" :size="14" /></button>
+        </UiTooltip>
       </div>
     </div>
 
     <div v-if="searchOpen" class="diff-search-bar">
       <input ref="searchInputRef" v-model="searchQuery" class="input diff-search-input" placeholder="在当前差异中搜索…" @keyup.enter="jumpSearchMatch(1)" />
       <span class="muted">{{ normSearch ? `${totalMatches > 0 ? activeMatchIdx + 1 : 0} / ${totalMatches}` : "输入关键词" }}</span>
-      <button class="btn btn-ghost" @click="jumpSearchMatch(-1)">上一个</button>
-      <button class="btn btn-ghost" @click="jumpSearchMatch(1)">下一个</button>
-      <button class="btn btn-ghost" @click="searchOpen = false; searchQuery = ''">✕</button>
+      <UiTooltip text="上一个" side="bottom">
+        <button class="icon-btn sm" aria-label="上一个" @click="jumpSearchMatch(-1)"><Icons name="arrow-up" :size="13" /></button>
+      </UiTooltip>
+      <UiTooltip text="下一个" side="bottom">
+        <button class="icon-btn sm" aria-label="下一个" @click="jumpSearchMatch(1)"><Icons name="arrow-down" :size="13" /></button>
+      </UiTooltip>
+      <UiTooltip text="关闭搜索" side="bottom">
+        <button class="icon-btn sm" aria-label="关闭搜索" @click="searchOpen = false; searchQuery = ''"><Icons name="close" :size="13" /></button>
+      </UiTooltip>
     </div>
 
     <div v-if="blockHistOpen" class="diff-search-bar">
@@ -380,7 +440,7 @@ onUnmounted(() => window.removeEventListener("keydown", onKeyDown));
       <span class="muted">–</span>
       <input v-model.number="blockEndLine" type="number" min="1" class="input line-num-in" />
       <button class="btn btn-primary" @click="openSelectedBlockHistory">查看选区历史 (-L)</button>
-      <button class="btn btn-ghost" @click="blockHistOpen = false">✕</button>
+      <button class="icon-btn sm" @click="blockHistOpen = false"><Icons name="close" :size="13" /></button>
     </div>
 
     <div v-if="tab.loading" class="placeholder">正在读取差异内容…</div>
@@ -405,10 +465,10 @@ onUnmounted(() => window.removeEventListener("keydown", onKeyDown));
               <input type="checkbox" :checked="isHunkChecked(hunk)" :indeterminate="isHunkIndeterminate(hunk)" @change="toggleHunkCheckbox(hunk)" />
               <span>选入本次提交</span>
             </label>
-            <button v-if="!tab.diff.readOnly && effectiveCommitMode === 'stage' && tab.target.kind === 'worktreeVsIndex'" class="btn" @click="stageSingleHunk(hunk.id)">+ 暂存此块</button>
-            <button v-if="canEditStageLines && tab.target.kind === 'worktreeVsIndex' && (stageLineSelection[hunk.id]?.length ?? 0) > 0" class="btn btn-primary" @click="applyStageLinesSelection(hunk.id)">+ 暂存此块所选行 ({{ stageLineSelection[hunk.id]?.length ?? 0 }})</button>
-            <button v-if="!tab.diff.readOnly && effectiveCommitMode === 'stage' && tab.target.kind === 'indexVsHead'" class="btn" @click="unstageSingleHunk(hunk.id)">− 取消暂存此块</button>
-            <button v-if="canEditStageLines && tab.target.kind === 'indexVsHead' && (stageLineSelection[hunk.id]?.length ?? 0) > 0" class="btn btn-primary" @click="applyStageLinesSelection(hunk.id)">− 取消暂存所选行 ({{ stageLineSelection[hunk.id]?.length ?? 0 }})</button>
+            <button v-if="!tab.diff.readOnly && effectiveCommitMode === 'stage' && tab.target.kind === 'worktreeVsIndex'" class="mini-action" @click="stageSingleHunk(hunk.id)">+ 暂存此块</button>
+            <button v-if="canEditStageLines && tab.target.kind === 'worktreeVsIndex' && (stageLineSelection[hunk.id]?.length ?? 0) > 0" class="mini-action primary-mini" @click="applyStageLinesSelection(hunk.id)">+ 暂存所选行 ({{ stageLineSelection[hunk.id]?.length ?? 0 }})</button>
+            <button v-if="!tab.diff.readOnly && effectiveCommitMode === 'stage' && tab.target.kind === 'indexVsHead'" class="mini-action" @click="unstageSingleHunk(hunk.id)">− 取消暂存此块</button>
+            <button v-if="canEditStageLines && tab.target.kind === 'indexVsHead' && (stageLineSelection[hunk.id]?.length ?? 0) > 0" class="mini-action primary-mini" @click="applyStageLinesSelection(hunk.id)">− 取消暂存所选行 ({{ stageLineSelection[hunk.id]?.length ?? 0 }})</button>
             <span class="mono muted">{{ hunk.header }}</span>
           </div>
         </div>
@@ -464,28 +524,29 @@ onUnmounted(() => window.removeEventListener("keydown", onKeyDown));
 </template>
 
 <style scoped>
-.diff-pane { display: flex; flex-direction: column; height: 100%; background: var(--bg-canvas); min-width: 0; }
-.diff-header { display: flex; align-items: center; justify-content: space-between; padding: 5px 10px; background: var(--bg-surface); border-bottom: 1px solid var(--border-subtle); gap: 8px; flex-wrap: wrap; }
-.diff-title-wrap { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.diff-path { color: var(--text-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pair-switcher { display: inline-flex; gap: 3px; }
-.mini-btn { border: 1px solid var(--border-subtle); background: var(--bg-surface-alt); border-radius: 3px; padding: 1px 6px; font-size: 11px; cursor: pointer; }
-.mini-btn.active { background: var(--bg-selected); border-color: var(--accent); color: var(--text-strong); }
-.diff-tools { display: flex; align-items: center; gap: 3px; flex-wrap: wrap; }
-.diff-search-bar { display: flex; align-items: center; gap: 8px; padding: 5px 10px; background: var(--bg-surface-alt); border-bottom: 1px solid var(--border-subtle); }
-.diff-search-input { width: 240px; }
+.diff-pane { display: flex; flex-direction: column; height: 100%; background: var(--bg-island); min-width: 0; }
+.diff-header { height: 36px; display: flex; align-items: center; justify-content: space-between; padding: 0 10px; background: var(--bg-island); border-bottom: 1px solid var(--border-subtle); gap: 8px; flex-shrink: 0; }
+.diff-title-wrap { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1; overflow: hidden; }
+.diff-path { color: var(--text-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; min-width: 60px; }
+.pair-switcher { display: inline-flex; padding: 2px; border-radius: 6px; background: var(--bg-surface); border: 1px solid var(--border-subtle); gap: 2px; white-space: nowrap; flex-shrink: 0; }
+.seg-btn { border: none; background: transparent; border-radius: 4px; padding: 1px 7px; font-size: 11px; color: var(--text-muted); cursor: pointer; white-space: nowrap; flex-shrink: 0; }
+.seg-btn:hover { color: var(--text-strong); }
+.seg-btn.active { background: var(--tab-active-bg); color: var(--text-strong); }
+.diff-tools { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.icon-btn.sm { width: 24px; height: 24px; border-radius: 5px; }
+.tool-sep { width: 1px; height: 14px; background: var(--border-subtle); margin: 0 3px; flex-shrink: 0; }
+.diff-search-bar { display: flex; align-items: center; gap: 6px; padding: 5px 10px; background: var(--bg-surface); border-bottom: 1px solid var(--border-subtle); }
+.diff-search-input { width: 240px; height: 24px; }
 .diff-scroll { flex: 1; overflow: auto; user-select: text; }
-.guard-card { margin: 24px auto; max-width: 520px; padding: 18px; background: var(--bg-surface); border: 1px solid var(--border-strong); border-radius: 6px; display: flex; flex-direction: column; gap: 8px; }
-.guard-reason { color: var(--status-untracked); }
+.guard-card { margin: 28px auto; max-width: 520px; padding: 18px; background: var(--bg-surface); border: 1px solid var(--border-control); border-radius: 10px; display: flex; flex-direction: column; gap: 8px; }
+.guard-reason { color: var(--status-warning); }
 .hunk-block { border-bottom: 1px solid var(--border-subtle); }
-.hunk-header { padding: 5px 10px; background: var(--bg-surface-alt); border-bottom: 1px solid var(--border-subtle); }
+.hunk-header { padding: 5px 10px; background: var(--bg-surface); border-bottom: 1px solid var(--border-subtle); }
 .hunk-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.line-chk { width: 22px; text-align: center; vertical-align: top; padding-top: 2px; user-select: none; }
-.line-chk input { margin: 0; cursor: pointer; }
-.code { width: calc(50% - 44px); }
-.diff-table.has-chk .code:not(.unified) { width: calc(50% - 66px); }
+.line-chk { width: 24px; text-align: center; vertical-align: middle; padding: 0; user-select: none; }
+.code { width: calc(50% - 46px); }
+.diff-table.has-chk .code:not(.unified) { width: calc(50% - 70px); }
 .code.unified { width: auto; }
-.code-match { outline: 1px solid var(--status-untracked); background: rgba(213, 183, 120, 0.2); }
-.line-num-in { width: 72px; }
-.tool-active { background: var(--bg-selected); color: var(--text-strong); border-color: var(--accent); }
+.code-match { outline: 1px solid var(--status-warning); background: rgba(228, 173, 95, 0.2); }
+.line-num-in { width: 72px; height: 24px; }
 </style>

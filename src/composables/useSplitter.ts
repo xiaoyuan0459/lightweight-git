@@ -34,11 +34,13 @@ export function useSplitter(
   const onMove = (event: PointerEvent) => {
     if (!activeDrag) return;
     if (activeDrag === "left") {
+      const minLeft = Math.max(14, Math.min(34, Math.ceil((256 / containerSpan) * 100)));
       const deltaPct = ((event.clientX - startPointer) / containerSpan) * 100;
-      leftPct.value = clamp(Number((startVal + deltaPct).toFixed(2)), 14, 38);
+      leftPct.value = clamp(Number((startVal + deltaPct).toFixed(2)), minLeft, 40);
     } else if (activeDrag === "right") {
+      const minRight = Math.max(16, Math.min(38, Math.ceil((240 / containerSpan) * 100)));
       const deltaPct = ((event.clientX - startPointer) / containerSpan) * 100;
-      rightPct.value = clamp(Number((startVal - deltaPct).toFixed(2)), 16, 42);
+      rightPct.value = clamp(Number((startVal - deltaPct).toFixed(2)), minRight, 44);
     } else {
       const deltaPx = event.clientY - startPointer;
       const maxBottom = Math.max(220, containerSpan - 180);

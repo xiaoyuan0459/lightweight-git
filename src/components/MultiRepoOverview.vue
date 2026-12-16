@@ -17,6 +17,23 @@ const selectedBatchIds = computed(() =>
   Object.entries(state.batchSelectedIds).filter(([, checked]) => checked).map(([id]) => id),
 );
 
+const AVATAR_PALETTE = [
+  ["#e08855", "#cf6352"],
+  ["#c7952c", "#b87419"],
+  ["#8ea352", "#6c9248"],
+  ["#3b92b8", "#4d78d8"],
+  ["#6183ec", "#7565d6"],
+  ["#a871d1", "#8c57bf"],
+  ["#389e8c", "#2d8391"],
+];
+
+function repoAvatarStyle(name: string) {
+  let hash = 0;
+  for (let i = 0; i < name.length; i += 1) hash = (hash * 31 + name.charCodeAt(i)) >>> 0;
+  const [c1, c2] = AVATAR_PALETTE[hash % AVATAR_PALETTE.length];
+  return { background: `linear-gradient(135deg, ${c1}, ${c2})` };
+}
+
 function selectAllBatch(checked: boolean) {
   for (const item of state.repositories) state.batchSelectedIds[item.record.worktreeId] = checked;
 }
@@ -96,7 +113,7 @@ function statusPillLabel(item: RepoOverviewItem): string {
 
 <template>
   <div class="overview-shell">
-    <aside class="ov-left">
+    <aside class="ov-left island">
       <div class="ov-header"><span>工作区仓库 ({{ state.repositories.length }})</span></div>
       <div class="ov-left-list">
         <div
@@ -107,15 +124,18 @@ function statusPillLabel(item: RepoOverviewItem): string {
           @click="previewWorktreeId = item.record.worktreeId"
         >
           <div class="ov-row-top">
-            <span class="strong">{{ item.record.displayName }}</span>
-            <span class="muted">{{ item.record.snapshot ? `${item.record.snapshot.changedCount} 改 / ${item.record.snapshot.untrackedCount} 新` : "未检查" }}</span>
+            <span class="repo-cell">
+              <span class="repo-avatar" :style="repoAvatarStyle(item.record.displayName)">{{ item.record.displayName.charAt(0).toUpperCase() }}</span>
+              <span class="strong repo-name-cut">{{ item.record.displayName }}</span>
+            </span>
+            <span class="muted row-summary">{{ item.record.snapshot ? `${item.record.snapshot.changedCount} 改 / ${item.record.snapshot.untrackedCount} 新` : "未检查" }}</span>
           </div>
-          <div class="muted mono">{{ item.record.snapshot?.branchHead ?? "未知" }}</div>
+          <div class="muted mono" style="padding-left:24px">{{ item.record.snapshot?.branchHead ?? "未知" }}</div>
         </div>
       </div>
     </aside>
 
-    <section class="ov-center">
+    <section class="ov-center island">
       <div class="ov-toolbar">
         <div class="ov-tools-left">
           <button class="btn" @click="selectAllBatch(selectedBatchIds.length < state.repositories.length)">
@@ -125,7 +145,7 @@ function statusPillLabel(item: RepoOverviewItem): string {
             {{ batchRefreshing ? (batchRefreshProgress || "刷新中...") : "批量本地刷新" }}
           </button>
           <button class="btn btn-primary" :disabled="selectedBatchIds.length === 0" @click="openBatchFetchPreview(selectedBatchIds)">
-            批量获取 (Fetch {{ selectedBatchIds.length }})
+            批量获取 ({{ selectedBatchIds.length }})
           </button>
           <button class="btn" :disabled="selectedBatchIds.length === 0" @click="state.modal = { kind: 'batchWrite', batchWriteMode: 'checkout', batchTargetIds: selectedBatchIds }">批量切分支</button>
           <button class="btn" :disabled="selectedBatchIds.length === 0" @click="state.modal = { kind: 'batchWrite', batchWriteMode: 'commit', batchTargetIds: selectedBatchIds }">批量提交</button>
@@ -137,15 +157,20 @@ function statusPillLabel(item: RepoOverviewItem): string {
       <div class="ov-table-wrap">
         <table class="ov-table">
           <thead>
-            <tr><th style="width: 30px" /><th>仓库</th><th>状态</th><th>分支 / 上游</th><th>变更</th><th>最近提交</th><th>操作</th></tr>
+            <tr><th style="width: 32px" /><th>仓库</th><th>状态</th><th>分支 / 上游</th><th>变更</th><th>最近提交</th><th>操作</th></tr>
           </thead>
           <tbody>
             <template v-for="item in state.repositories" :key="item.record.worktreeId">
               <tr :class="{ activeRow: previewItem?.record.worktreeId === item.record.worktreeId }" @click="previewWorktreeId = item.record.worktreeId">
                 <td><input v-model="state.batchSelectedIds[item.record.worktreeId]" type="checkbox" @click.stop /></td>
                 <td>
-                  <button class="expand-btn" @click.stop="toggleExpandOverview(item)">{{ state.expandedOverviewIds[item.record.worktreeId] ? "▾" : "▸" }}</button>
-                  <button class="repo-link" @click.stop="focusRepository(item.record.worktreeId)">{{ item.record.displayName }}</button>
+                  <div class="repo-cell">
+                    <button class="expand-btn" @click.stop="toggleExpandOverview(item)">
+                      <Icons :name="state.expandedOverviewIds[item.record.worktreeId] ? 'chevron-down' : 'chevron-right'" :size="12" />
+                    </button>
+                    <span class="repo-avatar" :style="repoAvatarStyle(item.record.displayName)">{{ item.record.displayName.charAt(0).toUpperCase() }}</span>
+                    <button class="repo-link" @click.stop="focusRepository(item.record.worktreeId)">{{ item.record.displayName }}</button>
+                  </div>
                 </td>
                 <td>
                   <span class="badge" :class="{ 'pill-active': item.isActive, 'pill-live': !item.isActive && item.record.watchLive, 'pill-error': item.record.snapshot && !item.record.snapshot.available }">
@@ -163,14 +188,20 @@ function statusPillLabel(item: RepoOverviewItem): string {
                   <span v-else class="muted">未知</span>
                 </td>
                 <td class="subject-cell">
-                  <span v-if="item.record.snapshot?.lastCommitOid" class="mono muted">{{ item.record.snapshot.lastCommitOid }}</span>
+                  <span v-if="item.record.snapshot?.lastCommitOid" class="mono muted">{{ item.record.snapshot.lastCommitOid.slice(0, 7) }}</span>
                   {{ item.record.snapshot?.lastCommitSubject ?? "" }}
                 </td>
                 <td class="ops-cell" @click.stop>
-                  <button class="btn btn-ghost" :title="item.record.isFavorite ? '取消收藏' : '收藏'" @click="toggleFavorite(item)"><Icons name="star" :size="13" /></button>
-                  <button class="btn btn-ghost" :class="{ watching: item.record.watchLive }" title="实时刷新（最多额外关注 2 个仓库）" @click="toggleLiveWatchWithPrompt(item.record.worktreeId, !item.record.watchLive)"><Icons name="eye" :size="13" /></button>
-                  <button class="btn btn-ghost" title="读取当前快照" @click="refreshSnapshot(item)"><Icons name="refresh" :size="13" /></button>
-                  <button v-if="item.record.snapshot && !item.record.snapshot.available" class="btn btn-ghost" @click="relocateMissingRepo(item)">重新定位…</button>
+                  <button class="icon-btn sm hover-op" :class="{ pinned: item.record.isFavorite }" :title="item.record.isFavorite ? '取消收藏' : '收藏'" @click="toggleFavorite(item)">
+                    <Icons :name="item.record.isFavorite ? 'star-filled' : 'star'" :size="14" />
+                  </button>
+                  <button class="icon-btn sm hover-op" :class="{ watching: item.record.watchLive }" title="实时刷新（最多额外关注 2 个仓库）" @click="toggleLiveWatchWithPrompt(item.record.worktreeId, !item.record.watchLive)">
+                    <Icons name="eye" :size="14" />
+                  </button>
+                  <button class="icon-btn sm hover-op" title="读取当前快照" @click="refreshSnapshot(item)">
+                    <Icons name="refresh" :size="14" />
+                  </button>
+                  <button v-if="item.record.snapshot && !item.record.snapshot.available" class="mini-action" @click="relocateMissingRepo(item)">重新定位…</button>
                 </td>
               </tr>
               <tr v-if="state.expandedOverviewIds[item.record.worktreeId]" class="detail-expand-row">
@@ -196,13 +227,16 @@ function statusPillLabel(item: RepoOverviewItem): string {
       </div>
     </section>
 
-    <aside class="ov-right">
+    <aside class="ov-right island">
       <div class="ov-header">仓库详情预览</div>
       <div v-if="previewItem" class="ov-detail-body">
-        <div class="detail-title">{{ previewItem.record.displayName }}</div>
+        <div class="detail-head">
+          <span class="repo-avatar lg" :style="repoAvatarStyle(previewItem.record.displayName)">{{ previewItem.record.displayName.charAt(0).toUpperCase() }}</span>
+          <div class="detail-title">{{ previewItem.record.displayName }}</div>
+        </div>
         <div class="mono muted path-wrap">{{ previewItem.record.path }}</div>
-        <div>状态：{{ statusPillLabel(previewItem) }}</div>
-        <div>信任：{{ previewItem.record.trusted ? "已信任" : "未信任（远端需确认）" }}</div>
+        <div class="detail-kv"><span class="muted">状态</span><span>{{ statusPillLabel(previewItem) }}</span></div>
+        <div class="detail-kv"><span class="muted">信任</span><span>{{ previewItem.record.trusted ? "已信任" : "未信任（远端需确认）" }}</span></div>
         <div v-if="previewItem.watchDegraded" class="degraded-msg">{{ previewItem.watchDegraded }}</div>
         <div v-if="previewItem.record.snapshot?.unavailableReason" class="degraded-msg">
           {{ previewItem.record.snapshot.unavailableReason }}
@@ -215,39 +249,292 @@ function statusPillLabel(item: RepoOverviewItem): string {
 </template>
 
 <style scoped>
-.overview-shell { flex: 1; display: grid; grid-template-columns: 22% 55% 23%; min-height: 0; }
-.ov-left, .ov-right { background: var(--bg-canvas); display: flex; flex-direction: column; min-width: 0; }
-.ov-left { border-right: 1px solid var(--border-subtle); }
-.ov-right { border-left: 1px solid var(--border-subtle); }
-.ov-center { display: flex; flex-direction: column; min-width: 0; }
-.ov-header, .ov-toolbar { height: 36px; padding: 0 10px; background: var(--bg-surface); border-bottom: 1px solid var(--border-subtle); display: flex; align-items: center; justify-content: space-between; font-weight: 600; }
-.ov-tools-left { display: flex; align-items: center; gap: 8px; }
-.ov-left-list { flex: 1; overflow-y: auto; }
-.ov-left-row { padding: 7px 10px; border-bottom: 1px solid var(--border-subtle); cursor: pointer; }
-.ov-left-row:hover { background: var(--bg-hover); }
-.ov-left-row.selected { background: var(--bg-selected); }
-.ov-row-top { display: flex; justify-content: space-between; }
-.ov-table-wrap { flex: 1; overflow: auto; }
-.ov-table { width: 100%; border-collapse: collapse; }
-.ov-table th, .ov-table td { padding: 6px 8px; border-bottom: 1px solid var(--border-subtle); text-align: left; white-space: nowrap; }
-.ov-table th { background: var(--bg-surface-alt); color: var(--text-muted); font-weight: 500; }
-.ov-table tr:hover { background: var(--bg-hover); }
-.ov-table tr.activeRow { background: var(--bg-selected-muted); }
-.expand-btn { border: none; background: transparent; cursor: pointer; color: var(--text-muted); margin-right: 4px; }
-.detail-expand-row td { background: var(--bg-surface-alt); white-space: normal; }
-.expand-box { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding: 6px 10px; }
-.expand-col { display: flex; flex-direction: column; gap: 3px; }
-.repo-link { border: none; background: transparent; color: var(--accent); font-weight: 600; cursor: pointer; padding: 0; }
-.repo-link:hover { text-decoration: underline; }
-.pill-active { background: var(--badge-head-bg); color: var(--text-strong); }
-.pill-live { background: var(--badge-local-bg); color: var(--text-strong); }
-.pill-error { background: var(--status-deleted-bg); color: var(--status-deleted); }
-.ab { color: var(--accent); margin-left: 4px; }
-.subject-cell { max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
-.ops-cell { display: flex; gap: 4px; }
-.watching { color: var(--status-added); }
-.ov-detail-body { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
-.detail-title { font-size: 14px; font-weight: 600; color: var(--text-strong); }
-.path-wrap { word-break: break-all; }
-.degraded-msg { padding: 8px; border-radius: 4px; background: var(--status-deleted-bg); color: var(--status-deleted); display: flex; flex-direction: column; gap: 6px; }
+.overview-shell {
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(220px, 22%) 1fr minmax(240px, 24%);
+  gap: 6px;
+  min-height: 0;
+}
+
+.ov-left,
+.ov-right,
+.ov-center {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.ov-header,
+.ov-toolbar {
+  height: 38px;
+  padding: 0 12px;
+  background: var(--bg-island);
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.ov-toolbar {
+  height: auto;
+  min-height: 38px;
+  padding: 5px 12px;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ov-tools-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.ov-left-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 4px;
+}
+
+.ov-left-row {
+  padding: 7px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ov-left-row:hover {
+  background: var(--bg-hover);
+}
+
+.ov-left-row.selected {
+  background: var(--bg-selected);
+  color: var(--text-strong);
+}
+
+.ov-row-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.repo-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.repo-name-cut {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row-summary {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.repo-avatar {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.repo-avatar.lg {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  font-size: 14px;
+}
+
+.ov-table-wrap {
+  flex: 1;
+  overflow: auto;
+}
+
+.ov-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.ov-table th,
+.ov-table td {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.ov-table th {
+  background: var(--bg-surface);
+  color: var(--text-muted);
+  font-weight: 500;
+  position: sticky;
+  top: 0;
+}
+
+.ov-table tbody tr:hover {
+  background: var(--bg-hover);
+}
+
+.ov-table tr.activeRow {
+  background: var(--bg-selected-muted);
+}
+
+.expand-btn {
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  color: var(--icon-muted);
+  padding: 2px;
+  display: inline-flex;
+  align-items: center;
+}
+
+.detail-expand-row td {
+  background: var(--bg-surface);
+  white-space: normal;
+}
+
+.expand-box {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  padding: 6px 10px;
+}
+
+.expand-col {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.repo-link {
+  border: none;
+  background: transparent;
+  color: var(--accent-text);
+  font-weight: 600;
+  cursor: pointer;
+  padding: 0;
+}
+
+.repo-link:hover {
+  text-decoration: underline;
+}
+
+.pill-active {
+  background: var(--tab-active-bg);
+  border-color: var(--tab-active-border);
+  color: var(--text-strong);
+}
+
+.pill-live {
+  background: var(--badge-local-bg);
+  color: var(--text-strong);
+}
+
+.pill-error {
+  background: var(--status-danger-bg);
+  border-color: var(--status-danger);
+  color: var(--status-danger);
+}
+
+.ab {
+  color: var(--accent-text);
+  margin-left: 4px;
+}
+
+.subject-cell {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ops-cell {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.icon-btn.sm {
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+}
+
+.hover-op {
+  opacity: 0.45;
+  transition: opacity 0.12s ease;
+}
+
+tr:hover .hover-op,
+.hover-op.pinned,
+.hover-op.watching {
+  opacity: 1;
+}
+
+.watching {
+  color: var(--status-added);
+}
+
+.ov-detail-body {
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.detail-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.detail-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.detail-kv {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12.5px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.path-wrap {
+  word-break: break-all;
+}
+
+.degraded-msg {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--status-danger-bg);
+  border: 1px solid var(--status-danger);
+  color: var(--status-danger);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
 </style>

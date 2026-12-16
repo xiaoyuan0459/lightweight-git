@@ -1,15 +1,21 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch } from "vue";
+import { TooltipProvider } from "reka-ui";
+import { api } from "./api/tauri";
 import ChangesPane from "./components/ChangesPane.vue";
 import CommitDetailPane from "./components/CommitDetailPane.vue";
 import CommitGraphPane from "./components/CommitGraphPane.vue";
 import EmptyWorkspace from "./components/EmptyWorkspace.vue";
+import FileIcon from "./components/FileIcon.vue";
+import Icons from "./components/Icons.vue";
 import StatusBar from "./components/StatusBar.vue";
 import TopToolbar from "./components/TopToolbar.vue";
+import UiTooltip from "./components/ui/UiTooltip.vue";
 import { useShortcuts } from "./composables/useShortcuts";
 import { useSplitter } from "./composables/useSplitter";
 import {
-  activeCenterTab, closeDiffTab, initializeWorkspace, openAdditionalLogTab, persistCurrentViewState, state,
+  activeCenterTab, closeDiffTab, initializeWorkspace, loadOperationLogs, openAdditionalLogTab,
+  openRepositoryDialog, openWorktreesModal, persistCurrentViewState, state,
 } from "./stores/appStore";
 
 const BlameTabPane = defineAsyncComponent(() => import("./components/BlameTabPane.vue"));
@@ -35,10 +41,13 @@ watch(() => [state.paneLeftPct, state.paneRightPct] as const, ([l, r]) => { left
 
 const mainAreaRef = ref<HTMLElement | null>(null);
 const windowWidth = ref(typeof window !== "undefined" ? window.innerWidth : 1360);
-const collapseRight = computed(() => windowWidth.value < 920);
-const collapseLeft = computed(() => windowWidth.value < 700);
+const collapseRight = computed(() => windowWidth.value < 1040);
+const collapseLeft = computed(() => windowWidth.value < 780);
 const isBottomLayout = computed(() => state.settings.detailLayout === "bottom");
 const narrowDrawer = ref<"none" | "left" | "right">("none");
+
+const showLeftColumn = computed(() => !collapseLeft.value && state.leftPaneOpen);
+const showRightColumn = computed(() => !collapseRight.value && state.rightPaneOpen);
 
 const showOperationModal = computed(() =>
   state.modal.kind !== "none" && !["settings", "interactiveRebase", "worktrees"].includes(state.modal.kind),
@@ -50,16 +59,47 @@ watch([collapseLeft, collapseRight], ([lc, rc]) => {
 });
 
 const gridLayoutStyle = computed(() => {
-  if (collapseLeft.value) return { gridTemplateColumns: "1fr", gridTemplateRows: "1fr", gridTemplateAreas: '"center"' };
-  if (collapseRight.value) return { gridTemplateColumns: `${leftPct.value}% 4px 1fr`, gridTemplateRows: "1fr", gridTemplateAreas: '"changes splitL center"' };
+  const hasLeft = showLeftColumn.value;
+  const hasRight = showRightColumn.value;
+  const leftCol = `clamp(256px, ${leftPct.value}%, 460px)`;
+  const rightCol = `clamp(240px, ${rightPct.value}%, 480px)`;
+
+  if (!hasLeft && !hasRight) {
+    return { gridTemplateColumns: "1fr", gridTemplateRows: "1fr", gridTemplateAreas: '"center"' };
+  }
+  if (!hasLeft && hasRight) {
+    if (isBottomLayout.value) {
+      return {
+        gridTemplateColumns: "1fr",
+        gridTemplateRows: `minmax(180px, 1fr) 6px ${bottomPx.value}px`,
+        gridTemplateAreas: '"center" "splitB" "detail"',
+      };
+    }
+    return {
+      gridTemplateColumns: `minmax(320px, 1fr) 6px ${rightCol}`,
+      gridTemplateRows: "1fr",
+      gridTemplateAreas: '"center splitR detail"',
+    };
+  }
+  if (hasLeft && !hasRight) {
+    return {
+      gridTemplateColumns: `${leftCol} 6px minmax(320px, 1fr)`,
+      gridTemplateRows: "1fr",
+      gridTemplateAreas: '"changes splitL center"',
+    };
+  }
   if (isBottomLayout.value) {
     return {
-      gridTemplateColumns: `${leftPct.value}% 4px 1fr`,
-      gridTemplateRows: `minmax(180px, 1fr) 4px ${bottomPx.value}px`,
+      gridTemplateColumns: `${leftCol} 6px minmax(320px, 1fr)`,
+      gridTemplateRows: `minmax(180px, 1fr) 6px ${bottomPx.value}px`,
       gridTemplateAreas: '"changes splitL center" "changes splitL splitB" "changes splitL detail"',
     };
   }
-  return { gridTemplateColumns: `${leftPct.value}% 4px 1fr 4px ${rightPct.value}%`, gridTemplateRows: "1fr", gridTemplateAreas: '"changes splitL center splitR detail"' };
+  return {
+    gridTemplateColumns: `${leftCol} 6px minmax(320px, 1fr) 6px ${rightCol}`,
+    gridTemplateRows: "1fr",
+    gridTemplateAreas: '"changes splitL center splitR detail"',
+  };
 });
 
 const onResize = () => { windowWidth.value = window.innerWidth; };
@@ -70,99 +110,640 @@ function beginDrag(side: "left" | "right" | "bottom", event: PointerEvent) {
   const span = side === "bottom" ? (mainAreaRef.value?.clientHeight ?? window.innerHeight) : (mainAreaRef.value?.clientWidth ?? window.innerWidth);
   startDrag(side, span, event);
 }
+
+function toggleCommitStripe() {
+  if (state.viewMode === "overview" && state.activeWorktreeId) {
+    state.viewMode = "single";
+    state.leftPaneOpen = true;
+    return;
+  }
+  if (collapseLeft.value) narrowDrawer.value = narrowDrawer.value === "left" ? "none" : "left";
+  else state.leftPaneOpen = !state.leftPaneOpen;
+}
+
+function focusLogStripe() {
+  if (state.activeWorktreeId) {
+    state.viewMode = "single";
+    state.activeCenterTabId = "log";
+  }
+}
+
+function toggleOverviewStripe() {
+  if (state.repositories.length === 0) return;
+  if (state.viewMode === "overview" && state.activeWorktreeId) state.viewMode = "single";
+  else state.viewMode = "overview";
+}
+
+function toggleDetailStripe() {
+  if (state.viewMode === "overview" && state.activeWorktreeId) {
+    state.viewMode = "single";
+    state.rightPaneOpen = true;
+    return;
+  }
+  if (collapseRight.value) narrowDrawer.value = narrowDrawer.value === "right" ? "none" : "right";
+  else state.rightPaneOpen = !state.rightPaneOpen;
+}
+
+async function toggleConsoleStripe() {
+  state.consoleOpen = !state.consoleOpen;
+  if (state.consoleOpen) await loadOperationLogs();
+}
+
+async function toggleDetailLayout() {
+  state.settings.detailLayout = state.settings.detailLayout === "bottom" ? "right" : "bottom";
+  if (state.tauriAvailable) await api.updateSettings(state.settings);
+}
+
+function openMoreTools() {
+  if (state.activeWorktreeId) openWorktreesModal("worktrees");
+  else void openRepositoryDialog();
+}
 </script>
 
 <template>
-  <div class="app-root">
-    <TopToolbar />
-    <div v-if="state.bannerError" class="banner banner-error">
-      <span>{{ state.bannerError }}</span>
-      <button class="btn btn-ghost" @click="state.bannerError = null">✕</button>
-    </div>
-    <div v-else-if="state.bannerNotice" class="banner banner-notice">
-      <span>{{ state.bannerNotice }}</span>
-      <button class="btn btn-ghost" @click="state.bannerNotice = null">✕</button>
-    </div>
+  <TooltipProvider :delay-duration="350" :skip-delay-duration="150" ignore-non-keyboard-focus>
+    <div class="app-root" :class="{ 'frameless-edge': state.tauriAvailable }">
+      <TopToolbar />
 
-    <EmptyWorkspace v-if="state.repositories.length === 0" />
-    <MultiRepoOverview v-else-if="state.viewMode === 'overview' || !state.activeWorktreeId" />
-
-    <main v-else ref="mainAreaRef" class="three-pane" :style="gridLayoutStyle">
-      <ChangesPane v-if="!collapseLeft" style="grid-area: changes;" />
-      <div v-if="!collapseLeft" class="splitter" style="grid-area: splitL;" @pointerdown="beginDrag('left', $event)" @dblclick="resetPane('left')" />
-
-      <section class="center-pane" style="grid-area: center;">
-        <div class="center-tabs">
-          <button v-if="collapseLeft" class="tab-btn drawer-trigger" :class="{ active: narrowDrawer === 'left' }" @click="narrowDrawer = narrowDrawer === 'left' ? 'none' : 'left'">变更</button>
-          <button class="tab-btn" :class="{ active: state.activeCenterTabId === 'log' }" @click="state.activeCenterTabId = 'log'">
-            日志: {{ state.status?.branchHead ?? "HEAD" }}
+      <div v-if="state.bannerError" class="banner banner-error">
+        <div class="banner-text">
+          <Icons name="alert" :size="14" />
+          <span>{{ state.bannerError }}</span>
+        </div>
+        <UiTooltip text="关闭提示" side="bottom">
+          <button class="icon-btn" aria-label="关闭提示" @click="state.bannerError = null">
+            <Icons name="close" :size="13" />
           </button>
-          <div v-for="tab in state.centerTabs" :key="tab.id" class="tab-btn" :class="{ active: state.activeCenterTabId === tab.id }" @click="state.activeCenterTabId = tab.id">
-            <span>{{ tab.title }}</span>
-            <button class="tab-close" title="关闭标签" @click.stop="closeDiffTab(tab.id)">✕</button>
-          </div>
-          <button class="tab-add" title="新建独立日志标签" aria-label="新建日志标签" @click="openAdditionalLogTab()">+</button>
-          <button v-if="collapseRight" class="tab-btn drawer-trigger drawer-right-trigger" :class="{ active: narrowDrawer === 'right' }" @click="narrowDrawer = narrowDrawer === 'right' ? 'none' : 'right'">详情</button>
-        </div>
-
-        <div class="center-content">
-          <CommitGraphPane v-show="state.activeCenterTabId === 'log'" />
-          <CommitGraphPane v-if="activeCenterTab?.tabKind === 'log'" :key="activeCenterTab.id" :log-tab="activeCenterTab" />
-          <DiffTabPane v-else-if="activeCenterTab?.tabKind === 'diff'" :key="activeCenterTab.id" :tab="activeCenterTab" />
-          <ConflictEditorPane v-else-if="activeCenterTab?.tabKind === 'conflict'" :key="activeCenterTab.id" :tab="activeCenterTab" />
-          <CommitHistoryTabPane v-else-if="activeCenterTab?.tabKind === 'history' || activeCenterTab?.tabKind === 'blockHistory'" :key="activeCenterTab.id" :tab="activeCenterTab" />
-          <BlameTabPane v-else-if="activeCenterTab?.tabKind === 'blame'" :key="activeCenterTab.id" :tab="activeCenterTab" />
-          <CombinedDiffTabPane v-else-if="activeCenterTab?.tabKind === 'combinedDiff'" :key="activeCenterTab.id" :tab="activeCenterTab" />
-          <BrowseRevTabPane v-else-if="activeCenterTab?.tabKind === 'tree'" :key="activeCenterTab.id" :tab="activeCenterTab" />
-          <BlankDiffTabPane v-else-if="activeCenterTab?.tabKind === 'blankDiff'" :key="activeCenterTab.id" :tab="activeCenterTab" />
-        </div>
-      </section>
-
-      <div v-if="!collapseRight && !isBottomLayout" class="splitter" style="grid-area: splitR;" @pointerdown="beginDrag('right', $event)" @dblclick="resetPane('right')" />
-      <div v-if="!collapseRight && isBottomLayout" class="splitter-h" style="grid-area: splitB;" @pointerdown="beginDrag('bottom', $event)" @dblclick="resetPane('bottom')" />
-      <CommitDetailPane v-if="!collapseRight" style="grid-area: detail;" :class="{ 'bottom-detail': isBottomLayout }" />
-
-      <div v-if="(collapseLeft && narrowDrawer === 'left') || (collapseRight && narrowDrawer === 'right')" class="drawer-backdrop" @click.self="narrowDrawer = 'none'">
-        <div class="pane-drawer" :class="narrowDrawer === 'left' ? 'drawer-left' : 'drawer-right'">
-          <ChangesPane v-if="narrowDrawer === 'left'" />
-          <CommitDetailPane v-else />
-        </div>
+        </UiTooltip>
       </div>
-    </main>
+      <div v-else-if="state.bannerNotice" class="banner banner-notice">
+        <div class="banner-text">
+          <Icons name="check" :size="14" />
+          <span>{{ state.bannerNotice }}</span>
+        </div>
+        <UiTooltip text="关闭提示" side="bottom">
+          <button class="icon-btn" aria-label="关闭提示" @click="state.bannerNotice = null">
+            <Icons name="close" :size="13" />
+          </button>
+        </UiTooltip>
+      </div>
 
-    <ConsoleDrawer v-if="state.consoleOpen" />
-    <StatusBar />
-    <OperationPreviewModal v-if="showOperationModal" />
-    <InteractiveRebaseModal v-if="state.modal.kind === 'interactiveRebase'" />
-    <WorktreesModal v-if="state.modal.kind === 'worktrees'" />
-    <SettingsModal v-if="state.modal.kind === 'settings'" />
-  </div>
+      <div class="workspace-shell">
+        <!-- Left Tool Window Stripe -->
+        <nav class="tool-stripe left" aria-label="左侧工具栏">
+          <div class="stripe-group">
+            <UiTooltip text="提交与变更面板" side="right">
+              <button
+                class="stripe-btn"
+                :class="{ active: state.repositories.length > 0 && state.viewMode === 'single' && (collapseLeft ? narrowDrawer === 'left' : state.leftPaneOpen) }"
+                :disabled="!state.activeWorktreeId"
+                aria-label="提交与变更"
+                @click="toggleCommitStripe"
+              >
+                <Icons name="commit" :size="16" />
+              </button>
+            </UiTooltip>
+            <UiTooltip text="Git 提交日志" side="right">
+              <button
+                class="stripe-btn"
+                :class="{
+                  active: state.repositories.length > 0 && state.viewMode === 'single' && !state.leftPaneOpen && state.activeCenterTabId === 'log',
+                  'subtle-active': state.repositories.length > 0 && state.viewMode === 'single' && state.leftPaneOpen && state.activeCenterTabId === 'log',
+                }"
+                :disabled="!state.activeWorktreeId"
+                aria-label="Git 提交日志"
+                @click="focusLogStripe"
+              >
+                <Icons name="branch" :size="16" />
+              </button>
+            </UiTooltip>
+            <UiTooltip text="多仓库总览" side="right">
+              <button
+                class="stripe-btn"
+                :class="{ active: state.repositories.length > 0 && state.viewMode === 'overview' }"
+                :disabled="state.repositories.length === 0"
+                aria-label="多仓库总览"
+                @click="toggleOverviewStripe"
+              >
+                <Icons name="repo" :size="16" />
+              </button>
+            </UiTooltip>
+            <UiTooltip text="工作树与特殊仓库管理" side="right">
+              <button
+                class="stripe-btn"
+                aria-label="工作树与特殊仓库管理"
+                @click="openMoreTools"
+              >
+                <Icons name="more-h" :size="16" />
+              </button>
+            </UiTooltip>
+          </div>
+
+          <div class="stripe-group stripe-bottom">
+            <UiTooltip text="操作日志控制台" side="right">
+              <button
+                class="stripe-btn"
+                :class="{ active: state.consoleOpen }"
+                aria-label="操作日志控制台"
+                @click="toggleConsoleStripe"
+              >
+                <Icons name="console" :size="16" />
+              </button>
+            </UiTooltip>
+            <UiTooltip text="设置" side="right">
+              <button
+                class="stripe-btn"
+                :class="{ active: state.modal.kind === 'settings' }"
+                aria-label="设置"
+                @click="state.modal = { kind: 'settings' }"
+              >
+                <Icons name="settings" :size="16" />
+              </button>
+            </UiTooltip>
+          </div>
+        </nav>
+
+        <!-- Workspace Islands Area -->
+        <div class="islands-stage">
+          <EmptyWorkspace v-if="state.repositories.length === 0" />
+          <MultiRepoOverview v-else-if="state.viewMode === 'overview' || !state.activeWorktreeId" />
+
+          <main v-else ref="mainAreaRef" class="three-pane" :style="gridLayoutStyle">
+            <ChangesPane v-if="showLeftColumn" class="island" style="grid-area: changes;" />
+            <div
+              v-if="showLeftColumn"
+              class="splitter"
+              style="grid-area: splitL;"
+              @pointerdown="beginDrag('left', $event)"
+              @dblclick="resetPane('left')"
+            />
+
+            <section class="center-pane island" style="grid-area: center;">
+              <div class="center-tabs">
+                <button
+                  v-if="collapseLeft"
+                  class="pill-tab"
+                  :class="{ active: narrowDrawer === 'left' }"
+                  @click="narrowDrawer = narrowDrawer === 'left' ? 'none' : 'left'"
+                >
+                  <Icons name="commit" :size="13" /><span>变更</span>
+                </button>
+
+                <button
+                  class="pill-tab"
+                  :class="{ active: state.activeCenterTabId === 'log' }"
+                  @click="state.activeCenterTabId = 'log'"
+                >
+                  <Icons name="branch" :size="13" class="tab-ico" />
+                  <span>日志: {{ state.status?.branchHead ?? "HEAD" }}</span>
+                </button>
+
+                <div
+                  v-for="tab in state.centerTabs"
+                  :key="tab.id"
+                  class="pill-tab"
+                  :class="{ active: state.activeCenterTabId === tab.id }"
+                  @click="state.activeCenterTabId = tab.id"
+                >
+                  <Icons v-if="tab.tabKind === 'log'" name="branch" :size="13" class="tab-ico" />
+                  <Icons v-else-if="tab.tabKind === 'conflict'" name="alert" :size="13" class="tab-ico conflict-ico" />
+                  <Icons v-else-if="tab.tabKind === 'history' || tab.tabKind === 'blockHistory'" name="history" :size="13" class="tab-ico" />
+                  <Icons v-else-if="tab.tabKind === 'combinedDiff'" name="side-by-side" :size="13" class="tab-ico" />
+                  <Icons v-else-if="tab.tabKind === 'tree'" name="folder" :size="13" class="tab-ico" />
+                  <Icons v-else-if="tab.tabKind === 'blankDiff'" name="diff" :size="13" class="tab-ico" />
+                  <FileIcon v-else :path="tab.tabKind === 'diff' ? tab.target.path : tab.path" :size="13" />
+                  <span class="tab-title">{{ tab.title }}</span>
+                  <UiTooltip text="关闭标签" side="bottom">
+                    <button class="tab-close" aria-label="关闭标签" @click.stop="closeDiffTab(tab.id)">
+                      <Icons name="close" :size="11" />
+                    </button>
+                  </UiTooltip>
+                </div>
+
+                <UiTooltip text="新建独立日志标签" side="bottom">
+                  <button class="icon-btn tab-add-btn" aria-label="新建日志标签" @click="openAdditionalLogTab()">
+                    <Icons name="add" :size="14" />
+                  </button>
+                </UiTooltip>
+
+                <div class="tab-bar-right">
+                  <UiTooltip :text="isBottomLayout ? '将提交详情切换到右侧' : '将提交详情切换到底部'" side="bottom">
+                    <button
+                      class="icon-btn"
+                      :aria-label="isBottomLayout ? '将提交详情切换到右侧' : '将提交详情切换到底部'"
+                      @click="toggleDetailLayout"
+                    >
+                      <Icons :name="isBottomLayout ? 'panel-right' : 'panel-bottom'" :size="14" />
+                    </button>
+                  </UiTooltip>
+                  <button
+                    v-if="collapseRight"
+                    class="pill-tab"
+                    :class="{ active: narrowDrawer === 'right' }"
+                    @click="narrowDrawer = narrowDrawer === 'right' ? 'none' : 'right'"
+                  >
+                    <span>详情</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="center-content">
+                <CommitGraphPane v-show="state.activeCenterTabId === 'log'" />
+                <CommitGraphPane v-if="activeCenterTab?.tabKind === 'log'" :key="activeCenterTab.id" :log-tab="activeCenterTab" />
+                <DiffTabPane v-else-if="activeCenterTab?.tabKind === 'diff'" :key="activeCenterTab.id" :tab="activeCenterTab" />
+                <ConflictEditorPane v-else-if="activeCenterTab?.tabKind === 'conflict'" :key="activeCenterTab.id" :tab="activeCenterTab" />
+                <CommitHistoryTabPane v-else-if="activeCenterTab?.tabKind === 'history' || activeCenterTab?.tabKind === 'blockHistory'" :key="activeCenterTab.id" :tab="activeCenterTab" />
+                <BlameTabPane v-else-if="activeCenterTab?.tabKind === 'blame'" :key="activeCenterTab.id" :tab="activeCenterTab" />
+                <CombinedDiffTabPane v-else-if="activeCenterTab?.tabKind === 'combinedDiff'" :key="activeCenterTab.id" :tab="activeCenterTab" />
+                <BrowseRevTabPane v-else-if="activeCenterTab?.tabKind === 'tree'" :key="activeCenterTab.id" :tab="activeCenterTab" />
+                <BlankDiffTabPane v-else-if="activeCenterTab?.tabKind === 'blankDiff'" :key="activeCenterTab.id" :tab="activeCenterTab" />
+              </div>
+            </section>
+
+            <div
+              v-if="showRightColumn && !isBottomLayout"
+              class="splitter"
+              style="grid-area: splitR;"
+              @pointerdown="beginDrag('right', $event)"
+              @dblclick="resetPane('right')"
+            />
+            <div
+              v-if="showRightColumn && isBottomLayout"
+              class="splitter-h"
+              style="grid-area: splitB;"
+              @pointerdown="beginDrag('bottom', $event)"
+              @dblclick="resetPane('bottom')"
+            />
+            <CommitDetailPane v-if="showRightColumn" class="island" style="grid-area: detail;" />
+
+            <div v-if="(collapseLeft && narrowDrawer === 'left') || (collapseRight && narrowDrawer === 'right')" class="drawer-backdrop" @click.self="narrowDrawer = 'none'">
+              <div class="pane-drawer island" :class="narrowDrawer === 'left' ? 'drawer-left' : 'drawer-right'">
+                <ChangesPane v-if="narrowDrawer === 'left'" />
+                <CommitDetailPane v-else />
+              </div>
+            </div>
+          </main>
+
+          <ConsoleDrawer v-if="state.consoleOpen" class="island console-island" />
+        </div>
+
+        <!-- Right Tool Window Stripe -->
+        <nav class="tool-stripe right" aria-label="右侧工具栏">
+          <div class="stripe-group">
+            <UiTooltip text="提交详情面板" side="left">
+              <button
+                class="stripe-btn"
+                :class="{ 'subtle-active': state.repositories.length > 0 && state.viewMode === 'single' && (collapseRight ? narrowDrawer === 'right' : state.rightPaneOpen) }"
+                :disabled="!state.activeWorktreeId"
+                aria-label="提交详情面板"
+                @click="toggleDetailStripe"
+              >
+                <Icons name="panel-right" :size="16" />
+              </button>
+            </UiTooltip>
+            <UiTooltip text="通知与操作日志" side="left">
+              <button
+                class="stripe-btn has-badge-wrap"
+                :class="{ active: state.consoleOpen }"
+                aria-label="通知与操作日志"
+                @click="toggleConsoleStripe"
+              >
+                <Icons name="notifications" :size="16" />
+                <span v-if="state.bannerError || state.bannerNotice" class="notif-dot" :class="{ err: Boolean(state.bannerError) }" />
+              </button>
+            </UiTooltip>
+          </div>
+        </nav>
+      </div>
+
+      <StatusBar />
+      <OperationPreviewModal v-if="showOperationModal" />
+      <InteractiveRebaseModal v-if="state.modal.kind === 'interactiveRebase'" />
+      <WorktreesModal v-if="state.modal.kind === 'worktrees'" />
+      <SettingsModal v-if="state.modal.kind === 'settings'" />
+    </div>
+  </TooltipProvider>
 </template>
 
 <style scoped>
-.app-root { display: flex; flex-direction: column; width: 100%; height: 100%; overflow: hidden; }
-.banner { padding: 5px 12px; display: flex; align-items: center; justify-content: space-between; font-size: 12px; flex-shrink: 0; }
-.banner-error { background: var(--status-deleted-bg); color: var(--status-deleted); border-bottom: 1px solid var(--status-deleted); }
-.banner-notice { background: var(--bg-selected-muted); color: var(--text-strong); border-bottom: 1px solid var(--accent); }
-.three-pane { flex: 1; display: grid; min-height: 0; overflow: hidden; position: relative; }
-.splitter { background: var(--border-subtle); cursor: col-resize; transition: background 0.15s; }
-.splitter-h { background: var(--border-subtle); cursor: row-resize; transition: background 0.15s; }
-.splitter:hover, .splitter-h:hover { background: var(--accent); }
-.center-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.center-tabs { height: 32px; display: flex; align-items: stretch; background: var(--bg-surface); border-bottom: 1px solid var(--border-subtle); overflow-x: auto; flex-shrink: 0; }
-.tab-btn { display: inline-flex; align-items: center; gap: 8px; padding: 0 12px; border: none; border-right: 1px solid var(--border-subtle); background: transparent; color: var(--text-muted); cursor: pointer; white-space: nowrap; }
-.tab-btn:hover { background: var(--bg-hover); }
-.tab-btn.active { background: var(--bg-canvas); color: var(--text-strong); border-bottom: 2px solid var(--accent); }
-.tab-close { border: none; background: transparent; color: var(--text-muted); cursor: pointer; padding: 0 2px; font-size: 11px; }
-.tab-close:hover { color: var(--text-strong); }
-.center-content { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.bottom-detail { border-top: 2px solid var(--border-strong); }
-.tab-add { border: none; border-right: 1px solid var(--border-subtle); background: transparent; color: var(--text-muted); cursor: pointer; padding: 0 10px; font-size: 14px; font-weight: 600; }
-.tab-add:hover { background: var(--bg-hover); color: var(--text-strong); }
-.drawer-trigger { color: var(--accent); font-weight: 500; }
-.drawer-right-trigger { margin-left: auto; border-left: 1px solid var(--border-subtle); border-right: none; }
-.drawer-backdrop { position: absolute; inset: 0; background: rgba(0, 0, 0, 0.38); z-index: 30; display: flex; }
-.pane-drawer { width: min(360px, 86vw); height: 100%; background: var(--bg-canvas); box-shadow: var(--shadow-modal); display: flex; flex-direction: column; }
-.drawer-left { border-right: 1px solid var(--border-strong); }
-.drawer-right { margin-left: auto; border-left: 1px solid var(--border-strong); }
+.app-root {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg-window);
+}
+
+.app-root.frameless-edge {
+  box-shadow: inset 0 0 0 1px var(--border-island);
+}
+
+.banner {
+  margin: 0 38px 6px;
+  padding: 6px 10px 6px 12px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  flex-shrink: 0;
+}
+
+.banner-text {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.banner-error {
+  background: var(--status-danger-bg);
+  color: var(--status-danger);
+  border: 1px solid var(--status-danger);
+}
+
+.banner-notice {
+  background: var(--bg-selected-muted);
+  color: var(--text-strong);
+  border: 1px solid var(--tab-active-border);
+}
+
+.workspace-shell {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: stretch;
+  overflow: hidden;
+}
+
+.tool-stripe {
+  width: 38px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 0 6px;
+  background: var(--bg-window);
+}
+
+.stripe-group {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.stripe-btn {
+  position: relative;
+  width: 30px;
+  height: 30px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--icon-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.stripe-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-strong);
+}
+
+.stripe-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.stripe-btn.active {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.stripe-btn.active:hover:not(:disabled) {
+  background: var(--accent-hover);
+  color: #ffffff;
+}
+
+.stripe-btn.subtle-active {
+  background: var(--bg-hover-strong);
+  color: var(--text-strong);
+}
+
+.notif-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent-text);
+}
+
+.notif-dot.err {
+  background: var(--status-danger);
+}
+
+.islands-stage {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.three-pane {
+  flex: 1;
+  display: grid;
+  min-height: 0;
+  overflow: hidden;
+  position: relative;
+}
+
+.splitter,
+.splitter-h {
+  background: transparent;
+  position: relative;
+}
+
+.splitter { cursor: col-resize; }
+.splitter-h { cursor: row-resize; }
+
+.splitter::after,
+.splitter-h::after {
+  content: "";
+  position: absolute;
+  border-radius: 999px;
+  background: var(--accent);
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.splitter::after {
+  top: 12px;
+  bottom: 12px;
+  left: 2px;
+  width: 2px;
+}
+
+.splitter-h::after {
+  left: 12px;
+  right: 12px;
+  top: 2px;
+  height: 2px;
+}
+
+.splitter:hover::after,
+.splitter-h:hover::after {
+  opacity: 0.85;
+}
+
+.center-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.center-tabs {
+  height: 38px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px;
+  background: var(--bg-island);
+  border-bottom: 1px solid var(--border-subtle);
+  overflow-x: auto;
+  flex-shrink: 0;
+}
+
+.center-tabs::-webkit-scrollbar {
+  height: 0;
+}
+
+.pill-tab {
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.pill-tab:hover {
+  background: var(--bg-hover);
+  color: var(--text-strong);
+}
+
+.pill-tab.active {
+  background: var(--tab-active-bg);
+  border-color: var(--tab-active-border);
+  color: var(--text-strong);
+}
+
+.tab-ico {
+  color: var(--icon-muted);
+  flex-shrink: 0;
+}
+
+.pill-tab.active .tab-ico {
+  color: var(--tab-active-icon);
+}
+
+.tab-ico.conflict-ico {
+  color: var(--status-conflict);
+}
+
+.tab-title {
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tab-close {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.6;
+}
+
+.pill-tab:hover .tab-close,
+.pill-tab.active .tab-close {
+  opacity: 1;
+}
+
+.tab-close:hover {
+  background: var(--bg-hover-strong);
+  color: var(--text-strong);
+}
+
+.tab-add-btn {
+  width: 24px;
+  height: 24px;
+  color: var(--icon-muted);
+}
+
+.tab-bar-right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-left: 6px;
+}
+
+.center-content {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.console-island {
+  margin-top: 6px;
+}
+
+.drawer-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.44);
+  z-index: 30;
+  display: flex;
+  padding: 6px;
+}
+
+.pane-drawer {
+  width: min(360px, 86vw);
+  height: 100%;
+  box-shadow: var(--shadow-modal);
+  display: flex;
+  flex-direction: column;
+}
+
+.drawer-right {
+  margin-left: auto;
+}
 </style>

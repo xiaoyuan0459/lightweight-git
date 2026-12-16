@@ -65,12 +65,31 @@ pub fn run() {
                 }
             }
 
+            let is_light = workspace.get_settings().map(|s| s.theme == "light").unwrap_or(false);
             app.manage(AppState { workspace });
+
+            let bg_color = if is_light {
+                tauri::window::Color(0xE9, 0xEA, 0xEE, 0xFF)
+            } else {
+                tauri::window::Color(0x26, 0x28, 0x2C, 0xFF)
+            };
+            let initial_theme = if is_light { tauri::Theme::Light } else { tauri::Theme::Dark };
 
             let mut win_builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("Rebased Lite")
                 .inner_size(1360.0, 840.0)
-                .min_inner_size(960.0, 600.0);
+                .min_inner_size(960.0, 600.0)
+                .background_color(bg_color)
+                .theme(Some(initial_theme));
+
+            #[cfg(not(target_os = "macos"))]
+            {
+                win_builder = win_builder.decorations(false).shadow(true);
+            }
+            #[cfg(target_os = "macos")]
+            {
+                win_builder = win_builder.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true);
+            }
 
             if let Some(dir) = env_data_dir {
                 let webview_dir = dir.join("webview");

@@ -99,7 +99,8 @@ export const state = reactive({
     detailLayout: "right", highlightCherryPicked: false, syntaxHighlighting: true,
     showWhitespace: false, externalDiffTool: "", keybindings: {},
   } as AppSettings,
-  paneLeftPct: 20, paneRightPct: 23, includeIgnored: false, commitMessageHistory: [] as CommitMessageHistoryEntry[],
+  paneLeftPct: 20, paneRightPct: 23, leftPaneOpen: true, rightPaneOpen: true, branchesSidebarOpen: false,
+  includeIgnored: false, commitMessageHistory: [] as CommitMessageHistoryEntry[],
   operationLogs: [] as OperationLogRecord[], consoleOpen: false, comparison: null as RevisionComparison | null,
   selectedCommitOids: [] as string[], newCommitsAvailable: false, expandedOverviewDetails: {} as Record<string, SnapshotDetail>,
   diagnostics: null as DiagnosticsSnapshot | null, modal: { kind: "none" } as ModalState,
@@ -116,6 +117,17 @@ export const isStaleError = (err: unknown) => Boolean(err && typeof err === "obj
 
 export const applyTheme = (theme: "dark" | "light") => {
   if (typeof document !== "undefined") document.documentElement.setAttribute("data-theme", theme);
+  if (state.tauriAvailable) {
+    void import("@tauri-apps/api/window")
+      .then(async ({ getCurrentWindow }) => {
+        const win = getCurrentWindow();
+        await Promise.allSettled([
+          win.setTheme(theme),
+          win.setBackgroundColor(theme === "light" ? "#e9eaee" : "#26282c"),
+        ]);
+      })
+      .catch(() => { /* ignored outside Tauri window */ });
+  }
 };
 
 export function extractMessage(err: unknown): string {

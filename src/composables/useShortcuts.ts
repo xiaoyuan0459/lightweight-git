@@ -3,6 +3,7 @@ import {
   activeCenterTab, activeDiffTab, baseNameOf, closeDiffTab, expandUntrackedDirectory, openConflictTab, openDiffTab,
   openPushPreview, openUpdateFfPreview, state, stepDiffFile, toggleAmend,
 } from "../stores/appStore";
+import { wasOverlayJustDismissed } from "../utils/overlayGuard";
 
 export interface ShortcutDefinition {
   id: string;
@@ -47,8 +48,8 @@ function getBinding(id: string): string {
 
 const ACTIONS: Record<string, () => void> = {
   pushPreview: () => void openPushPreview(),
-  focusCommit: () => { state.triggerFocusMessageTick += 1; },
-  focusCommitPanel: () => { state.triggerFocusMessageTick += 1; },
+  focusCommit: () => { state.leftPaneOpen = true; state.triggerFocusMessageTick += 1; },
+  focusCommitPanel: () => { state.leftPaneOpen = true; state.triggerFocusMessageTick += 1; },
   updateFf: () => void openUpdateFfPreview(),
   openDiff: () => {
     const path = state.selectedChangePath;
@@ -86,6 +87,14 @@ export function useShortcuts() {
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.isComposing || event.keyCode === 229) return;
     if (event.key === "Escape") {
+      if (
+        event.defaultPrevented ||
+        wasOverlayJustDismissed() ||
+        (typeof document !== "undefined" &&
+          Boolean(document.querySelector('[data-reka-popper-content-wrapper], [role="dialog"][data-state="open"], [role="menu"][data-state="open"]')))
+      ) {
+        return;
+      }
       if (state.modal.kind !== "none") {
         event.preventDefault();
         state.modal = { kind: "none" };

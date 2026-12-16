@@ -2,6 +2,8 @@
 import { computed } from "vue";
 import type { TreeEntry } from "../api/types";
 import { closeDiffTab, loadTreeDirectory, openBlameTab, openFileHistoryTab, selectTreeBlob, type OpenTreeTab } from "../stores/appStore";
+import FileIcon from "./FileIcon.vue";
+import Icons from "./Icons.vue";
 
 const props = defineProps<{ tab: OpenTreeTab }>();
 const dirSegments = computed(() => props.tab.currentDir.split("/").map((s) => s.trim()).filter(Boolean));
@@ -19,7 +21,7 @@ const onEntryClick = (e: TreeEntry) => void (e.kind === "tree" ? loadTreeDirecto
           <span class="muted">/</span><button class="crumb-btn mono" @click="jumpToSegment(i)">{{ seg }}</button>
         </template>
       </div>
-      <button class="btn btn-ghost" @click="closeDiffTab(tab.id)">关闭</button>
+      <button class="icon-btn sm" title="关闭" @click="closeDiffTab(tab.id)"><Icons name="close" :size="14" /></button>
     </div>
 
     <div class="tree-body">
@@ -28,10 +30,12 @@ const onEntryClick = (e: TreeEntry) => void (e.kind === "tree" ? loadTreeDirecto
         <div v-else-if="tab.error" class="placeholder error">{{ tab.error }}</div>
         <template v-else>
           <div v-if="tab.currentDir" class="entry-row" @click="jumpToSegment(dirSegments.length - 2)">
-            <span>..</span><span class="mono">返回上级</span>
+            <Icons name="arrow-left" :size="13" /><span class="mono">返回上级</span>
           </div>
           <div v-for="entry in tab.entries" :key="entry.path" class="entry-row" :class="{ active: tab.selectedBlob?.path === entry.path }" @click="onEntryClick(entry)">
-            <span>{{ entry.kind === "tree" ? "📁" : entry.kind === "commit" ? "📦" : "📄" }}</span>
+            <Icons v-if="entry.kind === 'tree'" name="folder" :size="15" />
+            <Icons v-else-if="entry.kind === 'commit'" name="repo" :size="15" />
+            <FileIcon v-else :path="entry.path" :size="15" />
             <span class="entry-name mono">{{ entry.name }}</span>
             <span v-if="entry.size !== null" class="muted mono">{{ entry.size }} B</span>
           </div>
@@ -43,11 +47,14 @@ const onEntryClick = (e: TreeEntry) => void (e.kind === "tree" ? loadTreeDirecto
         <div v-if="tab.blobLoading" class="placeholder">读取文件内容中…</div>
         <template v-else-if="tab.selectedBlob">
           <div class="blob-head">
-            <span class="mono strong">{{ tab.selectedBlob.path }}</span>
+            <div class="blob-title">
+              <FileIcon :path="tab.selectedBlob.path" :size="15" style="flex-shrink: 0" />
+              <span class="mono strong path-cut" :title="tab.selectedBlob.path">{{ tab.selectedBlob.path }}</span>
+            </div>
             <div class="blob-tools">
               <span class="muted">{{ (tab.selectedBlob.sizeBytes / 1024).toFixed(1) }} KiB</span>
-              <button class="btn btn-ghost" @click="openFileHistoryTab(tab.selectedBlob.path)">文件历史</button>
-              <button class="btn btn-ghost" @click="openBlameTab(tab.selectedBlob.path, tab.rev)">Blame</button>
+              <button class="mini-action" @click="openFileHistoryTab(tab.selectedBlob.path)">文件历史</button>
+              <button class="mini-action" @click="openBlameTab(tab.selectedBlob.path, tab.rev)">Blame</button>
             </div>
           </div>
           <div v-if="tab.selectedBlob.isBinary" class="placeholder">二进制文件，暂不内嵌文本预览</div>
@@ -63,18 +70,22 @@ const onEntryClick = (e: TreeEntry) => void (e.kind === "tree" ? loadTreeDirecto
 </template>
 
 <style scoped>
-.tree-pane { display: flex; flex-direction: column; height: 100%; background: var(--bg-canvas); min-width: 0; }
-.tree-head, .blob-head { padding: 6px 10px; background: var(--bg-surface); border-bottom: 1px solid var(--border-subtle); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.breadcrumbs { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
-.crumb-btn { border: none; background: transparent; color: var(--accent); cursor: pointer; padding: 2px 4px; }
-.crumb-btn:hover { text-decoration: underline; }
-.tree-body { flex: 1; display: grid; grid-template-columns: 280px 1fr; min-height: 0; }
-.tree-sidebar { border-right: 1px solid var(--border-subtle); overflow-y: auto; background: var(--bg-surface-alt); }
-.entry-row { padding: 5px 10px; display: flex; align-items: center; gap: 6px; cursor: pointer; border-bottom: 1px solid var(--border-subtle); }
+.tree-pane { display: flex; flex-direction: column; height: 100%; background: var(--bg-island); min-width: 0; }
+.tree-head, .blob-head { height: 36px; padding: 0 10px; background: var(--bg-island); border-bottom: 1px solid var(--border-subtle); display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-shrink: 0; }
+.icon-btn.sm { width: 24px; height: 24px; border-radius: 5px; }
+.breadcrumbs { display: flex; align-items: center; gap: 5px; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; white-space: nowrap; }
+.breadcrumbs::-webkit-scrollbar { display: none; }
+.blob-title { display: flex; align-items: center; gap: 5px; flex: 1; min-width: 0; overflow: hidden; }
+.path-cut { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.crumb-btn { border: none; background: transparent; color: var(--accent-text); cursor: pointer; padding: 2px 4px; border-radius: 4px; white-space: nowrap; flex-shrink: 0; }
+.crumb-btn:hover { background: var(--bg-hover); }
+.tree-body { flex: 1; display: grid; grid-template-columns: minmax(180px, 280px) 1fr; min-height: 0; }
+.tree-sidebar { border-right: 1px solid var(--border-subtle); overflow-y: auto; padding: 4px; background: var(--bg-surface); }
+.entry-row { height: 24px; padding: 0 8px; border-radius: 5px; display: flex; align-items: center; gap: 6px; cursor: pointer; }
 .entry-row:hover { background: var(--bg-hover); }
 .entry-row.active { background: var(--bg-selected); color: var(--text-strong); }
-.entry-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.entry-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 .blob-viewer { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.blob-tools { display: flex; align-items: center; gap: 6px; }
-.blob-code { flex: 1; margin: 0; padding: 10px 12px; overflow: auto; font-size: 12px; line-height: 1.45; white-space: pre; user-select: text; }
+.blob-tools { display: flex; align-items: center; gap: 6px; flex-shrink: 0; white-space: nowrap; }
+.blob-code { flex: 1; margin: 0; padding: 10px 12px; overflow: auto; font-size: 12px; line-height: 1.48; white-space: pre; user-select: text; }
 </style>

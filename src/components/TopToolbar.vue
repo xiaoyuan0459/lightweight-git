@@ -1,30 +1,113 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
+import { DropdownMenuItem, DropdownMenuSeparator } from "reka-ui";
 import { api } from "../api/tauri";
 import type { BranchInfo, GitOpResult } from "../api/types";
 import {
   activeRepoItem, applyTheme, compareSelectedCommits, copyPatchToClipboard, focusRepository,
-  handleGitOpResult, loadOperationLogs, openBlankDiffTab, openPushPreview, openRemoteReviewInBrowser,
+  handleGitOpResult, openBlankDiffTab, openPushPreview, openRemoteReviewInBrowser,
   openRepositoryDialog, openUpdateFfPreview, openWorktreesModal, persistDraftNow, refreshActiveRepo, setError, state,
 } from "../stores/appStore";
 import Icons from "./Icons.vue";
+import UiDropdown from "./ui/UiDropdown.vue";
+import UiPopover from "./ui/UiPopover.vue";
+import UiTooltip from "./ui/UiTooltip.vue";
 
-const openMenu = ref<"none" | "repo" | "branch" | "more">("none");
+const mainMenuOpen = ref(false);
+const repoMenuOpen = ref(false);
+const branchMenuOpen = ref(false);
+const repoSearchInputRef = ref<HTMLInputElement | null>(null);
+const branchSearchInputRef = ref<HTMLInputElement | null>(null);
 const repoFilter = ref("");
 const branchFilter = ref("");
 const groupBranchesByPath = ref(true);
+const isMaximized = ref(false);
 
-const closeMenus = () => { openMenu.value = "none"; };
-const toggleMenu = (m: "repo" | "branch" | "more") => { openMenu.value = openMenu.value === m ? "none" : m; };
-onMounted(() => window.addEventListener("click", closeMenus));
-onUnmounted(() => window.removeEventListener("click", closeMenus));
+const isMac = typeof navigator !== "undefined" && navigator.platform.toLowerCase().includes("mac");
+const showWinControls = computed(() => !isMac && state.tauriAvailable);
+
+const AVATAR_PALETTE = [
+  ["#e08855", "#cf6352"],
+  ["#c7952c", "#b87419"],
+  ["#8ea352", "#6c9248"],
+  ["#3b92b8", "#4d78d8"],
+  ["#6183ec", "#7565d6"],
+  ["#a871d1", "#8c57bf"],
+  ["#389e8c", "#2d8391"],
+];
+
+function repoAvatarStyle(name: string) {
+  let hash = 0;
+  for (let i = 0; i < name.length; i += 1) hash = (hash * 31 + name.charCodeAt(i)) >>> 0;
+  const [c1, c2] = AVATAR_PALETTE[hash % AVATAR_PALETTE.length];
+  return { background: `linear-gradient(135deg, ${c1}, ${c2})` };
+}
+
+function repoInitial(name: string): string {
+  const ch = name.trim().charAt(0).toUpperCase();
+  return ch || "R";
+}
+
+const closeMenus = () => {
+  mainMenuOpen.value = false;
+  repoMenuOpen.value = false;
+  branchMenuOpen.value = false;
+};
+
+function focusRepoSearch(event: Event) {
+  event.preventDefault();
+  void nextTick(() => repoSearchInputRef.value?.focus());
+}
+
+function focusBranchSearch(event: Event) {
+  event.preventDefault();
+  void nextTick(() => branchSearchInputRef.value?.focus());
+}
+
+let unlistenResize: (() => void) | null = null;
+onMounted(() => {
+  if (state.tauriAvailable) {
+    void import("@tauri-apps/api/window")
+      .then(async ({ getCurrentWindow }) => {
+        const win = getCurrentWindow();
+        isMaximized.value = await win.isMaximized();
+        unlistenResize = await win.onResized(async () => {
+          isMaximized.value = await win.isMaximized();
+        });
+      })
+      .catch(() => { /* outside Tauri runtime */ });
+  }
+});
+onUnmounted(() => {
+  unlistenResize?.();
+});
+
+async function minimizeWindow() {
+  if (!state.tauriAvailable) return;
+  try { const { getCurrentWindow } = await import("@tauri-apps/api/window"); await getCurrentWindow().minimize(); } catch { /* noop */ }
+}
+
+async function toggleMaximizeWindow() {
+  if (!state.tauriAvailable) return;
+  try {
+    const { getCurrentWindow } = await import("@tauri-apps/api/window");
+    const win = getCurrentWindow();
+    await win.toggleMaximize();
+    isMaximized.value = await win.isMaximized();
+  } catch { /* noop */ }
+}
+
+async function closeWindow() {
+  if (!state.tauriAvailable) return;
+  try { const { getCurrentWindow } = await import("@tauri-apps/api/window"); await getCurrentWindow().close(); } catch { /* noop */ }
+}
 
 const currentRepoName = computed(() =>
   state.viewMode === "overview" ? "全部仓库" : (activeRepoItem.value?.record.displayName ?? "选择仓库"),
 );
 const currentBranchName = computed(() => {
   if (!state.status) return "未打开";
-  return state.status.detached ? `分离 HEAD (${state.status.branchOid?.slice(0, 7) ?? ""})` : state.status.branchHead;
+  return state.status.detached ? `HEAD (${state.status.branchOid?.slice(0, 7) ?? ""})` : state.status.branchHead;
 });
 
 const filteredRepos = computed(() => {
@@ -83,15 +166,18 @@ async function copyCurrentBranchName() {
   closeMenus();
 }
 
-async function toggleConsole() {
-  state.consoleOpen = !state.consoleOpen;
-  if (state.consoleOpen) await loadOperationLogs();
-}
-
 async function toggleTheme() {
   state.settings.theme = state.settings.theme === "dark" ? "light" : "dark";
   applyTheme(state.settings.theme);
   if (state.tauriAvailable) await api.updateSettings(state.settings);
+}
+
+function triggerSearch() {
+  if (state.activeCenterTabId !== "log" && state.centerTabs.some((t) => t.id === state.activeCenterTabId && t.tabKind === "diff")) {
+    state.triggerDiffSearchTick += 1;
+  } else {
+    state.triggerFocusSearchTick += 1;
+  }
 }
 
 const doPushTag = (name: string) => state.activeWorktreeId && runAction(async () => {
@@ -107,196 +193,561 @@ const doDeleteTag = (name: string) => state.activeWorktreeId && runAction(async 
 </script>
 
 <template>
-  <header class="toolbar">
+  <header class="toolbar" :class="{ mac: isMac }">
     <div class="toolbar-left">
-      <div class="brand"><Icons name="branch" :size="16" /><span>Rebased Lite</span></div>
-
-      <div class="dropdown-wrap" @click.stop>
-        <button class="toolbar-picker" @click="toggleMenu('repo')">
-          <Icons name="repo" :size="14" /><span>{{ currentRepoName }}</span><span class="caret">▾</span>
+      <UiTooltip text="Rebased Lite · 切换工作区总览" side="bottom">
+        <button class="brand-btn" aria-label="Rebased Lite" @click="state.repositories.length > 0 && (state.viewMode = state.viewMode === 'overview' && state.activeWorktreeId ? 'single' : 'overview')">
+          <Icons name="rebased" :size="20" />
         </button>
+      </UiTooltip>
 
-        <div v-if="openMenu === 'repo'" class="popover" @mouseleave="closeMenus">
-          <div class="popover-search"><input v-model="repoFilter" class="input" placeholder="筛选仓库..." /></div>
-          <button v-if="state.repositories.length > 0" class="popover-item strong" @click="closeMenus(); state.viewMode = 'overview'">
-            <span>全部仓库 ({{ state.repositories.length }})</span><span class="muted">工作区总览</span>
+      <UiDropdown v-model:open="mainMenuOpen" align="start" :width="244" tooltip="主菜单" tooltip-side="bottom">
+        <template #trigger>
+          <button class="icon-btn" :class="{ active: mainMenuOpen }" aria-label="主菜单">
+            <Icons name="menu" :size="16" />
           </button>
-          <div class="popover-divider" />
-          <div class="popover-scroll">
-            <template v-for="(grp, gIdx) in [{ label: '收藏', list: favoriteRepos, fav: true }, { label: '最近', list: recentRepos, fav: false }]" :key="gIdx">
-              <template v-if="grp.list.length > 0 || !grp.fav">
-                <div class="group-label">{{ grp.label }}</div>
-                <div v-for="item in grp.list" :key="item.record.worktreeId" class="popover-row">
-                  <button
-                    class="popover-item"
-                    :class="{ active: item.record.worktreeId === state.activeWorktreeId && state.viewMode === 'single' }"
-                    @click="closeMenus(); focusRepository(item.record.worktreeId)"
-                  >
-                    <span class="row-title">
-                      <template v-if="grp.fav">★ </template>
-                      <span v-else-if="item.record.watchLive" class="live-dot" title="实时关注">●</span>
-                      {{ item.record.displayName }}
-                    </span>
-                    <span class="muted mono">
-                      {{ item.record.snapshot?.branchHead ?? "快照" }}
-                      <template v-if="!grp.fav && item.record.snapshot && item.record.snapshot.changedCount > 0">({{ item.record.snapshot.changedCount }})</template>
-                    </span>
-                  </button>
-                  <button class="mini-action" title="从列表移除（不删除本地文件）" @click.stop="removeRepo(item.record.worktreeId)">✕</button>
-                </div>
-              </template>
-            </template>
-            <div v-if="filteredRepos.length === 0" class="popover-empty">没有匹配仓库</div>
-          </div>
-          <div class="popover-divider" />
-          <div class="popover-actions">
-            <button class="btn" @click="closeMenus(); openRepositoryDialog()">打开仓库…</button>
-            <button class="btn" @click="closeMenus(); state.modal = { kind: 'initRepo' }">初始化…</button>
-            <button class="btn" @click="closeMenus(); state.modal = { kind: 'cloneRepo' }">克隆…</button>
-          </div>
+        </template>
+        <DropdownMenuItem class="ui-menu-item" @select="openRepositoryDialog()"><span>打开仓库…</span></DropdownMenuItem>
+        <DropdownMenuItem class="ui-menu-item" @select="state.modal = { kind: 'initRepo' }"><span>初始化新仓库…</span></DropdownMenuItem>
+        <DropdownMenuItem class="ui-menu-item" @select="state.modal = { kind: 'cloneRepo' }"><span>克隆远程仓库…</span></DropdownMenuItem>
+        <DropdownMenuSeparator class="ui-menu-sep" />
+        <DropdownMenuItem class="ui-menu-item" @select="openBlankDiffTab()"><span>空白 / 剪贴板文本对比</span></DropdownMenuItem>
+        <template v-if="state.activeWorktreeId">
+          <DropdownMenuItem class="ui-menu-item" @select="copyPatchToClipboard([])"><span>复制工作区补丁到剪贴板</span></DropdownMenuItem>
+          <DropdownMenuItem class="ui-menu-item" @select="state.modal = { kind: 'applyPatch' }"><span>应用补丁到工作区…</span></DropdownMenuItem>
+          <DropdownMenuItem class="ui-menu-item" @select="openRemoteReviewInBrowser()"><span>在浏览器打开 PR / MR 比较页</span></DropdownMenuItem>
+          <DropdownMenuSeparator class="ui-menu-sep" />
+          <DropdownMenuItem class="ui-menu-item" @select="runAction(async () => { state.modal = { kind: 'remotes', remoteList: await api.listRemotes(state.activeWorktreeId!) }; })"><span>配置远程仓库…</span></DropdownMenuItem>
+          <DropdownMenuItem class="ui-menu-item" @select="openWorktreesModal('worktrees')"><span>工作树与特殊仓库管理…</span></DropdownMenuItem>
+        </template>
+        <DropdownMenuSeparator class="ui-menu-sep" />
+        <DropdownMenuItem class="ui-menu-item" @select="state.modal = { kind: 'settings' }"><span>设置…</span></DropdownMenuItem>
+      </UiDropdown>
+
+      <!-- Repository Picker -->
+      <UiPopover v-model:open="repoMenuOpen" align="start" :width="344" @open-auto-focus="focusRepoSearch">
+        <template #trigger>
+          <button class="picker-pill" :class="{ open: repoMenuOpen }" aria-label="切换仓库">
+            <span class="repo-avatar" :style="repoAvatarStyle(currentRepoName)">{{ repoInitial(currentRepoName) }}</span>
+            <span class="picker-label">{{ currentRepoName }}</span>
+            <Icons name="chevron-down" :size="13" class="picker-caret" />
+          </button>
+        </template>
+
+        <div class="popover-search">
+          <Icons name="search" :size="13" class="search-ico" />
+          <input ref="repoSearchInputRef" v-model="repoFilter" class="popover-search-input" placeholder="筛选仓库…" />
         </div>
-      </div>
-
-      <div v-if="state.activeWorktreeId" class="dropdown-wrap" @click.stop>
-        <button class="toolbar-picker" @click="toggleMenu('branch')">
-          <Icons name="branch" :size="14" /><span class="mono">{{ currentBranchName }}</span>
-          <span v-if="state.status && (state.status.ahead > 0 || state.status.behind > 0)" class="ab-pill">
-            <template v-if="state.status.ahead > 0">↑{{ state.status.ahead }}</template>
-            <template v-if="state.status.behind > 0">↓{{ state.status.behind }}</template>
-          </span>
-          <span class="caret">▾</span>
+        <button v-if="state.repositories.length > 0" class="popover-item strong" @click="closeMenus(); state.viewMode = 'overview'">
+          <span>全部仓库 ({{ state.repositories.length }})</span>
+          <span class="muted">工作区总览</span>
         </button>
-
-        <div v-if="openMenu === 'branch'" class="popover wide" @mouseleave="closeMenus">
-          <div class="popover-search"><input v-model="branchFilter" class="input" placeholder="搜索分支..." /></div>
-          <div class="popover-actions">
-            <button class="btn btn-primary" @click="closeMenus(); state.modal = { kind: 'newBranch', branchStartPoint: null }">+ 新建分支…</button>
-            <button class="btn" @click="copyCurrentBranchName">复制当前分支名</button>
-            <button class="btn" @click="groupBranchesByPath = !groupBranchesByPath">{{ groupBranchesByPath ? "平铺" : "按路径分组" }}</button>
-          </div>
-          <div class="popover-scroll">
-            <div class="group-label">本地分支</div>
-            <template v-for="grp in groupedLocalBranches" :key="`loc:${grp.prefix}`">
-              <div v-if="grp.prefix" class="subgroup-label">{{ grp.prefix }}/</div>
-              <div v-for="br in grp.items" :key="br.fullRef" class="popover-row">
-                <button class="popover-item" :class="{ active: br.isCurrent }" @click="runAction(async () => { await persistDraftNow(); await api.checkoutBranch(state.activeWorktreeId!, br.name); await refreshActiveRepo(); })">
-                  <span class="mono">{{ br.name }}</span>
-                  <span class="muted mono">{{ br.isCurrent ? "当前" : br.oid.slice(0, 7) }}</span>
+        <div class="popover-divider" />
+        <div class="popover-scroll">
+          <template v-for="(grp, gIdx) in [{ label: '收藏', list: favoriteRepos, fav: true }, { label: '最近', list: recentRepos, fav: false }]" :key="gIdx">
+            <template v-if="grp.list.length > 0 || !grp.fav">
+              <div class="group-label">{{ grp.label }}</div>
+              <div v-for="item in grp.list" :key="item.record.worktreeId" class="popover-row">
+                <button
+                  class="popover-item"
+                  :class="{ active: item.record.worktreeId === state.activeWorktreeId && state.viewMode === 'single' }"
+                  @click="closeMenus(); focusRepository(item.record.worktreeId)"
+                >
+                  <span class="row-title">
+                    <span class="repo-avatar sm" :style="repoAvatarStyle(item.record.displayName)">{{ repoInitial(item.record.displayName) }}</span>
+                    <span v-if="item.record.watchLive" class="live-dot" title="实时关注">●</span>
+                    <span class="row-name">{{ item.record.displayName }}</span>
+                  </span>
+                  <span class="muted mono row-meta">
+                    {{ item.record.snapshot?.branchHead ?? "快照" }}
+                    <template v-if="item.record.snapshot && item.record.snapshot.changedCount > 0">({{ item.record.snapshot.changedCount }})</template>
+                  </span>
                 </button>
+                <button class="icon-btn row-hover-btn" title="从列表移除（不删除本地文件）" @click.stop="removeRepo(item.record.worktreeId)">
+                  <Icons name="close" :size="12" />
+                </button>
+              </div>
+            </template>
+          </template>
+          <div v-if="filteredRepos.length === 0" class="popover-empty">没有匹配仓库</div>
+        </div>
+        <div class="popover-divider" />
+        <div class="popover-actions">
+          <button class="btn" @click="closeMenus(); openRepositoryDialog()">打开…</button>
+          <button class="btn" @click="closeMenus(); state.modal = { kind: 'initRepo' }">初始化…</button>
+          <button class="btn" @click="closeMenus(); state.modal = { kind: 'cloneRepo' }">克隆…</button>
+        </div>
+      </UiPopover>
+
+      <!-- Branch Picker -->
+      <UiPopover v-if="state.activeWorktreeId" v-model:open="branchMenuOpen" align="start" :width="416" @open-auto-focus="focusBranchSearch">
+        <template #trigger>
+          <button class="picker-pill" :class="{ open: branchMenuOpen }" aria-label="切换分支或标签">
+            <Icons name="branch" :size="14" class="branch-ico" />
+            <span class="picker-label">{{ currentBranchName }}</span>
+            <span v-if="state.status && (state.status.ahead > 0 || state.status.behind > 0)" class="ab-pill">
+              <template v-if="state.status.ahead > 0">↑{{ state.status.ahead }}</template>
+              <template v-if="state.status.behind > 0">↓{{ state.status.behind }}</template>
+            </span>
+            <Icons name="chevron-down" :size="13" class="picker-caret" />
+          </button>
+        </template>
+
+        <div class="popover-search">
+          <Icons name="search" :size="13" class="search-ico" />
+          <input ref="branchSearchInputRef" v-model="branchFilter" class="popover-search-input" placeholder="搜索分支或标签…" />
+        </div>
+        <div class="popover-actions">
+          <button class="btn btn-primary" @click="closeMenus(); state.modal = { kind: 'newBranch', branchStartPoint: null }">+ 新建分支…</button>
+          <button class="btn" @click="copyCurrentBranchName">复制分支名</button>
+          <button class="btn" @click="groupBranchesByPath = !groupBranchesByPath">{{ groupBranchesByPath ? "平铺" : "分组" }}</button>
+        </div>
+        <div class="popover-scroll">
+          <div class="group-label">本地分支</div>
+          <template v-for="grp in groupedLocalBranches" :key="`loc:${grp.prefix}`">
+            <div v-if="grp.prefix" class="subgroup-label">{{ grp.prefix }}/</div>
+            <div v-for="br in grp.items" :key="br.fullRef" class="popover-row">
+              <button class="popover-item" :class="{ active: br.isCurrent }" @click="runAction(async () => { await persistDraftNow(); await api.checkoutBranch(state.activeWorktreeId!, br.name); await refreshActiveRepo(); })">
+                <span class="row-title"><Icons name="ref-tag" :size="12" style="color:var(--ref-local-icon);flex-shrink:0" /><span class="row-name">{{ br.name }}</span></span>
+                <span class="muted mono">{{ br.isCurrent ? "当前" : br.oid.slice(0, 7) }}</span>
+              </button>
+              <div class="row-hover-actions">
                 <button class="mini-action" title="重命名" @click.stop="closeMenus(); state.modal = { kind: 'renameBranch', targetBranchName: br.name }">改名</button>
                 <template v-if="!br.isCurrent">
                   <button class="mini-action" title="合并到当前分支" @click.stop="runRefGitOp((id) => api.mergeRef(id, br.name))">合并</button>
                   <button class="mini-action" title="当前分支变基到此分支" @click.stop="runRefGitOp((id) => api.rebaseOnto(id, br.name))">变基</button>
                   <button class="mini-action" title="与当前分支比较" @click.stop="closeMenus(); compareSelectedCommits('HEAD', br.name)">比较</button>
-                  <button class="mini-action" title="删除本地分支" @click.stop="closeMenus(); state.modal = { kind: 'deleteBranch', targetBranchName: br.name }">删除</button>
+                  <button class="mini-action danger-mini" title="删除本地分支" @click.stop="closeMenus(); state.modal = { kind: 'deleteBranch', targetBranchName: br.name }">删</button>
                 </template>
               </div>
-            </template>
+            </div>
+          </template>
 
-            <div class="group-label">远程分支</div>
-            <template v-for="grp in groupedRemoteBranches" :key="`rem:${grp.prefix}`">
-              <div v-if="grp.prefix" class="subgroup-label">{{ grp.prefix }}/</div>
-              <div v-for="br in grp.items" :key="br.fullRef" class="popover-row">
-                <button class="popover-item" @click="closeMenus(); state.modal = { kind: 'checkoutRemote', targetBranchName: br.name }">
-                  <span class="mono">{{ br.name }}</span><span class="muted mono">{{ br.oid.slice(0, 7) }}</span>
-                </button>
+          <div class="group-label">远程分支</div>
+          <template v-for="grp in groupedRemoteBranches" :key="`rem:${grp.prefix}`">
+            <div v-if="grp.prefix" class="subgroup-label">{{ grp.prefix }}/</div>
+            <div v-for="br in grp.items" :key="br.fullRef" class="popover-row">
+              <button class="popover-item" @click="closeMenus(); state.modal = { kind: 'checkoutRemote', targetBranchName: br.name }">
+                <span class="row-title"><Icons name="ref-tag" :size="12" style="color:var(--ref-remote-icon);flex-shrink:0" /><span class="row-name">{{ br.name }}</span></span>
+                <span class="muted mono">{{ br.oid.slice(0, 7) }}</span>
+              </button>
+              <div class="row-hover-actions">
                 <button class="mini-action" title="合并到当前分支" @click.stop="runRefGitOp((id) => api.mergeRef(id, br.name))">合并</button>
                 <button class="mini-action" title="变基到此远端分支" @click.stop="runRefGitOp((id) => api.rebaseOnto(id, br.name))">变基</button>
                 <button class="mini-action" title="与当前分支比较" @click.stop="closeMenus(); compareSelectedCommits('HEAD', br.name)">比较</button>
               </div>
-            </template>
-
-            <div class="group-label tag-head">
-              <span>标签 (Tags)</span>
-              <button class="mini-action" @click.stop="closeMenus(); state.modal = { kind: 'createTag', tagTargetOid: null }">+ 新建标签…</button>
             </div>
-            <div v-for="tag in filteredTags" :key="tag.name" class="popover-row">
-              <div class="popover-item" style="cursor:default;"><span class="mono">{{ tag.name }}</span><span class="muted mono">{{ tag.shortOid }}</span></div>
-              <button class="mini-action" title="推送标签到远端" @click.stop="doPushTag(tag.name)">推送</button>
-              <button class="mini-action" title="删除本地标签" @click.stop="doDeleteTag(tag.name)">删除</button>
-            </div>
-            <div v-if="filteredTags.length === 0" class="popover-empty">暂无标签</div>
-          </div>
-        </div>
-      </div>
-
-      <template v-if="state.activeWorktreeId">
-        <button class="btn btn-ghost" title="获取远端引用 (Fetch)" @click="runAction(async () => { state.bannerNotice = (await api.fetchSingleRepo(state.activeWorktreeId!)).summary; await refreshActiveRepo(); })">
-          <Icons name="refresh" :size="14" /><span>获取</span>
-        </button>
-        <button class="btn btn-ghost" title="快进更新 (Ctrl+T)" @click="openUpdateFfPreview"><Icons name="update" :size="15" /><span>更新</span></button>
-        <button class="btn btn-ghost" title="推送预览 (Ctrl+Shift+K)" @click="openPushPreview()"><Icons name="push" :size="15" /><span>推送</span></button>
-        <button class="btn btn-ghost" title="配置远程仓库地址" @click="runAction(async () => { state.modal = { kind: 'remotes', remoteList: await api.listRemotes(state.activeWorktreeId!) }; })"><span>远端</span></button>
-        <button class="btn btn-ghost" title="工作树与特殊仓库管理 (Shallow / Sparse / Submodules / Exclude)" @click="openWorktreesModal('worktrees')"><span>工作树</span></button>
-      </template>
-
-      <span class="toolbar-sep" />
-
-      <div class="dropdown-wrap" @click.stop>
-        <button class="btn btn-ghost" aria-label="更多工具与操作" @click="toggleMenu('more')"><span>更多</span><span class="caret">▾</span></button>
-        <div v-if="openMenu === 'more'" class="popover compact-popover" @mouseleave="closeMenus">
-          <button class="popover-item" @click="openBlankDiffTab(); closeMenus()"><span>空白 / 剪贴板文本对比</span></button>
-          <template v-if="state.activeWorktreeId">
-            <button class="popover-item" @click="copyPatchToClipboard([]); closeMenus()"><span>复制工作区补丁到剪贴板</span></button>
-            <button class="popover-item" @click="state.modal = { kind: 'applyPatch' }; closeMenus()"><span>应用补丁到工作区…</span></button>
-            <button class="popover-item" @click="openRemoteReviewInBrowser(); closeMenus()"><span>在浏览器打开 PR / MR 比较页</span></button>
-            <div class="popover-divider" />
-            <button class="popover-item" @click="openWorktreesModal('worktrees'); closeMenus()"><span>工作树与特殊仓库管理…</span></button>
           </template>
-        </div>
-      </div>
 
+          <div class="group-label tag-head">
+            <span>标签 (Tags)</span>
+            <button class="mini-action" @click.stop="closeMenus(); state.modal = { kind: 'createTag', tagTargetOid: null }">+ 新建标签…</button>
+          </div>
+          <div v-for="tag in filteredTags" :key="tag.name" class="popover-row">
+            <div class="popover-item" style="cursor:default;">
+              <span class="row-title"><Icons name="ref-tag" :size="12" style="color:var(--ref-tag-icon);flex-shrink:0" /><span class="row-name">{{ tag.name }}</span></span>
+              <span class="muted mono">{{ tag.shortOid }}</span>
+            </div>
+            <div class="row-hover-actions">
+              <button class="mini-action" title="推送标签到远端" @click.stop="doPushTag(tag.name)">推送</button>
+              <button class="mini-action danger-mini" title="删除本地标签" @click.stop="doDeleteTag(tag.name)">删</button>
+            </div>
+          </div>
+          <div v-if="filteredTags.length === 0" class="popover-empty">暂无标签</div>
+        </div>
+      </UiPopover>
+
+      <!-- Icon-only VCS Actions matching Rebased MainToolbar -->
       <template v-if="state.activeWorktreeId">
-        <button v-if="state.activeIdentity?.isLinkedWorktree" class="badge cap-pill" @click="openWorktreesModal('worktrees')">链接工作树</button>
-        <button v-if="state.repoCapabilities?.isShallow" class="badge cap-pill" @click="openWorktreesModal('special')">浅仓</button>
-        <button v-if="state.repoCapabilities?.sparseCheckoutEnabled" class="badge cap-pill" @click="openWorktreesModal('special')">稀疏检出</button>
-        <button v-if="(state.repoCapabilities?.submodules.length ?? 0) > 0" class="badge cap-pill" @click="openWorktreesModal('special')">子模块({{ state.repoCapabilities?.submodules.length }})</button>
-        <button v-if="state.repoCapabilities?.lfsDetected" class="badge cap-pill" @click="openWorktreesModal('special')">LFS</button>
+        <UiTooltip text="获取远端引用 (Fetch)" side="bottom">
+          <button class="icon-btn" aria-label="获取" @click="runAction(async () => { state.bannerNotice = (await api.fetchSingleRepo(state.activeWorktreeId!)).summary; await refreshActiveRepo(); })">
+            <Icons name="fetch" :size="16" />
+          </button>
+        </UiTooltip>
+        <UiTooltip text="更新项目" shortcut="Ctrl+T" side="bottom">
+          <button class="icon-btn" aria-label="更新" @click="openUpdateFfPreview">
+            <Icons name="update" :size="16" />
+          </button>
+        </UiTooltip>
+        <UiTooltip text="推送" shortcut="Ctrl+Shift+K" side="bottom">
+          <button class="icon-btn" aria-label="推送" @click="openPushPreview()">
+            <Icons name="push" :size="16" />
+          </button>
+        </UiTooltip>
+
+        <button v-if="state.activeIdentity?.isLinkedWorktree" class="cap-pill" @click="openWorktreesModal('worktrees')">Worktree</button>
+        <button v-if="state.repoCapabilities?.isShallow" class="cap-pill" @click="openWorktreesModal('special')">Shallow</button>
+        <button v-if="state.repoCapabilities?.sparseCheckoutEnabled" class="cap-pill" @click="openWorktreesModal('special')">Sparse</button>
+        <button v-if="(state.repoCapabilities?.submodules.length ?? 0) > 0" class="cap-pill" @click="openWorktreesModal('special')">Submodules ({{ state.repoCapabilities?.submodules.length }})</button>
+        <button v-if="state.repoCapabilities?.lfsDetected" class="cap-pill" @click="openWorktreesModal('special')">LFS</button>
       </template>
     </div>
 
+    <div class="toolbar-drag-spacer" data-tauri-drag-region @dblclick="toggleMaximizeWindow" />
+
     <div class="toolbar-right">
-      <button class="btn btn-ghost" :class="{ 'active-toggle': state.consoleOpen }" title="打开操作日志控制台" @click="toggleConsole"><span>控制台</span></button>
-      <button v-if="state.activeWorktreeId && state.viewMode === 'single'" class="btn btn-ghost" title="搜索提交图 (Ctrl+F)" aria-label="搜索提交图" @click="state.triggerFocusSearchTick += 1">
-        <Icons name="search" :size="15" />
-      </button>
-      <button class="btn btn-ghost" title="切换亮暗主题" aria-label="切换亮暗主题" @click="toggleTheme">
-        <Icons :name="state.settings.theme === 'dark' ? 'sun' : 'moon'" :size="15" />
-      </button>
-      <button class="btn btn-ghost" title="设置" aria-label="设置" @click="state.modal = { kind: 'settings' }">
-        <Icons name="settings" :size="15" /><span>设置</span>
-      </button>
+      <UiTooltip v-if="state.activeWorktreeId && state.viewMode === 'single'" text="搜索" shortcut="Ctrl+F" side="bottom">
+        <button class="icon-btn" aria-label="搜索" @click="triggerSearch">
+          <Icons name="search" :size="16" />
+        </button>
+      </UiTooltip>
+      <UiTooltip :text="state.settings.theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'" side="bottom">
+        <button class="icon-btn" aria-label="切换亮暗主题" @click="toggleTheme">
+          <Icons :name="state.settings.theme === 'dark' ? 'sun' : 'moon'" :size="16" />
+        </button>
+      </UiTooltip>
+      <UiTooltip text="设置" side="bottom">
+        <button class="icon-btn" aria-label="设置" @click="state.modal = { kind: 'settings' }">
+          <Icons name="settings" :size="16" />
+        </button>
+      </UiTooltip>
+
+      <div v-if="showWinControls" class="win-controls">
+        <UiTooltip text="最小化" side="bottom">
+          <button class="win-btn" aria-label="最小化" @click="minimizeWindow">
+            <Icons name="win-min" :size="14" />
+          </button>
+        </UiTooltip>
+        <UiTooltip :text="isMaximized ? '还原' : '最大化'" side="bottom">
+          <button class="win-btn" aria-label="最大化" @click="toggleMaximizeWindow">
+            <Icons :name="isMaximized ? 'win-restore' : 'win-max'" :size="14" />
+          </button>
+        </UiTooltip>
+        <UiTooltip text="关闭" side="bottom">
+          <button class="win-btn close" aria-label="关闭" @click="closeWindow">
+            <Icons name="win-close" :size="14" />
+          </button>
+        </UiTooltip>
+      </div>
     </div>
   </header>
 </template>
 
 <style scoped>
-.toolbar { height: 40px; display: flex; align-items: center; justify-content: space-between; padding: 0 10px; background: var(--bg-surface); border-bottom: 1px solid var(--border-subtle); flex-shrink: 0; }
-.toolbar-left, .toolbar-right { display: flex; align-items: center; gap: 5px; }
-.brand { display: flex; align-items: center; gap: 6px; padding-right: 8px; color: var(--text-strong); font-weight: 600; }
-.dropdown-wrap { position: relative; }
-.toolbar-picker { display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px; background: var(--bg-surface-alt); border: 1px solid var(--border-subtle); border-radius: 4px; cursor: pointer; color: var(--text-strong); }
-.toolbar-picker:hover { background: var(--bg-hover); }
-.caret { color: var(--text-muted); font-size: 11px; }
-.ab-pill { font-size: 11px; color: var(--accent); }
-.active-toggle { background: var(--bg-selected-muted); color: var(--text-strong); }
-.popover { position: absolute; top: calc(100% + 4px); left: 0; width: 330px; background: var(--bg-surface); border: 1px solid var(--border-strong); border-radius: 6px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35); z-index: 40; padding: 6px; display: flex; flex-direction: column; gap: 4px; }
-.popover.wide { width: 390px; }
-.compact-popover { width: 230px; padding: 4px; }
-.popover-search input { width: 100%; }
-.popover-scroll { max-height: 280px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
-.popover-row { display: flex; align-items: center; gap: 4px; }
-.popover-item { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 8px; border: none; background: transparent; border-radius: 4px; cursor: pointer; text-align: left; }
-.popover-item:hover { background: var(--bg-hover); }
-.popover-item.active { background: var(--bg-selected); color: var(--text-strong); }
-.row-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.live-dot { color: var(--status-added); margin-right: 4px; }
-.popover-divider { height: 1px; background: var(--border-subtle); margin: 2px 0; }
-.popover-actions { display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 0; }
-.group-label { padding: 4px 8px 2px; font-size: 11px; color: var(--text-muted); }
-.tag-head { display: flex; align-items: center; justify-content: space-between; }
-.subgroup-label { padding: 2px 8px 1px 12px; font-size: 11px; color: var(--accent); }
-.popover-empty { padding: 12px; text-align: center; color: var(--text-muted); }
-.cap-pill { border-color: var(--border-strong); color: var(--text-strong); cursor: pointer; }
-.toolbar-sep { width: 1px; height: 18px; background: var(--border-subtle); margin: 0 2px; }
+.toolbar {
+  height: 40px;
+  display: flex;
+  align-items: center;
+  padding: 0 4px 0 10px;
+  background: var(--bg-window);
+  flex-shrink: 0;
+  gap: 2px;
+}
+
+.toolbar.mac {
+  padding-left: 76px;
+}
+
+.toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+}
+
+.toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.toolbar-drag-spacer {
+  flex: 1;
+  height: 100%;
+  min-width: 16px;
+}
+
+.brand-btn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  margin-right: 2px;
+  flex-shrink: 0;
+}
+
+.brand-btn:hover {
+  background: var(--bg-hover);
+}
+
+.picker-pill {
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-strong);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  min-width: 0;
+  max-width: 220px;
+  white-space: nowrap;
+  flex-shrink: 1;
+  transition: background-color 0.12s ease;
+}
+
+.picker-pill:hover,
+.picker-pill.open {
+  background: var(--bg-hover);
+}
+
+.picker-label {
+  min-width: 0;
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.picker-caret {
+  color: var(--icon-muted);
+  flex-shrink: 0;
+}
+
+.branch-ico {
+  color: var(--icon-default);
+  flex-shrink: 0;
+}
+
+.repo-avatar {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.repo-avatar.sm {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  font-size: 10px;
+}
+
+.ab-pill {
+  font-size: 11px;
+  color: var(--accent-text);
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.cap-pill {
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-control);
+  background: var(--bg-surface);
+  color: var(--text-muted);
+  font-size: 11px;
+  cursor: pointer;
+  margin-left: 2px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.cap-pill:hover {
+  color: var(--text-strong);
+  border-color: var(--border-strong);
+}
+
+.popover-search {
+  height: 28px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-control);
+}
+
+.popover-search:focus-within {
+  border-color: var(--accent);
+}
+
+.search-ico {
+  color: var(--icon-muted);
+  flex-shrink: 0;
+}
+
+.popover-search-input {
+  border: none;
+  background: transparent;
+  outline: none;
+  flex: 1;
+  min-width: 0;
+  color: var(--text-strong);
+  font-size: 12.5px;
+}
+
+.popover-scroll {
+  max-height: 300px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.popover-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 5px;
+}
+
+.popover-row:hover {
+  background: var(--bg-hover);
+}
+
+.popover-item {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border: none;
+  background: transparent;
+  border-radius: 5px;
+  cursor: pointer;
+  text-align: left;
+  color: var(--text-primary);
+}
+
+.popover-item.active {
+  background: var(--bg-selected);
+  color: var(--text-strong);
+}
+
+.row-hover-actions,
+.row-hover-btn {
+  opacity: 0;
+  transition: opacity 0.1s ease;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding-right: 4px;
+}
+
+.popover-row:hover .row-hover-actions,
+.popover-row:hover .row-hover-btn,
+.popover-row:focus-within .row-hover-actions,
+.popover-row:focus-within .row-hover-btn {
+  opacity: 1;
+}
+
+.row-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.row-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row-meta {
+  flex-shrink: 0;
+}
+
+.live-dot {
+  color: var(--status-added);
+  font-size: 9px;
+  flex-shrink: 0;
+}
+
+.popover-divider {
+  height: 1px;
+  background: var(--border-subtle);
+  margin: 2px 4px;
+}
+
+.popover-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 2px 0;
+}
+
+.group-label {
+  padding: 5px 8px 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+.tag-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.subgroup-label {
+  padding: 3px 8px 1px 12px;
+  font-size: 11px;
+  color: var(--accent-text);
+  font-weight: 500;
+}
+
+.popover-empty {
+  padding: 14px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.win-controls {
+  display: flex;
+  align-items: stretch;
+  height: 40px;
+  margin-left: 6px;
+}
+
+.win-btn {
+  width: 40px;
+  height: 40px;
+  border: none;
+  background: transparent;
+  color: var(--icon-default);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.1s ease, color 0.1s ease;
+}
+
+.win-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-strong);
+}
+
+.win-btn.close:hover {
+  background: #c54e58;
+  color: #ffffff;
+}
 </style>

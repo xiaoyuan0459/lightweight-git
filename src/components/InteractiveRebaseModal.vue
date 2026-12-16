@@ -3,6 +3,7 @@ import { computed, ref, watch } from "vue";
 import { api } from "../api/tauri";
 import type { RebaseAction, RebaseTodoItem } from "../api/types";
 import { extractMessage, handleGitOpResult, setError, state } from "../stores/appStore";
+import UiDialog from "./ui/UiDialog.vue";
 
 const items = ref<RebaseTodoItem[]>([]);
 const running = ref(false);
@@ -73,60 +74,54 @@ async function executeRebase() {
 </script>
 
 <template>
-  <div v-if="state.modal.interactiveRebasePlan" class="modal-backdrop" @click.self="closeModal">
-    <div class="modal-card irebase-card">
-      <div class="modal-head">
-        <h3>交互式变基 (Interactive Rebase · 基准 <span class="mono">{{ state.modal.interactiveRebasePlan.baseShortOid }}</span>)</h3>
-        <button class="btn btn-ghost" @click="closeModal">✕</button>
-      </div>
+  <UiDialog v-if="state.modal.interactiveRebasePlan" :width="720" @close="closeModal">
+    <template #title>
+      交互式变基 (Interactive Rebase · 基准 <span class="mono">{{ state.modal.interactiveRebasePlan.baseShortOid }}</span>)
+    </template>
 
-      <div class="modal-body">
-        <div v-if="localError" class="err-box">{{ localError }}</div>
-        <div v-if="state.modal.interactiveRebasePlan.hasMerges" class="warn-box">
-          范围内包含合并提交；普通交互式变基会线性重放非合并改动，执行前请核对顺序。
-        </div>
+    <div v-if="localError" class="err-box">{{ localError }}</div>
+    <div v-if="state.modal.interactiveRebasePlan.hasMerges" class="warn-box">
+      范围内包含合并提交；普通交互式变基会线性重放非合并改动，执行前请核对顺序。
+    </div>
 
-        <div class="impact-bar">
-          <span>重放顺序：最旧提交在最上方（自顶向下执行）</span>
-          <span class="muted">
-            Pick {{ summaryCounts.pick }} · Reword {{ summaryCounts.reword }} · Squash {{ summaryCounts.squash }} · Fixup {{ summaryCounts.fixup }} · Drop {{ summaryCounts.drop }}
-          </span>
-        </div>
+    <div class="impact-bar">
+      <span>重放顺序：最旧提交在最上方（自顶向下执行）</span>
+      <span class="muted">
+        Pick {{ summaryCounts.pick }} · Reword {{ summaryCounts.reword }} · Squash {{ summaryCounts.squash }} · Fixup {{ summaryCounts.fixup }} · Drop {{ summaryCounts.drop }}
+      </span>
+    </div>
 
-        <div class="todo-list">
-          <div v-for="(item, idx) in items" :key="item.oid" class="todo-row" :class="`act-${item.action}`">
-            <div class="todo-main">
-              <div class="move-btns">
-                <button class="mini-action" :disabled="idx === 0" title="上移" @click="moveItem(idx, -1)">↑</button>
-                <button class="mini-action" :disabled="idx === items.length - 1" title="下移" @click="moveItem(idx, 1)">↓</button>
-              </div>
-              <select :value="item.action" class="input act-select" @change="onActionChange(item, ($event.target as HTMLSelectElement).value as RebaseAction)">
-                <option value="pick">pick</option><option value="reword">reword</option><option value="squash">squash</option><option value="fixup">fixup</option><option value="drop">drop</option>
-              </select>
-              <span class="mono muted">{{ item.shortOid }}</span>
-              <span class="todo-subject">{{ item.subject }}</span>
-            </div>
-            <div v-if="item.action === 'reword' || item.action === 'squash'" class="todo-msg-wrap">
-              <input v-model="item.newMessage" class="input" :placeholder="item.action === 'reword' ? '新的提交说明…' : '自定义合并说明（留空则自动合并各提交说明）…'" />
-            </div>
+    <div class="todo-list">
+      <div v-for="(item, idx) in items" :key="item.oid" class="todo-row" :class="`act-${item.action}`">
+        <div class="todo-main">
+          <div class="move-btns">
+            <button class="mini-action" :disabled="idx === 0" title="上移" @click="moveItem(idx, -1)">↑</button>
+            <button class="mini-action" :disabled="idx === items.length - 1" title="下移" @click="moveItem(idx, 1)">↓</button>
           </div>
+          <select :value="item.action" class="input act-select" @change="onActionChange(item, ($event.target as HTMLSelectElement).value as RebaseAction)">
+            <option value="pick">pick</option><option value="reword">reword</option><option value="squash">squash</option><option value="fixup">fixup</option><option value="drop">drop</option>
+          </select>
+          <span class="mono muted">{{ item.shortOid }}</span>
+          <span class="todo-subject">{{ item.subject }}</span>
         </div>
-
-        <div v-if="validationMessage" class="warn-box">{{ validationMessage }}</div>
-      </div>
-
-      <div class="modal-foot">
-        <button class="btn" @click="closeModal">取消</button>
-        <button class="btn btn-primary" :disabled="running || Boolean(validationMessage)" @click="executeRebase">{{ running ? "执行中…" : "开始交互式变基" }}</button>
+        <div v-if="item.action === 'reword' || item.action === 'squash'" class="todo-msg-wrap">
+          <input v-model="item.newMessage" class="input" :placeholder="item.action === 'reword' ? '新的提交说明…' : '自定义合并说明（留空则自动合并各提交说明）…'" />
+        </div>
       </div>
     </div>
-  </div>
+
+    <div v-if="validationMessage" class="warn-box">{{ validationMessage }}</div>
+
+    <template #footer>
+      <button class="btn" @click="closeModal">取消</button>
+      <button class="btn btn-primary" :disabled="running || Boolean(validationMessage)" @click="executeRebase">{{ running ? "执行中…" : "开始交互式变基" }}</button>
+    </template>
+  </UiDialog>
 </template>
 
 <style scoped>
-.irebase-card { width: 720px; }
 .impact-bar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 12px; }
-.todo-list { border: 1px solid var(--border-subtle); border-radius: 5px; background: var(--bg-canvas); max-height: 360px; overflow-y: auto; }
+.todo-list { border: 1px solid var(--border-subtle); border-radius: 7px; background: var(--bg-surface); max-height: 360px; overflow-y: auto; }
 .todo-row { padding: 7px 10px; border-bottom: 1px solid var(--border-subtle); display: flex; flex-direction: column; gap: 6px; }
 .todo-row.act-drop { opacity: 0.55; }
 .todo-row.act-drop .todo-subject { text-decoration: line-through; }

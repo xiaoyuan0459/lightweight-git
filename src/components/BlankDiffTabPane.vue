@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from "vue";
 import { closeDiffTab, type OpenBlankDiffTab } from "../stores/appStore";
+import Icons from "./Icons.vue";
 
 defineProps<{ tab: OpenBlankDiffTab }>();
 
@@ -23,7 +24,6 @@ const MAX_LCS_LINES = 600;
 function computeBlankDiff(aRaw: string, bRaw: string): { lines: BlankDiffLine[]; truncated: boolean } {
   const a = aRaw.replace(/\r\n?/g, "\n").split("\n");
   const b = bRaw.replace(/\r\n?/g, "\n").split("\n");
-  // Trim common prefix and suffix before running DP so large mostly-equal texts stay O(N).
   let pre = 0;
   while (pre < a.length && pre < b.length && a[pre] === b[pre]) pre += 1;
   let aEnd = a.length;
@@ -113,13 +113,19 @@ function swapTexts() {
 <template>
   <section class="blank-diff-pane">
     <div class="bd-head">
-      <div class="bd-title"><strong>{{ tab.title }}</strong><span class="muted">任意两段文本 / 剪贴板即时对比（纯本地内存计算）</span></div>
+      <div class="bd-title">
+        <Icons name="diff" :size="14" style="flex-shrink: 0" />
+        <strong class="strong" style="white-space: nowrap">{{ tab.title }}</strong>
+        <span class="muted subtitle-cut">任意两段文本 / 剪贴板即时对比</span>
+      </div>
       <div class="bd-tools">
-        <button class="btn btn-ghost" @click="pasteTo('left')">粘贴左侧</button>
-        <button class="btn btn-ghost" @click="pasteTo('right')">粘贴右侧</button>
-        <button class="btn btn-ghost" @click="swapTexts">交换左右</button>
-        <button class="btn btn-ghost" @click="viewMode = viewMode === 'split' ? 'unified' : 'split'">{{ viewMode === "split" ? "统一视图" : "双栏对比" }}</button>
-        <button class="btn btn-ghost" @click="closeDiffTab(tab.id)">关闭</button>
+        <button class="mini-action" @click="pasteTo('left')">粘贴左侧</button>
+        <button class="mini-action" @click="pasteTo('right')">粘贴右侧</button>
+        <button class="icon-btn sm" title="交换左右" @click="swapTexts"><Icons name="swap" :size="14" /></button>
+        <button class="icon-btn sm" :title="viewMode === 'split' ? '统一视图' : '双栏对比'" @click="viewMode = viewMode === 'split' ? 'unified' : 'split'">
+          <Icons :name="viewMode === 'split' ? 'side-by-side' : 'unified'" :size="14" />
+        </button>
+        <button class="icon-btn sm" title="关闭" @click="closeDiffTab(tab.id)"><Icons name="close" :size="14" /></button>
       </div>
     </div>
 
@@ -156,12 +162,15 @@ function swapTexts() {
 </template>
 
 <style scoped>
-.blank-diff-pane { display: flex; flex-direction: column; height: 100%; background: var(--bg-canvas); }
-.bd-head { padding: 6px 10px; background: var(--bg-surface); border-bottom: 1px solid var(--border-subtle); display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
-.bd-title, .bd-tools { display: flex; align-items: center; gap: 8px; }
-.editors-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 8px; height: 165px; border-bottom: 1px solid var(--border-subtle); background: var(--bg-surface-alt); }
+.blank-diff-pane { display: flex; flex-direction: column; height: 100%; background: var(--bg-island); min-width: 0; }
+.bd-head { height: 36px; padding: 0 10px; background: var(--bg-island); border-bottom: 1px solid var(--border-subtle); display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-shrink: 0; }
+.bd-title { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; overflow: hidden; }
+.subtitle-cut { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.bd-tools { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.icon-btn.sm { width: 24px; height: 24px; border-radius: 5px; }
+.editors-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 8px; height: 165px; border-bottom: 1px solid var(--border-subtle); background: var(--bg-surface); }
 .editor-box { width: 100%; height: 100%; resize: none; font-size: 12px; }
-.warn-strip { padding: 4px 10px; background: var(--bg-surface-alt); color: var(--status-untracked); border-bottom: 1px solid var(--border-subtle); }
+.warn-strip { padding: 4px 10px; background: rgba(228, 173, 95, 0.1); color: var(--status-warning); border-bottom: 1px solid var(--border-subtle); }
 .bd-result { flex: 1; overflow: auto; user-select: text; }
-.half-code { width: calc(50% - 44px); }
+.half-code { width: calc(50% - 46px); }
 </style>

@@ -7,6 +7,7 @@ import {
   openBatchWritePreview, openCommitPreview, openPushPreview, persistDraftNow, refreshActiveRepo, setError,
   state, switchCommitMode,
 } from "../stores/appStore";
+import UiDialog from "./ui/UiDialog.vue";
 
 const newBranchName = ref(""), newBranchCheckout = ref(true), renameNewName = ref(""), localTrackName = ref("");
 const targetDir = ref(""), cloneUrl = ref(""), remoteName = ref(""), remoteUrl = ref("");
@@ -163,12 +164,8 @@ const pickTargetFolder = async () => { const p = await pickFolder("选择目标�
 </script>
 
 <template>
-  <div class="modal-backdrop" @click.self="closeModal">
-    <div class="modal-card">
-      <div class="modal-head"><h3>{{ modalTitle }}</h3><button class="btn btn-ghost" @click="closeModal">✕</button></div>
-
-      <div class="modal-body">
-        <div v-if="localModalError" class="err-box">{{ localModalError }}</div>
+  <UiDialog :title="modalTitle" :width="560" @close="closeModal">
+    <div v-if="localModalError" class="err-box">{{ localModalError }}</div>
 
         <template v-if="state.modal.kind === 'operationPreview' && state.modal.plan">
           <div v-for="(w, i) in state.modal.plan.warnings" :key="i" class="warn-box">{{ w }}</div>
@@ -396,9 +393,8 @@ const pickTargetFolder = async () => { const p = await pickFolder("选择目标�
         <template v-else-if="state.modal.kind === 'renameShelf'">
           <label class="field"><span>新的搁置名称</span><input v-model="renameShelfInput" class="input" placeholder="输入新名称…" /></label>
         </template>
-      </div>
 
-      <div v-if="!['watchLimit', 'recovery', 'remotes'].includes(state.modal.kind)" class="modal-foot">
+      <template v-if="!['watchLimit', 'recovery', 'remotes'].includes(state.modal.kind)" #footer>
         <button class="btn" @click="closeModal">{{ state.modal.kind === "pushPending" ? "暂不推送（保留本地提交）" : state.modal.kind === "batchFetch" || state.modal.kind === "shelfPreview" ? "关闭" : "取消" }}</button>
 
         <button v-if="state.modal.kind === 'operationPreview' && state.modal.plan" class="btn btn-primary" :disabled="!state.modal.plan.trusted || Boolean(state.modal.errorText)" @click="confirmAndExecutePlan(state.modal.plan.planId)">{{ state.modal.plan.andPush ? "执行提交并继续推送" : "确认执行" }}</button>
@@ -431,9 +427,8 @@ const pickTargetFolder = async () => { const p = await pickFolder("选择目标�
         <button v-else-if="state.modal.kind === 'importPatchShelf'" class="btn btn-primary" :disabled="!patchInputText.trim()" @click="submitActiveOp(async (wt) => { const n = importShelfName.trim() || '导入补丁'; await api.importPatchToShelf(wt, n, patchInputText); state.shelves = await api.listShelves(wt); state.leftSubTab = 'shelf'; state.bannerNotice = `已导入补丁到搁置区: ${n}`; }, false)">导入到搁置区</button>
         <button v-else-if="state.modal.kind === 'changelistModal'" class="btn btn-primary" :disabled="!changelistInput.trim()" @click="submitActiveOp(async (wt) => { const n = changelistInput.trim(); const ren = state.modal.changelistAction === 'rename' && state.modal.changelistId; if (ren) await api.renameChangelist(wt, ren, n); else await api.createChangelist(wt, n); state.changelists = await api.listChangelists(wt); state.bannerNotice = ren ? `已重命名变更列表为 ${n}` : `已新建变更列表 ${n}`; }, false)">{{ state.modal.changelistAction === "rename" ? "保存名称" : "创建列表" }}</button>
         <button v-else-if="state.modal.kind === 'renameShelf'" class="btn btn-primary" :disabled="!renameShelfInput.trim()" @click="submitActiveOp(async (wt) => { const n = renameShelfInput.trim(); await api.renameShelf(wt, state.modal.targetShelfId!, n); state.shelves = await api.listShelves(wt); state.bannerNotice = `已重命名搁置项为 ${n}`; }, false)">保存</button>
-      </div>
-    </div>
-  </div>
+      </template>
+  </UiDialog>
 </template>
 
 <style scoped>

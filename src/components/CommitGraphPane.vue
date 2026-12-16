@@ -1,22 +1,30 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import {
+  ContextMenuContent, ContextMenuItem, ContextMenuPortal, ContextMenuRoot,
+  ContextMenuSeparator, ContextMenuTrigger,
+} from "reka-ui";
 import { api } from "../api/tauri";
 import type { CommitRow, RebaseAction } from "../api/types";
 import {
-  clampMenuPos, compareSelectedCommits, createFixupForCommit, handleGitOpResult,
+  compareSelectedCommits, createFixupForCommit, handleGitOpResult,
   loadMoreLog, loadMoreLogTab, openBrowseTreeTab, openInteractiveRebaseModal,
   openPushUpToCommitPreview, openResetPreviewModal, openRewordModal,
   refreshCherryPickedHighlights, reloadLog, reloadLogTab, selectCommit, setError,
   state, uncommitLatest, type OpenLogTab,
 } from "../stores/appStore";
+import { markOverlayDismissed } from "../utils/overlayGuard";
 import Icons from "./Icons.vue";
+import UiPopover from "./ui/UiPopover.vue";
+import UiTooltip from "./ui/UiTooltip.vue";
 
 const props = defineProps<{ logTab?: OpenLogTab }>();
 
-const ROW_HEIGHT = 26;
-const OVERSCAN = 10;
-const LANE_WIDTH = 14;
-const LANE_COLORS = ["#e06c75", "#548af7", "#6aab73", "#d5b778", "#c678dd", "#56b6c2", "#e5c07b", "#98c379"];
+const ROW_HEIGHT = 24;
+const OVERSCAN = 12;
+const LANE_WIDTH = 15;
+const DARK_LANES = ["#c24b89", "#b8964a", "#5688c7", "#539c82", "#c76b58", "#9572c7", "#879c4d", "#4f9eb3"];
+const LIGHT_LANES = ["#b03a7a", "#9e7823", "#2e69b8", "#2b8063", "#b8523e", "#7a52b8", "#65802b", "#267f96"];
 
 const searchInputRef = ref<HTMLInputElement | null>(null);
 const goToRefInputRef = ref<HTMLInputElement | null>(null);
@@ -40,7 +48,16 @@ const matchCase = ref(activeFilterObj.value.matchCase);
 const useRegex = ref(Boolean(activeFilterObj.value.useRegex));
 const goToRefOpen = ref(false);
 const goToRefText = ref("");
-const contextMenu = ref<{ x: number; y: number; commit: CommitRow } | null>(null);
+const branchPopOpen = ref(false);
+const authorPopOpen = ref(false);
+const datePopOpen = ref(false);
+const pathPopOpen = ref(false);
+const viewPopOpen = ref(false);
+const ctxCommit = ref<CommitRow | null>(null);
+const ctxCommitMap = computed(() => new Map(visibleWindow.value.items.map((c) => [c.oid, c])));
+
+const localBranches = computed(() => state.branches.filter((b) => !b.isRemote));
+const remoteBranches = computed(() => state.branches.filter((b) => b.isRemote));
 
 watch(() => [activeFilterObj.value.text, activeFilterObj.value.matchCase, activeFilterObj.value.useRegex], ([t, mc, rx]) => {
   textFilter.value = (t as string | null) ?? "";
@@ -92,7 +109,7 @@ const maxVisibleLanes = computed(() => {
   }
   return Math.min(max, 12);
 });
-const graphWidth = computed(() => Math.max(36, maxVisibleLanes.value * LANE_WIDTH + 14));
+const graphWidth = computed(() => Math.max(38, maxVisibleLanes.value * LANE_WIDTH + 18));
 
 const doReload = () => void (props.logTab ? reloadLogTab(props.logTab) : reloadLog());
 const doLoadMore = () => void (props.logTab ? loadMoreLogTab(props.logTab) : loadMoreLog());
@@ -132,10 +149,13 @@ function drawGraphCanvas() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
 
+  const palette = state.settings.theme === "light" ? LIGHT_LANES : DARK_LANES;
+  const ringColor = state.settings.theme === "light" ? "#ffffff" : "#191a1c";
+  const headAccent = state.settings.theme === "light" ? "#e69a00" : "#f5d273";
   const { start, items } = visibleWindow.value;
-  const xForCol = (col: number) => 12 + col * LANE_WIDTH;
+  const xForCol = (col: number) => 16 + col * LANE_WIDTH;
   const halfRow = ROW_HEIGHT / 2;
-  ctx.lineWidth = 1.8;
+  ctx.lineWidth = 1.6;
   ctx.lineCap = "round";
 
   for (let idx = 0; idx < items.length; idx += 1) {
@@ -146,14 +166,14 @@ function drawGraphCanvas() {
     const yBot = yMid + halfRow;
 
     for (const edge of row.graph.passThrough) {
-      ctx.strokeStyle = LANE_COLORS[edge.color % LANE_COLORS.length];
+      ctx.strokeStyle = palette[edge.color % palette.length];
       ctx.beginPath();
       ctx.moveTo(xForCol(edge.fromCol), yTop);
       ctx.lineTo(xForCol(edge.toCol), yBot);
       ctx.stroke();
     }
 
-    ctx.strokeStyle = LANE_COLORS[row.graph.color % LANE_COLORS.length];
+    ctx.strokeStyle = palette[row.graph.color % palette.length];
     if (row.graph.hasIncoming ?? absIdx > 0) {
       ctx.beginPath();
       ctx.moveTo(xForCol(row.graph.column), yTop);
@@ -168,7 +188,7 @@ function drawGraphCanvas() {
     }
 
     for (const edge of row.graph.mergeLines) {
-      ctx.strokeStyle = LANE_COLORS[edge.color % LANE_COLORS.length];
+      ctx.strokeStyle = palette[edge.color % palette.length];
       const x1 = xForCol(edge.fromCol);
       const x2 = xForCol(edge.toCol);
       ctx.beginPath();
@@ -183,23 +203,44 @@ function drawGraphCanvas() {
     }
 
     const cx = xForCol(row.graph.column);
-    ctx.fillStyle = LANE_COLORS[row.graph.color % LANE_COLORS.length];
+    const colColor = palette[row.graph.color % palette.length];
+    const isHead = row.refs.some((r) => r.kind === "head");
+    const isSelected = row.oid === state.selectedCommitOid || state.selectedCommitOids.includes(row.oid);
+    const radius = row.parents.length > 1 ? 4.0 : 3.4;
+
+    if (isHead) {
+      const selectedRing = state.settings.theme === "light" ? "#d0dffe" : "#2a4371";
+      ctx.fillStyle = isSelected ? selectedRing : ringColor;
+      ctx.beginPath();
+      ctx.arc(cx, yMid, radius + 2.1, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = headAccent;
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      ctx.lineWidth = 1.6;
+    }
+
+    ctx.fillStyle = colColor;
     ctx.beginPath();
-    ctx.arc(cx, yMid, row.parents.length > 1 ? 4.3 : 3.6, 0, Math.PI * 2);
+    ctx.arc(cx, yMid, radius, 0, Math.PI * 2);
     ctx.fill();
-    if (row.oid === state.selectedCommitOid || state.selectedCommitOids.includes(row.oid)) {
+
+    if (isSelected) {
       ctx.strokeStyle = "#ffffff";
       ctx.lineWidth = 1.5;
       ctx.stroke();
-      ctx.lineWidth = 1.8;
+      ctx.lineWidth = 1.6;
     }
   }
 }
 
-watch(() => [activeCommits.value, state.selectedCommitOid, state.selectedCommitOids, graphWidth.value], () => nextTick(scheduleDraw));
+watch(
+  () => [state.settings.theme, activeCommits.value, state.selectedCommitOid, state.selectedCommitOids, graphWidth.value, state.branchesSidebarOpen],
+  () => nextTick(scheduleDraw),
+);
 
 let resizeObs: ResizeObserver | null = null;
-const closeContextMenu = () => { contextMenu.value = null; };
+let resizeRafId = 0;
 onMounted(() => {
   const initialTop = props.logTab ? props.logTab.scrollTop : state.logScrollTop;
   scrollTop.value = initialTop;
@@ -207,22 +248,37 @@ onMounted(() => {
     scrollContainerRef.value.scrollTop = initialTop;
     viewportHeight.value = scrollContainerRef.value.clientHeight || 600;
     resizeObs = new ResizeObserver((entries) => {
-      for (const e of entries) viewportHeight.value = e.contentRect.height || 600;
-      scheduleDraw();
+      const nextH = entries[0]?.contentRect.height || 600;
+      if (resizeRafId) cancelAnimationFrame(resizeRafId);
+      resizeRafId = requestAnimationFrame(() => {
+        resizeRafId = 0;
+        viewportHeight.value = nextH;
+        scheduleDraw();
+      });
     });
     resizeObs.observe(scrollContainerRef.value);
     void nextTick(scheduleDraw);
   }
-  window.addEventListener("click", closeContextMenu);
 });
 onUnmounted(() => {
   if (rafId) cancelAnimationFrame(rafId);
+  if (resizeRafId) cancelAnimationFrame(resizeRafId);
   resizeObs?.disconnect();
-  window.removeEventListener("click", closeContextMenu);
 });
 
 const SINCE_MAP: Record<string, string> = { today: "midnight", "7d": "7 days ago", "30d": "30 days ago" };
+const DATE_LABELS: Record<string, string> = { today: "今天", "7d": "近 7 天", "30d": "近 30 天" };
+
+function closeAllPopovers() {
+  branchPopOpen.value = false;
+  authorPopOpen.value = false;
+  datePopOpen.value = false;
+  pathPopOpen.value = false;
+  viewPopOpen.value = false;
+}
+
 function applyFilters() {
+  closeAllPopovers();
   const nextFilter = {
     text: textFilter.value.trim() || null, branch: branchFilter.value || null,
     author: authorFilter.value.trim() || null, path: pathFilter.value.trim() || null,
@@ -233,13 +289,20 @@ function applyFilters() {
   doReload();
 }
 
+function selectBranchFilter(branch: string) {
+  branchFilter.value = branch;
+  applyFilters();
+}
+
 function clearFilters() {
   textFilter.value = branchFilter.value = authorFilter.value = pathFilter.value = datePreset.value = "";
   matchCase.value = useRegex.value = false;
   applyFilters();
 }
 
-async function toggleSettingFlag(key: "compactRefs" | "alignRefLabels" | "highlightCherryPicked") {
+const hasActiveFilters = computed(() => Boolean(textFilter.value || branchFilter.value || authorFilter.value || pathFilter.value || datePreset.value));
+
+async function toggleSettingFlag(key: "compactRefs" | "alignRefLabels" | "showTagNames" | "preferCommitDate" | "highlightCherryPicked") {
   state.settings[key] = !state.settings[key];
   if (state.tauriAvailable) await api.updateSettings(state.settings);
   if (key === "highlightCherryPicked") {
@@ -275,7 +338,7 @@ function formatTime(ts: number): string {
   if (!ts) return "";
   const d = new Date(ts * 1000);
   const p = (n: number) => String(n).padStart(2, "0");
-  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  return `${String(d.getFullYear()).slice(-2)}/${d.getMonth() + 1}/${d.getDate()} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
 function onRowKeyDown(event: KeyboardEvent, absIdx: number) {
@@ -293,26 +356,30 @@ function onRowKeyDown(event: KeyboardEvent, absIdx: number) {
   void nextTick(() => scrollContainerRef.value?.querySelector<HTMLElement>(`.commit-row[data-oid="${nextOid}"]`)?.focus());
 }
 
-function openContextMenu(event: MouseEvent, commit: CommitRow) {
-  event.preventDefault();
+function onLogContextCapture(event: MouseEvent) {
+  const rowEl = (event.target as HTMLElement | null)?.closest<HTMLElement>(".commit-row[data-oid]");
+  const oid = rowEl?.dataset.oid;
+  const commit = oid ? ctxCommitMap.value.get(oid) ?? null : null;
+  if (!commit) {
+    ctxCommit.value = null;
+    event.preventDefault();
+    event.stopPropagation();
+    return;
+  }
+  ctxCommit.value = commit;
   if (!state.selectedCommitOids.includes(commit.oid)) void selectCommit(commit.oid, 0);
-  const pos = clampMenuPos(event.clientX, event.clientY, 220, 460);
-  contextMenu.value = { ...pos, commit };
 }
 
-function copyAndClose(text: string) {
-  closeContextMenu();
+function copyText(text: string) {
   void navigator.clipboard.writeText(text);
 }
 
 async function runCtxOp(fn: (wtId: string) => Promise<void>) {
-  closeContextMenu();
   if (!state.activeWorktreeId) return;
   try { await fn(state.activeWorktreeId); } catch (err) { setError(err); }
 }
 
 function squashSelectedFromMenu() {
-  closeContextMenu();
   if (state.selectedCommitOids.length < 2) return;
   const sel = new Set(state.selectedCommitOids);
   const ordered = activeCommits.value.filter((c) => sel.has(c.oid));
@@ -324,7 +391,6 @@ function squashSelectedFromMenu() {
 }
 
 async function jumpToRelated(commit: CommitRow, dir: "parent" | "child") {
-  closeContextMenu();
   const targetOid = dir === "parent" ? commit.parents[0] : activeCommits.value.find((c) => c.parents.includes(commit.oid))?.oid;
   if (!targetOid) { if (dir === "child") state.bannerNotice = "当前已加载页中未找到子提交"; return; }
   const idx = activeCommits.value.findIndex((c) => c.oid === targetOid);
@@ -335,162 +401,831 @@ async function jumpToRelated(commit: CommitRow, dir: "parent" | "child") {
 
 <template>
   <section class="log-pane">
-    <div class="filter-bar">
-      <div class="search-wrap">
-        <Icons name="search" :size="13" />
-        <input ref="searchInputRef" v-model="textFilter" class="filter-input" placeholder="搜索提交说明或哈希…" @keyup.enter="applyFilters" />
-        <button class="case-btn" :class="{ active: matchCase }" title="区分大小写" @click="matchCase = !matchCase; applyFilters()">Cc</button>
-        <button class="case-btn mono" :class="{ active: useRegex }" title="正则表达式匹配" @click="useRegex = !useRegex; applyFilters()">.*</button>
-      </div>
-      <select v-model="branchFilter" class="filter-select" @change="applyFilters">
-        <option value="">全部分支</option>
-        <option value="HEAD">仅 HEAD</option>
-        <option v-for="b in state.branches" :key="b.fullRef" :value="b.name">{{ b.name }}</option>
-      </select>
-      <select v-model="datePreset" class="filter-select" @change="applyFilters">
-        <option value="">全部日期</option>
-        <option value="today">今天</option>
-        <option value="7d">近 7 天</option>
-        <option value="30d">近 30 天</option>
-      </select>
-      <input v-model="authorFilter" class="filter-small" placeholder="作者" @keyup.enter="applyFilters" />
-      <input v-model="pathFilter" class="filter-small" placeholder="路径" @keyup.enter="applyFilters" />
-      <button class="btn btn-ghost" @click="applyFilters">筛选</button>
-      <button v-if="textFilter || branchFilter || authorFilter || pathFilter || datePreset" class="btn btn-ghost" @click="clearFilters">清除</button>
-      <button class="btn btn-ghost" title="定位提交或分支 (Ctrl+G)" @click="goToRefOpen = !goToRefOpen">定位</button>
-      <button class="case-btn" :class="{ active: state.settings.compactRefs }" @click="toggleSettingFlag('compactRefs')">紧凑</button>
-      <button class="case-btn" :class="{ active: state.settings.alignRefLabels }" @click="toggleSettingFlag('alignRefLabels')">对齐</button>
-      <button class="case-btn" :class="{ active: state.settings.highlightCherryPicked }" @click="toggleSettingFlag('highlightCherryPicked')">已拣选</button>
-      <button class="case-btn" :class="{ active: state.settings.detailLayout === 'bottom' }" @click="toggleDetailLayoutMode">{{ state.settings.detailLayout === "bottom" ? "底部详情" : "右侧详情" }}</button>
-      <button class="btn btn-ghost" title="刷新日志" @click="doReload()"><Icons name="refresh" :size="14" /></button>
-    </div>
-
-    <div v-if="goToRefOpen" class="sub-banner">
-      <input ref="goToRefInputRef" v-model="goToRefText" class="input" style="flex:1" placeholder="输入分支名、标签或提交哈希，按 Enter 跳转…" @keyup.enter="submitGoToRef" />
-      <button class="btn btn-primary" @click="submitGoToRef">跳转</button>
-      <button class="btn btn-ghost" @click="goToRefOpen = false">✕</button>
-    </div>
-
-    <div v-if="state.comparison" class="sub-banner">
-      <span>比较方向：<strong class="mono">{{ state.comparison.baseLabel }}</strong> → <strong class="mono">{{ state.comparison.targetLabel }}</strong>（{{ state.comparison.commits.length }} 提交，{{ state.comparison.files.length }} 文件）</span>
-      <button class="btn btn-ghost" @click="state.comparison = null; state.selectedCommitOids = []">清除比较</button>
-    </div>
-
-    <div v-if="state.status?.detached" class="sub-banner detached">
-      <span>当前处于分离 HEAD ({{ state.status.branchOid?.slice(0, 7) }})</span>
-      <button class="btn" @click="state.modal = { kind: 'newBranch', branchStartPoint: state.status.branchOid }">从此新建分支…</button>
-    </div>
-
-    <div class="table-header">
-      <div class="col-graph" :style="{ width: `${graphWidth}px` }" />
-      <div class="col-subject">提交说明</div>
-      <div class="col-author">作者</div>
-      <div class="col-date">日期</div>
-    </div>
-
-    <div class="scroll-wrap">
-      <button v-if="!props.logTab && state.newCommitsAvailable" class="new-commits-pill" @click="jumpToTopWithLatest">有新提交 · 回到顶部</button>
-      <div v-if="!activeLoading && activeCommits.length === 0" class="placeholder">
-        {{ state.status?.unborn ? "尚无提交（空仓库）" : "没有匹配的提交记录" }}
-      </div>
-      <div v-show="activeLoading || activeCommits.length > 0" ref="scrollContainerRef" class="log-scroll" @scroll="onScroll">
-        <div class="canvas-sticky">
-          <canvas ref="canvasRef" class="graph-canvas" :style="{ width: `${graphWidth}px`, height: `${viewportHeight}px` }" />
+    <div class="log-body">
+      <!-- Collapsible Branches Strip / Sidebar -->
+      <UiTooltip v-if="!state.branchesSidebarOpen" text="展开分支侧栏" side="right">
+        <div class="branches-collapsed" aria-label="展开分支侧栏" @click="state.branchesSidebarOpen = true">
+          <Icons name="chevron-right" :size="12" class="branches-chev" />
+          <span class="branches-vertical">分支</span>
         </div>
-        <div class="virtual-spacer" :style="{ height: `${totalHeight}px` }">
-          <div
-            v-for="(row, localIdx) in visibleWindow.items"
-            :key="row.oid"
-            :data-oid="row.oid"
-            class="commit-row"
-            :class="{ selected: row.oid === state.selectedCommitOid || state.selectedCommitOids.includes(row.oid) }"
-            :style="{ top: `${(visibleWindow.start + localIdx) * ROW_HEIGHT}px`, height: `${ROW_HEIGHT}px` }"
-            tabindex="0"
-            @click="selectCommit(row.oid, 0, $event.ctrlKey || $event.metaKey)"
-            @keydown="onRowKeyDown($event, visibleWindow.start + localIdx)"
-            @contextmenu="openContextMenu($event, row)"
-          >
-            <div class="col-graph" :style="{ width: `${graphWidth}px` }" />
-            <div class="col-subject">
-              <span class="ref-group" :class="{ aligned: state.settings.alignRefLabels }">
-                <span v-for="r in row.refs.filter((x) => state.settings.showTagNames || x.kind !== 'tag')" :key="`${r.kind}:${r.name}`" class="ref-pill" :class="[`ref-${r.kind}`, { compact: state.settings.compactRefs }]" :title="r.name">{{ r.name }}</span>
-                <span v-if="state.settings.highlightCherryPicked && state.cherryPickedOids[row.oid]" class="ref-pill ref-cherry">✓ 已拣选</span>
-              </span>
-              <span class="subject-text">{{ row.subject }}</span>
-            </div>
-            <div class="col-author">{{ row.authorName }}</div>
-            <div class="col-date mono">{{ formatTime(state.settings.preferCommitDate ? row.committerTime : row.authorTime) }}</div>
+      </UiTooltip>
+      <aside v-else class="branches-sidebar">
+        <div class="branches-head">
+          <span class="strong">分支</span>
+          <UiTooltip text="收起分支侧栏" side="bottom">
+            <button class="icon-btn sm" aria-label="收起分支侧栏" @click="state.branchesSidebarOpen = false">
+              <Icons name="close" :size="12" />
+            </button>
+          </UiTooltip>
+        </div>
+        <div class="branches-list">
+          <button class="br-item" :class="{ active: branchFilter === '' }" @click="selectBranchFilter('')">
+            <Icons name="branch" :size="13" /><span>全部分支</span>
+          </button>
+          <button class="br-item" :class="{ active: branchFilter === 'HEAD' }" @click="selectBranchFilter('HEAD')">
+            <Icons name="ref-tag" :size="12" style="color:var(--ref-head-icon)" /><span>HEAD</span>
+          </button>
+          <div class="br-group">本地分支</div>
+          <button v-for="b in localBranches" :key="b.fullRef" class="br-item" :class="{ active: branchFilter === b.name }" @click="selectBranchFilter(b.name)">
+            <Icons name="ref-tag" :size="12" style="color:var(--ref-local-icon)" />
+            <span class="br-name">{{ b.name }}</span>
+          </button>
+          <div class="br-group">远程分支</div>
+          <button v-for="b in remoteBranches" :key="b.fullRef" class="br-item" :class="{ active: branchFilter === b.name }" @click="selectBranchFilter(b.name)">
+            <Icons name="ref-tag" :size="12" style="color:var(--ref-remote-icon)" />
+            <span class="br-name">{{ b.name }}</span>
+          </button>
+          <template v-if="state.tags.length > 0">
+            <div class="br-group">标签</div>
+            <button v-for="t in state.tags.slice(0, 20)" :key="t.name" class="br-item" :class="{ active: branchFilter === t.name }" @click="selectBranchFilter(t.name)">
+              <Icons name="tag" :size="12" style="color:var(--ref-tag-icon)" />
+              <span class="br-name">{{ t.name }}</span>
+            </button>
+          </template>
+        </div>
+      </aside>
+
+      <!-- Main Log Column -->
+      <div class="log-main">
+        <!-- Single-Row Sleek Filter Bar -->
+        <div class="filter-bar">
+          <div class="search-wrap">
+            <Icons name="search" :size="13" class="search-ico" />
+            <input ref="searchInputRef" v-model="textFilter" class="filter-input" placeholder="搜索文本或哈希" @keyup.enter="applyFilters" />
+            <UiTooltip v-if="textFilter" text="清空搜索" side="bottom">
+              <button class="inline-x" aria-label="清空" @click="textFilter = ''; applyFilters()">
+                <Icons name="close" :size="11" />
+              </button>
+            </UiTooltip>
+            <UiTooltip text="正则表达式" side="bottom">
+              <button class="case-btn mono" :class="{ active: useRegex }" aria-label="正则表达式" @click="useRegex = !useRegex; applyFilters()">.*</button>
+            </UiTooltip>
+            <UiTooltip text="区分大小写" side="bottom">
+              <button class="case-btn" :class="{ active: matchCase }" aria-label="区分大小写" @click="matchCase = !matchCase; applyFilters()">Cc</button>
+            </UiTooltip>
+          </div>
+
+          <div class="filter-chips-scroll">
+            <!-- Branch Filter Chip -->
+            <UiPopover v-model:open="branchPopOpen" align="start" :width="240">
+              <template #trigger>
+                <button class="filter-chip" :class="{ active: Boolean(branchFilter) }">
+                  <span class="filter-chip-text">分支{{ branchFilter ? `: ${branchFilter}` : "" }}</span>
+                  <span v-if="branchFilter" class="chip-clear" title="清除分支筛选" @click.stop="branchFilter = ''; applyFilters()">×</span>
+                  <Icons v-else name="chevron-down" :size="12" class="chip-chev" />
+                </button>
+              </template>
+              <div class="pop-scroll">
+                <button class="ctx-item" :class="{ active: branchFilter === '' }" @click="selectBranchFilter('')">全部分支</button>
+                <button class="ctx-item" :class="{ active: branchFilter === 'HEAD' }" @click="selectBranchFilter('HEAD')">仅 HEAD</button>
+                <div class="ctx-sep" />
+                <button v-for="b in state.branches" :key="b.fullRef" class="ctx-item" :class="{ active: branchFilter === b.name }" @click="selectBranchFilter(b.name)">
+                  <span class="mono">{{ b.name }}</span>
+                </button>
+              </div>
+            </UiPopover>
+
+            <!-- Author Filter Chip -->
+            <UiPopover v-model:open="authorPopOpen" align="start" :width="230">
+              <template #trigger>
+                <button class="filter-chip" :class="{ active: Boolean(authorFilter) }">
+                  <span class="filter-chip-text">作者{{ authorFilter ? `: ${authorFilter}` : "" }}</span>
+                  <span v-if="authorFilter" class="chip-clear" title="清除作者筛选" @click.stop="authorFilter = ''; applyFilters()">×</span>
+                  <Icons v-else name="chevron-down" :size="12" class="chip-chev" />
+                </button>
+              </template>
+              <div class="pop-form">
+                <input v-model="authorFilter" class="input" placeholder="输入作者名，回车应用…" @keyup.enter="applyFilters" />
+                <div class="pop-foot"><button class="btn btn-primary" @click="applyFilters">应用</button></div>
+              </div>
+            </UiPopover>
+
+            <!-- Date Filter Chip -->
+            <UiPopover v-model:open="datePopOpen" align="start" :width="180">
+              <template #trigger>
+                <button class="filter-chip" :class="{ active: Boolean(datePreset) }">
+                  <span class="filter-chip-text">日期{{ datePreset ? `: ${DATE_LABELS[datePreset]}` : "" }}</span>
+                  <span v-if="datePreset" class="chip-clear" title="清除日期筛选" @click.stop="datePreset = ''; applyFilters()">×</span>
+                  <Icons v-else name="chevron-down" :size="12" class="chip-chev" />
+                </button>
+              </template>
+              <div class="pop-scroll">
+                <button class="ctx-item" @click="datePreset = ''; applyFilters()">全部日期</button>
+                <button class="ctx-item" @click="datePreset = 'today'; applyFilters()">今天</button>
+                <button class="ctx-item" @click="datePreset = '7d'; applyFilters()">近 7 天</button>
+                <button class="ctx-item" @click="datePreset = '30d'; applyFilters()">近 30 天</button>
+              </div>
+            </UiPopover>
+
+            <!-- Path Filter Chip -->
+            <UiPopover v-model:open="pathPopOpen" align="start" :width="236">
+              <template #trigger>
+                <button class="filter-chip" :class="{ active: Boolean(pathFilter) }">
+                  <span class="filter-chip-text">路径{{ pathFilter ? `: ${pathFilter}` : "" }}</span>
+                  <span v-if="pathFilter" class="chip-clear" title="清除路径筛选" @click.stop="pathFilter = ''; applyFilters()">×</span>
+                  <Icons v-else name="chevron-down" :size="12" class="chip-chev" />
+                </button>
+              </template>
+              <div class="pop-form">
+                <input v-model="pathFilter" class="input mono" placeholder="文件路径或目录…" @keyup.enter="applyFilters" />
+                <div class="pop-foot"><button class="btn btn-primary" @click="applyFilters">应用</button></div>
+              </div>
+            </UiPopover>
+
+            <button v-if="hasActiveFilters" class="mini-action" @click="clearFilters">重置</button>
+          </div>
+
+          <div class="filter-tools-right">
+            <UiTooltip text="定位提交或分支" shortcut="Ctrl+G" side="bottom">
+              <button class="icon-btn sm" :class="{ active: goToRefOpen }" aria-label="定位提交或分支" @click="goToRefOpen = !goToRefOpen">
+                <Icons name="locate" :size="14" />
+              </button>
+            </UiTooltip>
+            <UiTooltip text="刷新日志" side="bottom">
+              <button class="icon-btn sm" aria-label="刷新日志" @click="doReload()">
+                <Icons name="refresh" :size="14" />
+              </button>
+            </UiTooltip>
+            <UiPopover v-model:open="viewPopOpen" align="end" :width="210" tooltip="日志显示选项" tooltip-side="bottom">
+              <template #trigger>
+                <button class="icon-btn sm" :class="{ active: viewPopOpen }" aria-label="日志显示选项">
+                  <Icons name="eye" :size="14" />
+                </button>
+              </template>
+              <div class="pop-options">
+                <label class="pop-check"><input type="checkbox" :checked="state.settings.compactRefs" @change="toggleSettingFlag('compactRefs')" /><span>紧凑分支标签</span></label>
+                <label class="pop-check"><input type="checkbox" :checked="state.settings.alignRefLabels" @change="toggleSettingFlag('alignRefLabels')" /><span>分支标签右对齐</span></label>
+                <label class="pop-check"><input type="checkbox" :checked="state.settings.showTagNames" @change="toggleSettingFlag('showTagNames')" /><span>显示标签名称</span></label>
+                <label class="pop-check"><input type="checkbox" :checked="state.settings.highlightCherryPicked" @change="toggleSettingFlag('highlightCherryPicked')" /><span>高亮已拣选提交</span></label>
+                <label class="pop-check"><input type="checkbox" :checked="state.settings.preferCommitDate" @change="toggleSettingFlag('preferCommitDate')" /><span>显示提交时间</span></label>
+                <div class="ctx-sep" />
+                <label class="pop-check"><input type="checkbox" :checked="state.settings.detailLayout === 'bottom'" @change="toggleDetailLayoutMode" /><span>详情面板置于底部</span></label>
+              </div>
+            </UiPopover>
           </div>
         </div>
-        <div v-if="activeHasMore" class="load-more-bar">
-          <button class="btn" :disabled="activeLoading" @click="doLoadMore">{{ activeLoading ? "加载中..." : `加载更多（已显示 ${activeCommits.length} 条）` }}</button>
+
+        <div v-if="goToRefOpen" class="sub-banner">
+          <input ref="goToRefInputRef" v-model="goToRefText" class="input" style="flex:1" placeholder="输入分支名、标签或提交哈希，按 Enter 跳转…" @keyup.enter="submitGoToRef" />
+          <button class="btn btn-primary" @click="submitGoToRef">跳转</button>
+          <button class="icon-btn sm" @click="goToRefOpen = false"><Icons name="close" :size="12" /></button>
         </div>
-        <div v-else-if="activeCapped" class="load-more-bar muted">
-          已达到单页内存显示上限（{{ activeCommits.length }} 条），请使用上方筛选条件或“定位”查找更早提交
+
+        <div v-if="state.comparison" class="sub-banner">
+          <span>比较：<strong class="mono">{{ state.comparison.baseLabel }}</strong> → <strong class="mono">{{ state.comparison.targetLabel }}</strong>（{{ state.comparison.commits.length }} 提交，{{ state.comparison.files.length }} 文件）</span>
+          <button class="mini-action" @click="state.comparison = null; state.selectedCommitOids = []">清除比较</button>
+        </div>
+
+        <div v-if="state.status?.detached" class="sub-banner detached">
+          <span>当前处于分离 HEAD ({{ state.status.branchOid?.slice(0, 7) }})</span>
+          <button class="mini-action" @click="state.modal = { kind: 'newBranch', branchStartPoint: state.status.branchOid }">从此新建分支…</button>
+        </div>
+
+        <div class="scroll-wrap">
+          <button v-if="!props.logTab && state.newCommitsAvailable" class="new-commits-pill" @click="jumpToTopWithLatest">有新提交 · 回到顶部</button>
+          <div v-if="!activeLoading && activeCommits.length === 0" class="placeholder">
+            {{ state.status?.unborn ? "尚无提交（空仓库）" : "没有匹配的提交记录" }}
+          </div>
+          <div class="ctx-guard" @contextmenu.capture="onLogContextCapture">
+            <ContextMenuRoot>
+              <ContextMenuTrigger as-child>
+                <div v-show="activeLoading || activeCommits.length > 0" ref="scrollContainerRef" class="log-scroll" @scroll="onScroll">
+                  <div class="canvas-sticky">
+                    <canvas ref="canvasRef" class="graph-canvas" :style="{ width: `${graphWidth}px`, height: `${viewportHeight}px` }" />
+                  </div>
+                  <div class="virtual-spacer" :style="{ height: `${totalHeight}px` }">
+                    <div
+                      v-for="(row, localIdx) in visibleWindow.items"
+                      :key="row.oid"
+                      :data-oid="row.oid"
+                      class="commit-row"
+                      :class="{
+                        selected: row.oid === state.selectedCommitOid || state.selectedCommitOids.includes(row.oid),
+                        'is-merge': row.parents.length > 1,
+                      }"
+                      :style="{ top: `${(visibleWindow.start + localIdx) * ROW_HEIGHT}px`, height: `${ROW_HEIGHT}px` }"
+                      tabindex="0"
+                      @click="selectCommit(row.oid, 0, $event.ctrlKey || $event.metaKey)"
+                      @keydown="onRowKeyDown($event, visibleWindow.start + localIdx)"
+                    >
+                      <div class="col-graph" :style="{ width: `${graphWidth}px` }" />
+                      <div class="col-subject">
+                        <span v-if="row.refs.length > 0 || (state.settings.highlightCherryPicked && state.cherryPickedOids[row.oid])" class="ref-group" :class="{ aligned: state.settings.alignRefLabels }">
+                          <span
+                            v-for="r in row.refs.filter((x) => state.settings.showTagNames || x.kind !== 'tag')"
+                            :key="`${r.kind}:${r.name}`"
+                            class="ref-chip"
+                            :class="{ compact: state.settings.compactRefs }"
+                            :title="r.name"
+                          >
+                            <Icons :name="r.kind === 'tag' ? 'tag' : 'ref-tag'" :size="11" :class="['ref-ico', `ico-${r.kind}`]" />
+                            <span class="ref-name">{{ r.name }}</span>
+                          </span>
+                          <span v-if="state.settings.highlightCherryPicked && state.cherryPickedOids[row.oid]" class="ref-chip ref-cherry">✓ 已拣选</span>
+                        </span>
+                        <span class="subject-text">{{ row.subject }}</span>
+                      </div>
+                      <div class="col-author">{{ row.authorName }}</div>
+                      <div class="col-date">{{ formatTime(state.settings.preferCommitDate ? row.committerTime : row.authorTime) }}</div>
+                    </div>
+                  </div>
+                  <div v-if="activeHasMore" class="load-more-bar">
+                    <button class="btn" :disabled="activeLoading" @click="doLoadMore">{{ activeLoading ? "加载中..." : `加载更多（已显示 ${activeCommits.length} 条）` }}</button>
+                  </div>
+                  <div v-else-if="activeCapped" class="load-more-bar muted">
+                    已达到单页内存显示上限（{{ activeCommits.length }} 条），请使用上方筛选条件或“定位”查找更早提交
+                  </div>
+                </div>
+              </ContextMenuTrigger>
+
+              <ContextMenuPortal>
+                <ContextMenuContent
+                  v-if="ctxCommit"
+                  class="ui-menu"
+                  :collision-padding="8"
+                  loop
+                  @escape-key-down="markOverlayDismissed()"
+                >
+                  <ContextMenuItem class="ui-menu-item" @select="copyText(ctxCommit.oid)">复制完整哈希</ContextMenuItem>
+                  <ContextMenuItem class="ui-menu-item" @select="copyText(ctxCommit.shortOid)">复制短哈希</ContextMenuItem>
+                  <ContextMenuItem class="ui-menu-item" @select="copyText(ctxCommit.subject)">复制提交标题</ContextMenuItem>
+                  <ContextMenuSeparator class="ui-menu-sep" />
+                  <ContextMenuItem class="ui-menu-item" @select="state.modal = { kind: 'newBranch', branchStartPoint: ctxCommit.oid }">从此提交新建分支…</ContextMenuItem>
+                  <ContextMenuItem class="ui-menu-item" @select="state.modal = { kind: 'createTag', tagTargetOid: ctxCommit.oid }">在此提交打标签…</ContextMenuItem>
+                  <ContextMenuItem class="ui-menu-item" @select="openBrowseTreeTab(ctxCommit.oid, ctxCommit.shortOid)">浏览此提交文件树</ContextMenuItem>
+                  <ContextMenuSeparator class="ui-menu-sep" />
+                  <ContextMenuItem class="ui-menu-item" @select="runCtxOp(async (wt) => handleGitOpResult(await api.cherryPickCommit(wt, ctxCommit!.oid)))">拣选 (Cherry-pick)</ContextMenuItem>
+                  <ContextMenuItem class="ui-menu-item" @select="runCtxOp(async (wt) => handleGitOpResult(await api.revertCommit(wt, ctxCommit!.oid)))">回退此提交 (Revert)</ContextMenuItem>
+                  <ContextMenuItem class="ui-menu-item" @select="runCtxOp(async (wt) => handleGitOpResult(await api.mergeRef(wt, ctxCommit!.oid)))">合并到当前分支</ContextMenuItem>
+                  <ContextMenuItem class="ui-menu-item" @select="runCtxOp(async (wt) => handleGitOpResult(await api.rebaseOnto(wt, ctxCommit!.oid)))">将当前分支变基到此提交</ContextMenuItem>
+                  <ContextMenuItem class="ui-menu-item" @select="openRewordModal(ctxCommit.oid, ctxCommit.subject)">修改提交说明 (Reword)…</ContextMenuItem>
+                  <ContextMenuItem class="ui-menu-item" @select="openResetPreviewModal(ctxCommit.oid)">重置当前分支到此提交…</ContextMenuItem>
+                  <ContextMenuItem v-if="ctxCommit.oid === state.status?.branchOid" class="ui-menu-item" @select="uncommitLatest()">撤销最新提交 (Uncommit)</ContextMenuItem>
+                  <ContextMenuItem class="ui-menu-item" @select="openInteractiveRebaseModal(ctxCommit.oid)">交互式变基从此提交之后…</ContextMenuItem>
+                  <ContextMenuItem class="ui-menu-item danger" @select="openInteractiveRebaseModal(ctxCommit.parents[0] ?? '--root', { [ctxCommit.oid]: 'drop' })">丢弃此提交 (Drop)…</ContextMenuItem>
+                  <ContextMenuItem v-if="state.selectedCommitOids.length >= 2" class="ui-menu-item" @select="squashSelectedFromMenu">压缩所选提交 (Squash)…</ContextMenuItem>
+                  <ContextMenuItem class="ui-menu-item" @select="createFixupForCommit(ctxCommit.oid)">创建 Fixup 提交 (需已暂存)</ContextMenuItem>
+                  <ContextMenuItem class="ui-menu-item" @select="openPushUpToCommitPreview(ctxCommit.oid)">推送到此提交…</ContextMenuItem>
+                  <ContextMenuSeparator class="ui-menu-sep" />
+                  <ContextMenuItem v-if="ctxCommit.parents.length > 0" class="ui-menu-item" @select="jumpToRelated(ctxCommit, 'parent')">跳到父提交</ContextMenuItem>
+                  <ContextMenuItem class="ui-menu-item" @select="jumpToRelated(ctxCommit, 'child')">跳到子提交</ContextMenuItem>
+                  <ContextMenuItem v-if="state.selectedCommitOids.length === 2" class="ui-menu-item" @select="compareSelectedCommits(state.selectedCommitOids[0], state.selectedCommitOids[1])">比较所选两个提交</ContextMenuItem>
+                </ContextMenuContent>
+              </ContextMenuPortal>
+            </ContextMenuRoot>
+          </div>
         </div>
       </div>
-    </div>
-
-    <div v-if="contextMenu" class="context-menu" :style="{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }" @click.stop>
-      <button class="ctx-item" @click="copyAndClose(contextMenu.commit.oid)">复制完整哈希</button>
-      <button class="ctx-item" @click="copyAndClose(contextMenu.commit.shortOid)">复制短哈希</button>
-      <button class="ctx-item" @click="copyAndClose(contextMenu.commit.subject)">复制提交标题</button>
-      <button class="ctx-item" @click="state.modal = { kind: 'newBranch', branchStartPoint: contextMenu.commit.oid }; closeContextMenu()">从此提交新建分支…</button>
-      <button class="ctx-item" @click="state.modal = { kind: 'createTag', tagTargetOid: contextMenu.commit.oid }; closeContextMenu()">在此提交打标签…</button>
-      <button class="ctx-item" @click="openBrowseTreeTab(contextMenu.commit.oid, contextMenu.commit.shortOid); closeContextMenu()">浏览此提交文件树</button>
-      <button class="ctx-item" @click="runCtxOp(async (wt) => handleGitOpResult(await api.cherryPickCommit(wt, contextMenu!.commit.oid)))">拣选 (Cherry-pick)</button>
-      <button class="ctx-item" @click="runCtxOp(async (wt) => handleGitOpResult(await api.revertCommit(wt, contextMenu!.commit.oid)))">回退此提交 (Revert)</button>
-      <button class="ctx-item" @click="runCtxOp(async (wt) => handleGitOpResult(await api.mergeRef(wt, contextMenu!.commit.oid)))">合并到当前分支</button>
-      <button class="ctx-item" @click="runCtxOp(async (wt) => handleGitOpResult(await api.rebaseOnto(wt, contextMenu!.commit.oid)))">将当前分支变基到此提交</button>
-      <button class="ctx-item" @click="openRewordModal(contextMenu.commit.oid, contextMenu.commit.subject); closeContextMenu()">修改提交说明 (Reword)…</button>
-      <button class="ctx-item" @click="openResetPreviewModal(contextMenu.commit.oid); closeContextMenu()">重置当前分支到此提交…</button>
-      <button v-if="contextMenu.commit.oid === state.status?.branchOid" class="ctx-item" @click="closeContextMenu(); uncommitLatest()">撤销最新提交 (Uncommit)</button>
-      <button class="ctx-item" @click="openInteractiveRebaseModal(contextMenu.commit.oid); closeContextMenu()">交互式变基从此提交之后…</button>
-      <button class="ctx-item" @click="openInteractiveRebaseModal(contextMenu.commit.parents[0] ?? '--root', { [contextMenu.commit.oid]: 'drop' }); closeContextMenu()">丢弃此提交 (Drop)…</button>
-      <button v-if="state.selectedCommitOids.length >= 2" class="ctx-item" @click="squashSelectedFromMenu">压缩所选提交 (Squash)…</button>
-      <button class="ctx-item" @click="createFixupForCommit(contextMenu.commit.oid); closeContextMenu()">创建 Fixup 提交 (需已暂存)</button>
-      <button class="ctx-item" @click="openPushUpToCommitPreview(contextMenu.commit.oid); closeContextMenu()">推送到此提交…</button>
-      <button v-if="contextMenu.commit.parents.length > 0" class="ctx-item" @click="jumpToRelated(contextMenu.commit, 'parent')">跳到父提交</button>
-      <button class="ctx-item" @click="jumpToRelated(contextMenu.commit, 'child')">跳到子提交</button>
-      <button v-if="state.selectedCommitOids.length === 2" class="ctx-item" @click="closeContextMenu(); compareSelectedCommits(state.selectedCommitOids[0], state.selectedCommitOids[1])">比较所选两个提交</button>
     </div>
   </section>
 </template>
 
 <style scoped>
-.log-pane { display: flex; flex-direction: column; height: 100%; background: var(--bg-canvas); min-width: 0; position: relative; }
-.filter-bar { display: flex; align-items: center; gap: 5px; padding: 5px 8px; background: var(--bg-surface); border-bottom: 1px solid var(--border-subtle); flex-wrap: wrap; }
-.search-wrap { display: flex; align-items: center; gap: 5px; background: var(--bg-input); border: 1px solid var(--border-strong); border-radius: 4px; padding: 2px 6px; flex: 1; min-width: 150px; }
-.filter-input { border: none; background: transparent; outline: none; flex: 1; min-width: 80px; }
-.case-btn { border: 1px solid transparent; background: transparent; border-radius: 3px; padding: 1px 4px; cursor: pointer; font-size: 11px; color: var(--text-muted); }
-.case-btn.active { background: var(--bg-selected); color: var(--text-strong); border-color: var(--accent); }
-.filter-select, .filter-small { background: var(--bg-input); border: 1px solid var(--border-strong); border-radius: 4px; padding: 3px 6px; font-size: 12px; }
-.filter-small { width: 82px; }
-.sub-banner { padding: 5px 8px; background: var(--bg-surface-alt); border-bottom: 1px solid var(--border-subtle); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.sub-banner.detached { color: var(--status-untracked); }
-.table-header { height: 24px; display: flex; align-items: center; background: var(--bg-surface-alt); border-bottom: 1px solid var(--border-subtle); font-size: 11.5px; color: var(--text-muted); padding-right: 10px; flex-shrink: 0; }
-.scroll-wrap { flex: 1; position: relative; min-height: 0; display: flex; flex-direction: column; }
-.log-scroll { flex: 1; overflow-y: auto; overflow-x: hidden; position: relative; }
-.new-commits-pill { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); z-index: 10; background: var(--accent); color: #ffffff; border: none; border-radius: 14px; padding: 4px 12px; cursor: pointer; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35); }
-.canvas-sticky { position: sticky; top: 0; left: 0; height: 0; z-index: 2; pointer-events: none; }
-.graph-canvas { display: block; }
-.virtual-spacer { position: relative; width: 100%; }
-.commit-row { position: absolute; left: 0; right: 0; display: flex; align-items: center; padding-right: 10px; cursor: pointer; }
-.commit-row:hover { background: var(--bg-hover); }
-.commit-row.selected { background: var(--bg-selected); color: var(--text-strong); }
-.col-graph { flex-shrink: 0; }
-.col-subject { flex: 1; min-width: 0; display: flex; align-items: center; gap: 5px; overflow: hidden; }
-.subject-text { order: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ref-group { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; order: 0; }
-.ref-group.aligned { order: 2; margin-left: auto; }
-.col-author { width: 110px; flex-shrink: 0; padding-left: 8px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.col-date { width: 96px; flex-shrink: 0; text-align: right; color: var(--text-muted); font-size: 11.5px; }
-.ref-pill { padding: 0 5px; border-radius: 3px; font-size: 11px; flex-shrink: 0; }
-.ref-pill.compact { max-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ref-cherry { background: var(--status-added-bg); color: var(--text-strong); border: 1px solid var(--border-subtle); }
-.ref-head { background: var(--badge-head-bg); color: var(--text-strong); }
-.ref-localBranch { background: var(--badge-local-bg); color: var(--text-strong); }
-.ref-remoteBranch { background: var(--badge-remote-bg); color: var(--text-strong); }
-.ref-tag { background: var(--badge-tag-bg); color: var(--text-strong); }
-.load-more-bar { padding: 10px; display: flex; justify-content: center; }
+.log-pane {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: var(--bg-island);
+  min-width: 0;
+  position: relative;
+}
+
+.log-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.branches-collapsed {
+  width: 24px;
+  flex-shrink: 0;
+  border-right: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 8px;
+  gap: 8px;
+  cursor: pointer;
+  color: var(--text-muted);
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.branches-collapsed:hover {
+  background: var(--bg-hover);
+  color: var(--text-strong);
+}
+
+.branches-chev {
+  color: var(--icon-muted);
+}
+
+.branches-vertical {
+  writing-mode: vertical-rl;
+  font-size: 11.5px;
+  letter-spacing: 0.08em;
+}
+
+.branches-sidebar {
+  width: 192px;
+  flex-shrink: 0;
+  border-right: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--bg-island);
+}
+
+.branches-head {
+  height: 34px;
+  padding: 0 8px 0 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.branches-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.br-group {
+  padding: 7px 8px 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.br-item {
+  height: 24px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-primary);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  cursor: pointer;
+  text-align: left;
+  min-width: 0;
+}
+
+.br-item:hover {
+  background: var(--bg-hover);
+}
+
+.br-item.active {
+  background: var(--bg-selected);
+  color: var(--text-strong);
+}
+
+.br-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.log-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  container-type: inline-size;
+}
+
+.filter-bar {
+  height: 34px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px;
+  background: var(--bg-island);
+  border-bottom: 1px solid var(--border-subtle);
+  min-width: 0;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.search-wrap {
+  height: 24px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-control);
+  border-radius: 5px;
+  padding: 0 5px 0 7px;
+  flex: 1 1 180px;
+  min-width: 110px;
+  max-width: 240px;
+  transition: border-color 0.12s ease;
+}
+
+.search-wrap:focus-within {
+  border-color: var(--accent);
+}
+
+.search-ico {
+  color: var(--icon-muted);
+  flex-shrink: 0;
+}
+
+.filter-input {
+  border: none;
+  background: transparent;
+  outline: none;
+  flex: 1;
+  min-width: 60px;
+  font-size: 12px;
+  color: var(--text-strong);
+}
+
+.filter-input::placeholder {
+  color: var(--text-secondary);
+}
+
+.inline-x {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.case-btn {
+  height: 18px;
+  padding: 0 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  border-radius: 3px;
+  cursor: pointer;
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.case-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-strong);
+}
+
+.case-btn.active {
+  background: var(--tab-active-bg);
+  color: var(--accent-text);
+  border-color: var(--tab-active-border);
+}
+
+.filter-chips-scroll {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex: 0 1 auto;
+}
+
+.filter-chips-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.filter-chip {
+  height: 24px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  max-width: 145px;
+}
+
+.filter-chip-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.filter-chip:hover {
+  background: var(--bg-hover);
+  color: var(--text-strong);
+}
+
+.filter-chip.active {
+  background: var(--tab-active-bg);
+  border-color: var(--tab-active-border);
+  color: var(--text-strong);
+}
+
+.chip-chev {
+  color: var(--icon-muted);
+  flex-shrink: 0;
+}
+
+.chip-clear {
+  margin-left: 2px;
+  font-size: 13px;
+  line-height: 1;
+  opacity: 0.75;
+  flex-shrink: 0;
+}
+
+.chip-clear:hover {
+  opacity: 1;
+}
+
+.pop-scroll {
+  max-height: 280px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.pop-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 2px;
+}
+
+.pop-options {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 2px;
+}
+
+.pop-foot {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.pop-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 5px;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.pop-check:hover {
+  background: var(--bg-hover);
+}
+
+.filter-tools-right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.icon-btn.sm {
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+}
+
+.sub-banner {
+  padding: 5px 10px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.sub-banner.detached {
+  color: var(--status-warning);
+}
+
+.scroll-wrap {
+  flex: 1;
+  position: relative;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.ctx-guard {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.log-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  position: relative;
+}
+
+.new-commits-pill {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 10;
+  background: var(--accent);
+  color: #ffffff;
+  border: none;
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  box-shadow: var(--shadow-popover);
+}
+
+.canvas-sticky {
+  position: sticky;
+  top: 0;
+  left: 0;
+  height: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.graph-canvas {
+  display: block;
+}
+
+.virtual-spacer {
+  position: relative;
+  width: 100%;
+}
+
+.commit-row {
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  display: flex;
+  align-items: center;
+  padding-right: 8px;
+  border-radius: var(--row-radius);
+  cursor: pointer;
+  font-size: 12.5px;
+}
+
+.commit-row:hover {
+  background: var(--bg-hover);
+}
+
+.commit-row.selected {
+  background: var(--bg-selected);
+  color: var(--text-strong);
+}
+
+.commit-row.is-merge:not(.selected) .subject-text {
+  color: var(--text-secondary);
+}
+
+.col-graph {
+  flex-shrink: 0;
+  margin-left: -6px;
+}
+
+.col-subject {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+}
+
+.subject-text {
+  order: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ref-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  order: 0;
+}
+
+.ref-group.aligned {
+  order: 2;
+  margin-left: auto;
+}
+
+.ref-chip {
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--ref-chip-bg);
+  border: 1px solid var(--ref-chip-border);
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ref-chip.compact .ref-name {
+  max-width: 78px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ref-ico {
+  flex-shrink: 0;
+}
+
+.ico-head { color: var(--ref-head-icon); }
+.ico-localBranch { color: var(--ref-local-icon); }
+.ico-remoteBranch { color: var(--ref-remote-icon); }
+.ico-tag { color: var(--ref-tag-icon); }
+
+.ref-cherry {
+  background: var(--status-added-bg);
+  color: var(--status-added);
+  border-color: rgba(115, 189, 121, 0.35);
+}
+
+.col-author {
+  width: 124px;
+  flex-shrink: 0;
+  padding-left: 10px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+.col-date {
+  width: 104px;
+  flex-shrink: 0;
+  text-align: right;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.commit-row.selected .col-author,
+.commit-row.selected .col-date {
+  color: var(--text-primary);
+}
+
+.load-more-bar {
+  padding: 10px;
+  display: flex;
+  justify-content: center;
+}
+
+@container (max-width: 520px) {
+  .col-author {
+    width: 88px;
+  }
+  .col-date {
+    width: 92px;
+  }
+}
+
+@container (max-width: 390px) {
+  .col-author {
+    display: none;
+  }
+}
 </style>

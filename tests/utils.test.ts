@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { reformatCommitMessage } from "../src/utils/commitFormat.ts";
+import { buildCompactFileTree, collectFolderKeys, flattenFileTree } from "../src/utils/fileTree.ts";
 import { applyHighlightRanges, computeIntralineDiff } from "../src/utils/intralineDiff.ts";
+import { markOverlayDismissed, wasOverlayJustDismissed } from "../src/utils/overlayGuard.ts";
 import { tokenizeLine } from "../src/utils/syntaxHighlight.ts";
 import {
   appendCappedCommits,
@@ -270,4 +272,52 @@ test("workspaceState handles branch draft isolation, status signature, log cap, 
   assert.equal(resolveInitialRepoId([makeItem("cold", false), makeItem("focused", true)]), "focused");
   assert.equal(resolveInitialRepoId([makeItem("first", false), makeItem("second", false)]), "first");
   assert.equal(resolveInitialRepoId([]), null);
+});
+
+test("buildCompactFileTree compacts single-child folders, sorts folders before files, and handles flat/trailing-slash paths", () => {
+  const paths = [
+    "README.md",
+    ".github/actions/upload_ide/action.yml",
+    ".github/workflows/ide.yml",
+    "build/src/org/jetbrains/intellij/build/RebasedProperties.kt",
+    "docs/",
+  ];
+  const tree = buildCompactFileTree(paths, (p) => p);
+  assert.equal(tree[0].kind, "folder");
+  assert.equal(tree[0].name, ".github");
+  if (tree[0].kind === "folder") {
+    assert.equal(tree[0].fileCount, 2);
+    assert.equal(tree[0].children[0].kind, "folder");
+    assert.equal(tree[0].children[0].name, "actions/upload_ide");
+    assert.equal(tree[0].children[1].name, "workflows");
+  }
+  assert.equal(tree[1].kind, "folder");
+  assert.equal(tree[1].name, "build/src/org/jetbrains/intellij/build");
+  assert.equal(tree[2].kind, "file");
+  assert.equal(tree[2].name, "docs/");
+  assert.equal(tree[3].kind, "file");
+  assert.equal(tree[3].name, "README.md");
+
+  const keys = collectFolderKeys(tree, "sec");
+  assert.ok(keys.includes("sec:.github"));
+  assert.ok(keys.includes("sec:.github/actions/upload_ide"));
+
+  const collapsedRows = flattenFileTree(tree, { "sec:.github": true }, "sec");
+  assert.equal(collapsedRows.some((r) => r.name === "actions/upload_ide"), false);
+  assert.equal(collapsedRows.some((r) => r.name === "build/src/org/jetbrains/intellij/build"), true);
+
+  const flat = buildCompactFileTree(["src/a.ts", "docs/"], (p) => p, { groupByFolder: false });
+  assert.equal(flat.length, 2);
+  assert.equal(flat[0].kind, "file");
+  assert.equal(flat[0].name, "a.ts");
+  assert.equal(flat[0].kind === "file" ? flat[0].parentFolder : "", "src");
+  assert.equal(flat[1].name, "docs/");
+});
+
+test("overlayGuard records and expires recent overlay dismissals within windowMs", () => {
+  markOverlayDismissed(1000);
+  assert.equal(wasOverlayJustDismissed(1000, 60), true);
+  assert.equal(wasOverlayJustDismissed(1055, 60), true);
+  assert.equal(wasOverlayJustDismissed(1061, 60), false);
+  assert.equal(wasOverlayJustDismissed(999, 60), false);
 });

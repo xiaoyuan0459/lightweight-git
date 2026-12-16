@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { loadOperationLogs, state } from "../stores/appStore";
+import Icons from "./Icons.vue";
 
 const formatTs = (ts: number) => (ts ? new Date(ts * 1000).toLocaleTimeString() : "");
 </script>
@@ -7,10 +8,14 @@ const formatTs = (ts: number) => (ts ? new Date(ts * 1000).toLocaleTimeString() 
 <template>
   <section class="console-drawer">
     <div class="console-head">
-      <span class="strong">操作日志控制台（已脱敏，不含正文或凭据）</span>
+      <div class="head-title">
+        <Icons name="console" :size="14" style="flex-shrink: 0" />
+        <span class="strong" style="white-space: nowrap">操作日志控制台</span>
+        <span class="muted subtitle-cut">已脱敏，不含正文或凭据</span>
+      </div>
       <div class="console-actions">
-        <button class="btn btn-ghost" @click="loadOperationLogs">刷新</button>
-        <button class="btn btn-ghost" @click="state.consoleOpen = false">✕</button>
+        <button class="icon-btn sm" title="刷新日志" @click="loadOperationLogs"><Icons name="refresh" :size="13" /></button>
+        <button class="icon-btn sm" title="关闭控制台" @click="state.consoleOpen = false"><Icons name="close" :size="13" /></button>
       </div>
     </div>
     <div class="console-body mono">
@@ -26,13 +31,85 @@ const formatTs = (ts: number) => (ts ? new Date(ts * 1000).toLocaleTimeString() 
 </template>
 
 <style scoped>
-.console-drawer { height: 150px; border-top: 1px solid var(--border-strong); background: var(--bg-surface); display: flex; flex-direction: column; flex-shrink: 0; }
-.console-head { height: 28px; padding: 0 10px; border-bottom: 1px solid var(--border-subtle); display: flex; align-items: center; justify-content: space-between; }
-.console-actions { display: flex; gap: 4px; }
-.console-body { flex: 1; overflow-y: auto; padding: 6px 10px; font-size: 11.5px; user-select: text; }
-.log-line { display: flex; gap: 10px; padding: 2px 0; }
-.action { color: var(--accent); min-width: 130px; }
-.ok { color: var(--status-added); min-width: 45px; }
-.fail { color: var(--status-deleted); min-width: 45px; }
-.summary { color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.console-drawer {
+  height: 156px;
+  background: var(--bg-island);
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+}
+
+.console-head {
+  height: 32px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.head-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.subtitle-cut {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.console-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.icon-btn.sm {
+  width: 24px;
+  height: 24px;
+}
+
+.console-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 6px 12px;
+  font-size: 11.5px;
+  user-select: text;
+}
+
+.log-line {
+  display: flex;
+  gap: 10px;
+  padding: 2px 0;
+}
+
+.action {
+  color: var(--accent-text);
+  min-width: 130px;
+}
+
+.ok {
+  color: var(--status-added);
+  min-width: 45px;
+}
+
+.fail {
+  color: var(--status-danger);
+  min-width: 45px;
+}
+
+.summary {
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 </style>
