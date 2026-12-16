@@ -1,0 +1,15 @@
+# 二进制资源避免被行尾转换破坏
+*.png binary
+*.ico binary
+*.icns binary
+*.ttf binary
+*.woff binary
+*.woff2 binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.pdf binary
+
+# 锁文件由工具生成， review 时可折叠
+Cargo.lock linguist-generated=true
+pnpm-lock.yaml linguist-generated=true -diff

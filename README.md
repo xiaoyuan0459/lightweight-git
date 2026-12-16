@@ -1,5 +1,9 @@
 # Rebased Lite
 
+[![CI](https://github.com/xiaoyuan0459/lightweight-git/actions/workflows/ci.yml/badge.svg)](https://github.com/xiaoyuan0459/lightweight-git/actions/workflows/ci.yml)
+[![Release](https://github.com/xiaoyuan0459/lightweight-git/actions/workflows/release.yml/badge.svg)](https://github.com/xiaoyuan0459/lightweight-git/actions/workflows/release.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
+
 Standalone lightweight Git desktop client built with Tauri 2, Vue 3, TypeScript, and Rust.
 It preserves the classic 3-pane Rebased Git workflow while keeping only the focused repository active by default so 20-repo workspaces stay within the 200 MiB memory budget.
 
@@ -21,6 +25,10 @@ Repository: <https://github.com/xiaoyuan0459/lightweight-git>
 - `src/`: Vue 3 + TypeScript + Vite UI (`stores/` split into `state`, `tabs`, `workspace`, `plans`).
 - `tests/`: Vue store integration tests (`appStore.test.ts`), frontend unit tests (`utils.test.ts`), and 23 real-Git IPC E2E scenarios (`desktop.e2e.mjs`).
 - `scripts/`: Icon generator (`generate-icons.mjs`), 20-repo benchmark fixture generator (`generate-fixture.mjs`), and cross-platform memory benchmark runner (`measure-memory.mjs`).
+
+## Downloads
+
+Prebuilt Windows (NSIS / MSI), macOS (DMG) and Linux (DEB / AppImage) installers are available on the [Releases page](https://github.com/xiaoyuan0459/lightweight-git/releases). A portable binary is also attached to each release build.
 
 ## Prerequisites
 
@@ -61,6 +69,13 @@ node scripts/generate-fixture.mjs --profile full --out .bench-fixture
 node scripts/measure-memory.mjs --bin target/release/rebased-lite.exe --mode 20-repos --repos-file .bench-fixture/repos.txt --visit-all --settle 60 --duration 120 --rounds 5 --out .bench-output
 ```
 
+## Documentation & Community
+
+- [Requirements and engineering notes](docs/README.md) (Chinese): scope, delivery stages and verification protocols.
+- [Contributing guide](CONTRIBUTING.md) and [Code of conduct](CODE_OF_CONDUCT.md).
+- [Security policy](SECURITY.md): please report vulnerabilities privately.
+- [Changelog](CHANGELOG.md) and [release notes](https://github.com/xiaoyuan0459/lightweight-git/releases).
+
 ## License
 
-Licensed under the [Apache License 2.0](LICENSE).
+Licensed under the [Apache License 2.0](LICENSE). Bundled Inter and JetBrains Mono fonts are distributed under the SIL Open Font License 1.1; see the `OFL.txt` files next to each font family in `src/assets/fonts/`.

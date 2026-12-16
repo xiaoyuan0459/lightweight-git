@@ -1,0 +1,66 @@
+name: 缺陷报告
+description: 报告可复现的问题、崩溃或功能异常
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交前请先搜索现有 Issue。安全问题请使用私密渠道，参见 SECURITY.md。
+  - type: input
+    id: version
+    attributes:
+      label: 应用版本
+      description: 例如 0.1.0，可在安装包名或设置中查看
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: 操作系统
+      options:
+        - Windows
+        - macOS
+        - Linux
+        - 其他
+    validations:
+      required: true
+  - type: input
+    id: git-version
+    attributes:
+      label: 系统 Git 版本
+      description: git --version 的输出，如不涉及 Git 行为可留空
+    validations:
+      required: false
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 从打开应用到问题出现的完整操作，涉及多仓库时请说明仓库数量与状态
+      placeholder: |
+        1. 打开两个仓库并聚焦 A
+        2. 勾选某文件的部分代码块
+        3. 切到 B 再切回 A
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际行为
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望行为
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志或截图
+      description: 请脱敏仓库路径、分支名和凭据信息
+      render: shell
+    validations:
+      required: false

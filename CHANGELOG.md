@@ -2,6 +2,18 @@
 
 All notable changes to **Rebased Lite** are documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- Open-source project infrastructure: CI across Windows/macOS/Linux, a tag-driven release workflow that creates and populates GitHub Releases, issue/PR templates, contributing and security policies, a code of conduct, and CODEOWNERS.
+- Font license files for the bundled Inter and JetBrains Mono families.
+
+### Changed
+
+- Refreshed the desktop interface with custom window chrome, theme-aware backgrounds, Reka UI primitives, local fonts, syntax highlighting, and a compact file tree.
+- Frontend unit suite extended to 15 Node tests (from 13 in 0.1.0).
+
 ## [0.1.0] - 2026-12-15
 
 Initial public standalone release of Rebased Lite (Tauri 2 + Vue 3 + TypeScript + Rust).
