@@ -511,3 +511,48 @@ test("a late commit result does not clear drafts after a branch change", async (
   assert.equal(store.state.commitMessage, "draft in feature");
   assert.equal(savedDrafts.get("wt1:feature")?.message, "draft in feature");
 });
+
+test("completing an older plan keeps the newer plan's running status", async () => {
+  const resolve = new Map<string, (value: unknown) => void>();
+  const { handlers } = makeDefaultHandlers({
+    execute_plan: (args) => new Promise((done) => resolve.set(String(args.planId), done)),
+  });
+  mockIPC((cmd, args = {}) => handlers[cmd]?.(args as Record<string, unknown>) ?? null, { shouldMockEvents: true });
+  await store.focusRepository("wt-a");
+  store.state.modal = { kind: "operationPreview" };
+  const a = store.confirmAndExecutePlan("plan-a");
+  store.state.modal = { kind: "none" };
+  await store.focusRepository("wt-b");
+  store.state.modal = { kind: "operationPreview" };
+  const b = store.confirmAndExecutePlan("plan-b");
+
+  let labelWhileBRunning;
+  try {
+    resolve.get("plan-a")!({ stage: "commit_done", commitOutcome: { shortHead: "a123456" }, batchItems: [] });
+    await a;
+    labelWhileBRunning = store.state.activeTaskLabel;
+  } finally {
+    resolve.get("plan-b")!({ stage: "commit_done", commitOutcome: { shortHead: "b123456" }, batchItems: [] });
+    await b;
+  }
+  assert.ok(labelWhileBRunning);
+  assert.equal(store.state.activeTaskLabel, null);
+});
+
+test("a late failure does not replace another worktree's error", async () => {
+  let fail!: (error: Error) => void;
+  const { handlers } = makeDefaultHandlers({
+    execute_plan: () => new Promise((_resolve, reject) => { fail = reject; }),
+  });
+  mockIPC((cmd, args = {}) => handlers[cmd]?.(args as Record<string, unknown>) ?? null, { shouldMockEvents: true });
+  await store.focusRepository("wt-a");
+  store.state.modal = { kind: "operationPreview" };
+  const a = store.confirmAndExecutePlan("plan-a");
+  store.state.modal = { kind: "none" };
+  await store.focusRepository("wt-b");
+  store.state.bannerError = "B's existing error";
+  fail(new Error("A's delayed failure"));
+  await a;
+  assert.equal(store.state.activeWorktreeId, "wt-b");
+  assert.equal(store.state.bannerError, "B's existing error");
+});

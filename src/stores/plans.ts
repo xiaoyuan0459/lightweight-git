@@ -5,6 +5,7 @@ import { effectiveCommitMode, extractMessage, setError, state, type ModalState }
 import { clearDraftDirty, markDraftDirty, persistCurrentViewState, persistDraftNow, refreshActiveRepo } from "./workspace";
 
 let modalSeq = 0;
+let executionSeq = 0;
 
 async function runNoticeAction(fn: (wtId: string) => Promise<string | null>, refresh = true) {
   const wtId = state.activeWorktreeId;
@@ -109,20 +110,25 @@ export async function openBatchWritePreview(mode: "checkout" | "commit" | "push"
 }
 
 export async function confirmAndExecutePlan(planId: string) {
+  const execution = ++executionSeq;
+  const isLatest = () => execution === executionSeq;
   const originModal = state.modal;
   const worktreeId = originModal.plan?.worktreeId ?? state.activeWorktreeId;
   const viewGen = state.viewGen;
   const branch = state.status?.branchHead ?? null;
   const sameView = () => state.activeWorktreeId === worktreeId && state.viewGen === viewGen
     && (state.status?.branchHead ?? null) === branch;
-  const sameModal = () => sameView() && state.modal === originModal;
+  const sameModal = () => isLatest() && sameView() && state.modal === originModal;
+  state.activeTaskId = null;
   state.activeTaskLabel = "正在执行操作...";
   try {
     if (state.modal.kind === "batchFetch") state.modal.batchRunning = true;
     const res = await api.executePlan(planId, (evt) => {
+      if (!isLatest()) return;
       state.activeTaskId = evt.taskId;
       if (sameModal() && state.modal.kind === "batchFetch" && evt.batchItems.length > 0) state.modal.batchOutcomes = evt.batchItems;
     });
+    if (!isLatest()) return;
     if (res.commitOutcome) {
       if (!sameModal() || !worktreeId) {
         state.bannerNotice = `原工作区的本地提交 ${res.commitOutcome.shortHead} 已完成；未推送`;
@@ -144,6 +150,7 @@ export async function confirmAndExecutePlan(planId: string) {
       return;
     }
     if (res.pushOutcome || res.updateOutcome) {
+      if (!sameView()) return;
       state.bannerNotice = res.pushOutcome?.summary ?? res.updateOutcome?.summary ?? "";
       if (sameModal()) { state.modal = { kind: "none" }; await refreshActiveRepo(); }
       return;
@@ -152,15 +159,20 @@ export async function confirmAndExecutePlan(planId: string) {
       state.modal.batchRunning = false; state.modal.batchOutcomes = res.batchItems;
       for (const it of res.batchItems) if (it.status === "succeeded") {
         await api.refreshSnapshot(it.worktreeId, false);
+        if (!isLatest()) return;
         if (it.worktreeId === state.activeWorktreeId) await refreshActiveRepo();
       }
-      state.repositories = await api.listRepositories();
+      const repos = await api.listRepositories();
+      if (isLatest()) state.repositories = repos;
     }
   } catch (err) {
+    if (!isLatest() || !sameView()) return;
     if (sameModal() && state.modal.kind === "batchFetch") state.modal.batchRunning = false;
     if (sameModal() && state.modal.kind === "operationPreview") {
       state.modal.errorText = extractMessage(err);
       state.modal.errorCode = err && typeof err === "object" && "code" in err ? String((err as { code?: string }).code ?? "") : null;
     } else setError(err);
-  } finally { state.activeTaskId = null; state.activeTaskLabel = null; }
+  } finally {
+    if (isLatest()) { state.activeTaskId = null; state.activeTaskLabel = null; }
+  }
 }

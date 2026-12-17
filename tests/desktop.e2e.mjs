@@ -577,6 +577,53 @@ await scenario("Git LFS inspect, list, fetch, pull, prune, and untrusted guard",
   await assert.rejects(() => api.lfsPull(id));
 });
 
+await scenario("shelving a replaced tracked file rejects before touching descendants", async ({id,dir,git,write,read})=>{
+  fs.appendFileSync(path.join(dir,".git/info/exclude"),"\nignored-local.txt\n");
+  git("rm","b");
+  fs.mkdirSync(path.join(dir,"b"));
+  write("b/child","untracked content\n");
+  write("b/ignored-local.txt","ignored content\n");
+  assert.equal(git("check-ignore","b/ignored-local.txt"),"b/ignored-local.txt");
+  const status=git("status","--porcelain");
+  for (const paths of [["b"],["b","b/"]]) {
+    await assert.rejects(api.shelveChanges(id,"must not consume descendants",paths),/文件与目录路径冲突/);
+    assert.equal(read("b/child"),"untracked content\n");
+    assert.equal(read("b/ignored-local.txt"),"ignored content\n");
+    assert.equal(git("status","--porcelain"),status);
+    assert.equal((await api.listShelves(id)).length,0);
+  }
+});
+
+await scenario("shelving a replaced directory rejects without touching the replacement file", async ({id,dir,git,write,read})=>{
+  fs.mkdirSync(path.join(dir,"nested"));
+  write("nested/old.txt","tracked child\n");
+  git("add","nested/old.txt");
+  git("commit","-m","directory fixture");
+  git("rm","nested/old.txt");
+  write("nested","replacement file\n");
+  const status=git("status","--porcelain");
+  await assert.rejects(api.shelveChanges(id,"must not consume the replacement",["nested/old.txt","nested"]),/文件与目录路径冲突/);
+  assert.equal(read("nested"),"replacement file\n");
+  assert.equal(git("status","--porcelain"),status);
+  assert.equal((await api.listShelves(id)).length,0);
+});
+
+await scenario("shelving only an untracked child leaves the directory's other contents alone", async ({id,dir,git,write,read})=>{
+  fs.appendFileSync(path.join(dir,".git/info/exclude"),"\nignored-local.txt\n");
+  git("rm","b");
+  fs.mkdirSync(path.join(dir,"b"));
+  write("b/child","selected child\n");
+  write("b/ignored-local.txt","ignored sibling\n");
+  const shelf=await api.shelveChanges(id,"selected child only",["b/child"]);
+  assert.equal(fs.existsSync(path.join(dir,"b/child")),false);
+  assert.equal(read("b/ignored-local.txt"),"ignored sibling\n");
+  assert.equal(git("diff","--cached","--name-status"),"D\tb");
+  await api.unshelve(id,shelf.id,true);
+  assert.equal(read("b/child"),"selected child\n");
+  assert.equal(read("b/ignored-local.txt"),"ignored sibling\n");
+  assert.equal(git("diff","--cached","--name-status"),"D\tb");
+});
+
 io.close();
 process.stdin.unref();
 assert.equal(count,0,"failed scenarios");

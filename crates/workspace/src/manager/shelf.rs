@@ -11,6 +11,25 @@ fn invalid(message: impl Into<String>) -> GitError {
     GitError::Validation { message: message.into() }
 }
 
+// Git restore can recursively replace a directory occupying a tracked file's
+// path, even when its children were not selected or are ignored by Git.
+fn check_shelve_path_shapes(root: &Path, tracked: &[String]) -> GitResult<()> {
+    for path in tracked {
+        let abs = safe_join_repo_path(root, path)?;
+        let conflict = || invalid(format!("无法搁置 {path}：文件与目录路径冲突；请先分开处理，未修改工作区"));
+        for candidate in abs.ancestors().take_while(|candidate| *candidate != root) {
+            let should_be_dir = candidate != abs.as_path();
+            match fs::symlink_metadata(candidate) {
+                Ok(meta) if meta.is_dir() != should_be_dir => return Err(conflict()),
+                Err(e) if e.kind() == io::ErrorKind::NotADirectory => return Err(conflict()),
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
 fn patch(r: &GitRunner, id: &RepoIdentity, paths: &[String], cached: bool) -> GitResult<String> {
     if paths.is_empty() {
         return Ok(String::new());
@@ -265,6 +284,7 @@ impl WorkspaceManager {
                     }
                 }
                 let tracked = tracked.into_iter().collect::<Vec<_>>();
+                check_shelve_path_shapes(root, &tracked)?;
                 let all = tracked.iter().chain(untracked.iter()).cloned().collect::<Vec<_>>();
                 let fp = capture_fingerprint(&r, &id, &all)?;
                 let mut blobs = Vec::new();
@@ -325,9 +345,12 @@ impl WorkspaceManager {
                 let entry = storage
                     .create_layered_shelf(&id.worktree_id, &title, &working, Some(&staged), &blobs, &all)
                     .map_err(|e| invalid(e.to_string()))?;
-                if let Err(reason) = verify_fingerprint(&r, &id, &fp) {
+                let ready = verify_fingerprint(&r, &id, &fp)
+                    .map_err(|reason| GitError::StalePlan { reason })
+                    .and_then(|()| check_shelve_path_shapes(root, &tracked));
+                if let Err(error) = ready {
                     let _ = storage.delete_shelf(&id.worktree_id, &entry.id);
-                    return Err(GitError::StalePlan { reason });
+                    return Err(error);
                 }
                 if !in_head.is_empty() {
                     let mut args = vec!["restore", "--source=HEAD", "--staged", "--worktree", "--"];
