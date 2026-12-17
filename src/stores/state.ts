@@ -42,7 +42,7 @@ export interface ModalState {
     | "worktrees" | "confirmClearStash" | "applyPatch" | "importPatchShelf" | "changelistModal"
     | "renameShelf";
   plan?: OperationPlanSummary | null;
-  pushPending?: { preview: PushPreview | null; newCommitOid: string; setUpstream: boolean; pushError?: string | null } | null;
+  pushPending?: { worktreeId: string; viewGen: number; branch: string | null; preview: PushPreview | null; newCommitOid: string; setUpstream: boolean; pushError?: string | null } | null;
   batchOutcomes?: BatchItemOutcome[];
   batchRunning?: boolean;
   batchWriteMode?: "checkout" | "commit" | "push";

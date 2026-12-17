@@ -667,3 +667,79 @@ async fn log_cache_bytes_tracks_session_and_focus_stays_on_chosen_repo_after_sna
     mgr.focus_repo(&ids[1]).unwrap();
     assert_eq!(mgr.get_diagnostics().unwrap().log_cache_bytes, 0);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn shelf_round_trip_preserves_untracked_executable_mode() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = TempDir::new().unwrap();
+    let cfg = temp.path().join("empty.gitconfig");
+    fs::write(&cfg, "").unwrap();
+    let runner = test_runner(&cfg);
+    let storage = Storage::open(&temp.path().join("state.sqlite3")).unwrap();
+    let mgr = WorkspaceManager::new(storage, runner.clone(), Arc::new(|_, _| {})).unwrap();
+    let dir = temp.path().join("repo");
+    create_sample_repo(&runner, &dir, "base");
+    let wt = mgr.add_repository(&dir, true).unwrap().worktree_id;
+    let script = dir.join("run.sh");
+    fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o751)).unwrap();
+
+    let shelf = mgr.shelve_changes(&wt, "script".into(), vec!["run.sh".into()]).await.unwrap();
+    assert!(!script.exists());
+    mgr.unshelve(&wt, &shelf.id, true).await.unwrap();
+
+    assert_eq!(fs::read_to_string(&script).unwrap(), "#!/bin/sh\nexit 0\n");
+    assert_eq!(script.metadata().unwrap().permissions().mode() & 0o777, 0o751);
+    assert!(mgr.list_shelves(&wt).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn shelf_restore_rolls_back_index_and_worktree_and_can_retry() {
+    let temp = TempDir::new().unwrap();
+    let cfg = temp.path().join("empty.gitconfig");
+    fs::write(&cfg, "").unwrap();
+    let runner = test_runner(&cfg);
+    let storage = Storage::open(&temp.path().join("state.sqlite3")).unwrap();
+    let mgr = WorkspaceManager::new(storage, runner.clone(), Arc::new(|_, _| {})).unwrap();
+    let dir = temp.path().join("repo");
+    create_sample_repo(&runner, &dir, "base");
+    let wt = mgr.add_repository(&dir, true).unwrap().worktree_id;
+    let readme = dir.join("readme.txt");
+    let cached = || runner.run_read(&dir, &["show", ":readme.txt"], false, None).unwrap().stdout;
+    fs::write(&readme, "staged\n").unwrap();
+    runner.write(&dir, &["add", "readme.txt"]).unwrap();
+    fs::write(&readme, "working\n").unwrap();
+    fs::create_dir(dir.join("z-dir")).unwrap();
+    fs::create_dir(dir.join("aa-dir")).unwrap();
+    fs::write(dir.join("aa-dir/a.txt"), "restored before the error").unwrap();
+    fs::write(dir.join("z-dir/b.txt"), "blocked file").unwrap();
+    let shelf = mgr
+        .shelve_changes(
+            &wt,
+            "two layers".into(),
+            vec!["readme.txt".into(), "aa-dir/".into(), "z-dir/".into()],
+        )
+        .await
+        .unwrap();
+
+    fs::remove_dir(dir.join("aa-dir")).unwrap();
+    fs::remove_dir(dir.join("z-dir")).unwrap();
+    fs::write(dir.join("z-dir"), "unrelated blocker").unwrap();
+    let err = mgr.unshelve(&wt, &shelf.id, true).await.unwrap_err();
+    assert!(err.to_string().contains("已撤销已完成的步骤"), "{err}");
+    assert_eq!(cached(), b"base\n");
+    assert_eq!(fs::read(&readme).unwrap(), b"base\n");
+    assert_eq!(fs::read(dir.join("z-dir")).unwrap(), b"unrelated blocker");
+    assert!(!dir.join("aa-dir").exists());
+    assert_eq!(mgr.list_shelves(&wt).unwrap().len(), 1);
+
+    fs::remove_file(dir.join("z-dir")).unwrap();
+    mgr.unshelve(&wt, &shelf.id, true).await.unwrap();
+    assert_eq!(cached(), b"staged\n");
+    assert_eq!(fs::read(&readme).unwrap(), b"working\n");
+    assert_eq!(fs::read(dir.join("aa-dir/a.txt")).unwrap(), b"restored before the error");
+    assert_eq!(fs::read(dir.join("z-dir/b.txt")).unwrap(), b"blocked file");
+    assert!(mgr.list_shelves(&wt).unwrap().is_empty());
+}

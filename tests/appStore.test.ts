@@ -462,3 +462,52 @@ test("toggleLiveWatchWithPrompt opens watchLimit modal with candidates and openC
   assert.equal(tab.diffs.length, 100);
   assert.equal(tab.truncatedTargetCount, 5);
 });
+
+test("a late commit result does not clear a different worktree's saved draft", async () => {
+  let finish!: (value: unknown) => void;
+  const pending = new Promise((resolve) => { finish = resolve; });
+  const { handlers, savedDrafts } = makeDefaultHandlers({ execute_plan: () => pending });
+  mockIPC((cmd, args = {}) => handlers[cmd]?.(args as Record<string, unknown>) ?? null, { shouldMockEvents: true });
+  await store.focusRepository("wt1");
+  store.state.commitMessage = "commit in A";
+  store.state.modal = { kind: "operationPreview" };
+
+  const executing = store.confirmAndExecutePlan("plan-A");
+  store.state.modal = { kind: "none" };
+  await store.focusRepository("wt2");
+  store.state.commitMessage = "draft in B";
+  store.state.checkedFiles = { "keep.txt": true };
+  store.markDraftDirty();
+  await store.persistDraftNow();
+  finish({ stage: "commit_done_push_failed", commitOutcome: { shortHead: "abc1234" }, batchItems: [] });
+  await executing;
+
+  assert.equal(store.state.activeWorktreeId, "wt2");
+  assert.equal(store.state.commitMessage, "draft in B");
+  assert.equal(savedDrafts.get("wt2:main")?.message, "draft in B");
+  assert.deepEqual(store.state.checkedFiles, { "keep.txt": true });
+  assert.equal(store.state.modal.kind, "none");
+});
+
+test("a late commit result does not clear drafts after a branch change", async () => {
+  let finish!: (value: unknown) => void;
+  const pending = new Promise((resolve) => { finish = resolve; });
+  const { handlers, savedDrafts } = makeDefaultHandlers({ execute_plan: () => pending });
+  const readStatus = handlers.read_status;
+  let branch = "main";
+  handlers.read_status = (args) => ({ ...(readStatus(args) as object), branchHead: branch });
+  mockIPC((cmd, args = {}) => handlers[cmd]?.(args as Record<string, unknown>) ?? null, { shouldMockEvents: true });
+  await store.focusRepository("wt1");
+  store.state.commitMessage = "commit in main";
+  store.state.modal = { kind: "operationPreview" };
+  const executing = store.confirmAndExecutePlan("plan-main");
+  branch = "feature";
+  await store.refreshActiveRepo();
+  store.state.commitMessage = "draft in feature";
+  await store.persistDraftNow();
+  finish({ stage: "commit_done", commitOutcome: { shortHead: "abc1234" }, batchItems: [] });
+  await executing;
+
+  assert.equal(store.state.commitMessage, "draft in feature");
+  assert.equal(savedDrafts.get("wt1:feature")?.message, "draft in feature");
+});

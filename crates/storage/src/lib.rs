@@ -161,6 +161,8 @@ pub struct CommitMessageHistoryEntry {
 pub struct ShelvedUntrackedFile {
     pub path: String,
     pub content_hex: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unix_mode: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

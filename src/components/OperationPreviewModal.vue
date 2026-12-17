@@ -95,22 +95,31 @@ const trustAndContinue = (wtId: string | null) => wtId && runModalAction(async (
   await api.trustRepository(wtId, true); state.repositories = await api.listRepositories();
   if (state.modal.plan) state.modal.plan.trusted = true;
 });
-const executePendingPush = () => state.modal.pushPending?.preview && state.activeWorktreeId && runModalAction(async () => {
-  const p = state.modal.pushPending!;
-  const preview = p.preview!;
+const pendingPushIsCurrent = (p: NonNullable<typeof state.modal.pushPending>) =>
+  p === state.modal.pushPending && state.activeWorktreeId === p.worktreeId && state.viewGen === p.viewGen
+  && (state.status?.branchHead ?? null) === p.branch;
+
+const executePendingPush = () => runModalAction(async () => {
+  const p = state.modal.pushPending;
+  if (!p?.preview || !pendingPushIsCurrent(p)) throw new Error("工作区已切换，请重新打开推送预览");
+  const preview = p.preview;
   const plan = await api.planPush({
-    worktreeId: state.activeWorktreeId!,
+    worktreeId: p.worktreeId,
     remote: preview.remote,
     localBranch: preview.localBranch,
     setUpstream: p.setUpstream,
     expectedRemoteOid: preview.expectedRemoteOid,
   });
-  if (plan.pushPreview && plan.pushPreview.headOid !== preview.headOid) {
+  if (!pendingPushIsCurrent(p) || plan.pushPreview?.headOid !== preview.headOid) {
     throw new Error("本地分支 HEAD 已变化，请重新打开推送预览后再推送");
   }
   await confirmAndExecutePlan(plan.planId);
 });
-const retryPendingPushPreview = () => { void openPushPreview(); };
+const retryPendingPushPreview = () => runModalAction(async () => {
+  const p = state.modal.pushPending;
+  if (!p || !pendingPushIsCurrent(p)) throw new Error("工作区已切换，请重新打开推送预览");
+  await openPushPreview();
+});
 
 function retryFailedBatch() {
   const ids = (state.modal.batchOutcomes ?? []).filter((o) => o.canRetry).map((o) => o.worktreeId);

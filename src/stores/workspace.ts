@@ -288,9 +288,16 @@ export function schedulePersistDraft() {
 export async function persistDraftNow() {
   if (draftTimer) { clearTimeout(draftTimer); draftTimer = null; }
   const branch = activeDraftBranch ?? state.status?.branchHead;
-  if (state.activeWorktreeId && branch) {
-    await api.saveDraft(state.activeWorktreeId, branch, state.commitMessage, state.amendMode);
-    draftDirty = false;
+  const worktreeId = state.activeWorktreeId;
+  const viewGen = state.viewGen;
+  const { commitMessage, amendMode } = state;
+  if (worktreeId && branch) {
+    await api.saveDraft(worktreeId, branch, commitMessage, amendMode);
+    if (state.activeWorktreeId === worktreeId && state.viewGen === viewGen
+      && (activeDraftBranch ?? state.status?.branchHead) === branch
+      && state.commitMessage === commitMessage && state.amendMode === amendMode) {
+      draftDirty = false;
+    }
   }
 }
 
@@ -306,7 +313,7 @@ export async function persistCurrentViewState() {
     checkedPaths, checkedLines: state.checkedLines, checkedFingerprint: state.status ? computeStatusSignature(state.status) : null,
     commitModeOverride: state.commitModeOverrides[state.activeWorktreeId] ?? null, paneLeftPct: state.paneLeftPct, paneRightPct: state.paneRightPct,
   };
-  try { await api.saveViewState(state.activeWorktreeId, vs); await persistDraftNow(); } catch { /* best-effort */ }
+  try { await Promise.all([api.saveViewState(state.activeWorktreeId, vs), persistDraftNow()]); } catch { /* best-effort */ }
 }
 
 export async function refreshCherryPickedHighlights() {

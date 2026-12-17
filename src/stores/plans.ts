@@ -109,32 +109,46 @@ export async function openBatchWritePreview(mode: "checkout" | "commit" | "push"
 }
 
 export async function confirmAndExecutePlan(planId: string) {
+  const originModal = state.modal;
+  const worktreeId = originModal.plan?.worktreeId ?? state.activeWorktreeId;
+  const viewGen = state.viewGen;
+  const branch = state.status?.branchHead ?? null;
+  const sameView = () => state.activeWorktreeId === worktreeId && state.viewGen === viewGen
+    && (state.status?.branchHead ?? null) === branch;
+  const sameModal = () => sameView() && state.modal === originModal;
   state.activeTaskLabel = "正在执行操作...";
   try {
     if (state.modal.kind === "batchFetch") state.modal.batchRunning = true;
     const res = await api.executePlan(planId, (evt) => {
       state.activeTaskId = evt.taskId;
-      if (state.modal.kind === "batchFetch" && evt.batchItems.length > 0) state.modal.batchOutcomes = evt.batchItems;
+      if (sameModal() && state.modal.kind === "batchFetch" && evt.batchItems.length > 0) state.modal.batchOutcomes = evt.batchItems;
     });
     if (res.commitOutcome) {
+      if (!sameModal() || !worktreeId) {
+        state.bannerNotice = `原工作区的本地提交 ${res.commitOutcome.shortHead} 已完成；未推送`;
+        return;
+      }
       Object.assign(state, { commitMessage: "", amendMode: false, savedNonAmendDraft: null, checkedFiles: {}, checkedHunks: {}, checkedLines: {} });
       clearDraftDirty();
-      await persistCurrentViewState(); await refreshActiveRepo();
+      await persistCurrentViewState();
+      if (sameModal()) await refreshActiveRepo();
+      if (!sameModal()) return;
       if (res.stage === "commit_done_ready_push" && res.pushPendingAfterCommit) {
-        state.modal = { kind: "pushPending", pushPending: { preview: res.pushPendingAfterCommit, newCommitOid: res.commitOutcome.shortHead, setUpstream: !res.pushPendingAfterCommit.hasUpstream, pushError: null } };
+        state.modal = { kind: "pushPending", pushPending: { worktreeId, viewGen, branch, preview: res.pushPendingAfterCommit, newCommitOid: res.commitOutcome.shortHead, setUpstream: !res.pushPendingAfterCommit.hasUpstream, pushError: null } };
       } else if (res.stage === "commit_done_push_failed") {
         const msg = res.error ?? "推送准备失败，请检查远端配置后单独重试推送";
         state.bannerNotice = `本地提交 ${res.commitOutcome.shortHead} 已完成（不会重复提交）`;
         state.bannerError = msg;
-        state.modal = { kind: "pushPending", pushPending: { preview: null, newCommitOid: res.commitOutcome.shortHead, setUpstream: true, pushError: msg } };
+        state.modal = { kind: "pushPending", pushPending: { worktreeId, viewGen, branch, preview: null, newCommitOid: res.commitOutcome.shortHead, setUpstream: true, pushError: msg } };
       } else { state.bannerNotice = `已提交 ${res.commitOutcome.shortHead}`; state.modal = { kind: "none" }; }
       return;
     }
     if (res.pushOutcome || res.updateOutcome) {
       state.bannerNotice = res.pushOutcome?.summary ?? res.updateOutcome?.summary ?? "";
-      state.modal = { kind: "none" }; await refreshActiveRepo(); return;
+      if (sameModal()) { state.modal = { kind: "none" }; await refreshActiveRepo(); }
+      return;
     }
-    if (state.modal.kind === "batchFetch") {
+    if (sameModal() && state.modal.kind === "batchFetch") {
       state.modal.batchRunning = false; state.modal.batchOutcomes = res.batchItems;
       for (const it of res.batchItems) if (it.status === "succeeded") {
         await api.refreshSnapshot(it.worktreeId, false);
@@ -143,8 +157,8 @@ export async function confirmAndExecutePlan(planId: string) {
       state.repositories = await api.listRepositories();
     }
   } catch (err) {
-    if (state.modal.kind === "batchFetch") state.modal.batchRunning = false;
-    if (state.modal.kind === "operationPreview") {
+    if (sameModal() && state.modal.kind === "batchFetch") state.modal.batchRunning = false;
+    if (sameModal() && state.modal.kind === "operationPreview") {
       state.modal.errorText = extractMessage(err);
       state.modal.errorCode = err && typeof err === "object" && "code" in err ? String((err as { code?: string }).code ?? "") : null;
     } else setError(err);
