@@ -60,6 +60,17 @@ pnpm tauri build --no-bundle   # portable binary only
 pnpm tauri build               # binary + OS installers (NSIS/MSI/DMG/DEB/AppImage)
 ```
 
+## Releasing
+
+Releases are tag-driven. Update the version in `package.json`, `Cargo.toml` (`[workspace.package]`), and `src-tauri/tauri.conf.json`, add the matching section to `CHANGELOG.md`, then push a version tag:
+
+```sh
+git tag -a v0.1.0 -m "Rebased Lite 0.1.0"
+git push origin v0.1.0
+```
+
+The `Release Build & Publish` workflow verifies that the tag matches the project version, builds installers on Windows, macOS (arm64 + x64), and Linux, and publishes the GitHub Release with versioned installers, portable binaries, and release notes from `CHANGELOG.md`. Manual `workflow_dispatch` runs build and upload installers as workflow artifacts without publishing a release.
+
 ## Memory Benchmark
 
 Generate the 20-repo full-profile fixture and measure 5-round idle memory (see [docs/m0-windows-baseline.md](docs/m0-windows-baseline.md)):

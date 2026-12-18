@@ -5,6 +5,7 @@ src-tauri/gen/
 *.sqlite3
 *.sqlite3-*
 .bench-output/
+release-assets/
 
 .bench-fixture/
 *.log

@@ -20,10 +20,15 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+env:
+  NODE_VERSION: "22"
+  PNPM_VERSION: "11.0.9"
+
 jobs:
   build-and-test:
     name: Build & Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     permissions:
       contents: read
     strategy:
@@ -46,51 +51,62 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y git-lfs libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils
 
-      - name: Setup Node.js 22
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
-          node-version: 22
+          version: ${{ env.PNPM_VERSION }}
 
-      - name: Enable Corepack and pnpm
-        run: |
-          corepack enable
-          corepack prepare pnpm@11.0.9 --activate
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: ". -> target"
 
       - name: Ensure Rust fmt and clippy components
-        run: |
-          rustup component add rustfmt clippy
+        run: rustup component add rustfmt clippy
 
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Frontend typecheck, tests, and build
-        run: |
-          pnpm typecheck
-          pnpm test
-          pnpm build
+      - name: Frontend typecheck
+        run: pnpm typecheck
 
-      - name: Rust format and clippy checks
-        run: |
-          cargo fmt --all -- --check
-          cargo clippy --workspace --all-targets -- -D warnings
+      - name: Frontend tests
+        run: pnpm test
 
-      - name: Run Rust workspace tests
+      - name: Frontend build
+        run: pnpm build
+
+      - name: Rust format check
+        run: cargo fmt --all -- --check
+
+      - name: Rust clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Rust workspace tests
         run: cargo test --workspace
 
       - name: Build Tauri release binary
+        shell: bash
+        env:
+          BUNDLE_INSTALLERS: ${{ inputs.bundle }}
         run: |
-          if [ "${{ inputs.bundle }}" = "true" ]; then
+          if [ "${BUNDLE_INSTALLERS:-false}" = "true" ]; then
             pnpm tauri build
           else
             pnpm tauri build --no-bundle
           fi
-        shell: bash
 
       - name: Upload build output
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: rebased-lite-${{ matrix.os }}
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 7
           path: |
             target/release/rebased-lite*

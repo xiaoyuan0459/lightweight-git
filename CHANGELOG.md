@@ -4,17 +4,7 @@ All notable changes to **Rebased Lite** are documented in this file.
 
 ## [Unreleased]
 
-### Added
-
-- Open-source project infrastructure: CI across Windows/macOS/Linux, a tag-driven release workflow that creates and populates GitHub Releases, issue/PR templates, contributing and security policies, a code of conduct, and CODEOWNERS.
-- Font license files for the bundled Inter and JetBrains Mono families.
-
-### Changed
-
-- Refreshed the desktop interface with custom window chrome, theme-aware backgrounds, Reka UI primitives, local fonts, syntax highlighting, and a compact file tree.
-- Frontend unit suite extended to 15 Node tests (from 13 in 0.1.0).
-
-## [0.1.0] - 2026-12-15
+## [0.1.0] - 2026-12-18
 
 Initial public standalone release of Rebased Lite (Tauri 2 + Vue 3 + TypeScript + Rust).
 
@@ -33,6 +23,17 @@ Initial public standalone release of Rebased Lite (Tauri 2 + Vue 3 + TypeScript 
   - Merge, Rebase, Interactive Rebase (`pick` / `reword` / `squash` / `fixup` / `drop` + reorder), Cherry-pick, Revert, 3-way Conflict Editor, Tag management, File History, Block History, Blame, and Revision Comparison / Tree Browser.
   - Worktrees (add, lock/unlock, prune, remove), Submodules, Shallow unshallow, Sparse Checkout, `.git/info/exclude`, GPG config, and Git LFS (`ls-files`, `fetch`, `pull`, `prune`, untrusted guard).
 
+### Interface & Tooling
+
+- Refreshed the desktop interface with custom window chrome, theme-aware backgrounds, Reka UI primitives, local fonts, syntax highlighting, and a compact file tree.
+- Frontend unit suite covers 15 Node tests across store integration (`tests/appStore.test.ts`) and utility (`tests/utils.test.ts`) scenarios.
+
+### Release Infrastructure & Community
+
+- GitHub Actions CI (`ci.yml`) runs frontend typecheck, tests and build, Rust `fmt`/`clippy`/workspace tests, and a Tauri release build on Windows, macOS, and Ubuntu, with pnpm and Rust build caches.
+- Tag-driven release workflow (`release.yml`) builds Windows (NSIS / MSI), macOS arm64 + x64 (DMG), and Linux (DEB / RPM / AppImage) packages, stages versioned portable binaries, verifies the tag against `package.json`, `Cargo.toml`, and `tauri.conf.json`, and publishes a GitHub Release with notes extracted from this changelog.
+- Open-source project infrastructure: issue/PR templates, contributing guide, security policy, code of conduct, CODEOWNERS, and font license files for the bundled Inter and JetBrains Mono families.
+
 ### Verification & Acceptance Summary (`0.1.0`)
 
 - **Rust & IPC E2E (`cargo test --workspace`)**:
@@ -40,7 +41,7 @@ Initial public standalone release of Rebased Lite (Tauri 2 + Vue 3 + TypeScript 
   - `storage`: 5 unit/migration tests passed.
   - `workspace`: 10 unit/concurrency tests (including 20-repo × 100-switch stress) passed.
   - `rebased-lite` Tauri IPC E2E (`tests/desktop.e2e.mjs`): 23/23 real-Git IPC scenarios passed.
-- **Frontend (`pnpm typecheck && pnpm test && pnpm build`)**: `vue-tsc --noEmit`, 13/13 Node tests (`tests/appStore.test.ts` + `tests/utils.test.ts`), and `vite build` passed.
+- **Frontend (`pnpm typecheck && pnpm test && pnpm build`)**: `vue-tsc --noEmit`, 15/15 Node tests (`tests/appStore.test.ts` + `tests/utils.test.ts`), and `vite build` passed.
 - **Windows 20-Repo Full Memory Baseline** (Windows 10.0.26300 x64, WebView2 `158.0.4370.61`, `50,000`-commit active repo focused + 19 × `1,000`-commit snapshots, 60s settle + 120s 1 Hz sampling × 5 rounds):
   - All 5 rounds passed (`overallPass = true`), Private Working Set P95: **99.62–119.53 MiB** (≤ 200 MiB target).
 - **Windows Release Artifacts**:
