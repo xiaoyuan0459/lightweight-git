@@ -1,5 +1,6 @@
 import { markRaw } from "vue";
 import { api } from "../api/tauri";
+import { isAuthRequired, promptForGitAuth } from "../api/authPrompt";
 import type { BatchCommitTarget, PathSelection, RebaseAction } from "../api/types";
 import { effectiveCommitMode, extractMessage, setError, state, type ModalState } from "./state";
 import { clearDraftDirty, markDraftDirty, persistCurrentViewState, persistDraftNow, refreshActiveRepo } from "./workspace";
@@ -49,20 +50,32 @@ export const openCommitPreview = (andPush: boolean) => {
   state.bannerError = null;
   return openGuardedModal(async (wtId) => {
     const mode = effectiveCommitMode.value;
-    const plan = await api.planCommit({ worktreeId: wtId, mode, selections: mode === "checkbox" ? buildCheckboxSelections() : [], message: state.commitMessage, amend: state.amendMode, andPush });
-    return { kind: "operationPreview", plan, errorText: null, errorCode: null };
+    const request = { kind: "commit", worktreeId: wtId, mode, selections: mode === "checkbox" ? buildCheckboxSelections() : [], message: state.commitMessage, amend: state.amendMode, andPush };
+    const plan = await api.planRaw(request);
+    return { kind: "operationPreview", plan, planRequest: request, errorText: null, errorCode: null };
   });
 };
 
-export const openUpdateFfPreview = () => openGuardedModal(async (wtId) => ({ kind: "operationPreview", plan: await api.planUpdateFf(wtId), errorText: null }));
+export const openUpdateFfPreview = () => openGuardedModal(async (wtId) => {
+  const request = { kind: "updateFf", worktreeId: wtId };
+  return { kind: "operationPreview", plan: await api.planRaw(request), planRequest: request, errorText: null };
+});
 
 export const openPushPreview = (targetCommitOid?: string | null, forceWithLease = false) => {
   const st = state.status;
   if (!st) return Promise.resolve();
-  return openGuardedModal(async (wtId) => ({
-    kind: "operationPreview", errorText: null,
-    plan: await api.planPush({ worktreeId: wtId, remote: "", localBranch: st.branchHead, setUpstream: !st.upstream, forceWithLease, targetCommitOid: targetCommitOid ?? null }),
-  }));
+  return openGuardedModal(async (wtId) => {
+    const request = {
+      kind: "push",
+      worktreeId: wtId,
+      remote: "",
+      localBranch: st.branchHead,
+      setUpstream: !st.upstream,
+      forceWithLease,
+      targetCommitOid: targetCommitOid ?? null,
+    };
+    return { kind: "operationPreview", errorText: null, planRequest: request, plan: await api.planRaw(request) };
+  });
 };
 
 export const openPushUpToCommitPreview = (oid: string) => openPushPreview(oid, false);
@@ -83,8 +96,8 @@ export const uncommitLatest = () => runNoticeAction(async (wtId) => {
   return `已撤销提交 ${out.previousShortOid}，改动保留在暂存区`;
 });
 
-export const createFixupForCommit = (targetOid: string) => runNoticeAction(async (wtId) => `已创建 fixup 提交 ${await api.createFixupCommit(wtId, targetOid)}`);
-export const quickStashSilently = (paths: string[]) => runNoticeAction(async (wtId) => (await api.stashSave(wtId, "", true, paths)) || "已静默保存到 Git Stash");
+export const createFixupForCommit = (targetOid: string) => runNoticeAction(async (wtId) => `已创建修正提交 (Fixup) ${await api.createFixupCommit(wtId, targetOid)}`);
+export const quickStashSilently = (paths: string[]) => runNoticeAction(async (wtId) => (await api.stashSave(wtId, "", true, paths)) || "已静默保存到储藏 (Stash)");
 export const quickShelveSilently = (paths: string[]) => paths.length === 0 ? Promise.resolve() : runNoticeAction(async (wtId) => `已静默搁置到 ${(await api.shelveChanges(wtId, "", paths)).name}`);
 export const copyPatchToClipboard = (paths: string[]) => runNoticeAction(async (wtId) => { await navigator.clipboard.writeText(await api.createPatch(wtId, paths)); return "已将当前变更补丁复制到剪贴板"; }, false);
 export const openRemoteReviewInBrowser = () => runNoticeAction(async (wtId) => {
@@ -96,16 +109,22 @@ export const openRemoteReviewInBrowser = () => runNoticeAction(async (wtId) => {
 
 export async function openBatchFetchPreview(worktreeIds: string[]) {
   if (worktreeIds.length === 0) return;
-  try { state.modal = { kind: "batchFetch", plan: await api.planBatchFetch(worktreeIds), batchOutcomes: [], batchRunning: false, errorText: null }; }
-  catch (err) { setError(err); }
+  try {
+    const request = { kind: "batchFetch", worktreeIds };
+    state.modal = { kind: "batchFetch", plan: await api.planRaw(request), planRequest: request, batchOutcomes: [], batchRunning: false, errorText: null };
+  } catch (err) { setError(err); }
 }
 
 export async function openBatchWritePreview(mode: "checkout" | "commit" | "push", worktreeIds: string[], params: { branchName?: string; createIfMissing?: boolean; items?: BatchCommitTarget[] }) {
   if (worktreeIds.length === 0 && mode !== "commit") return;
   try {
-    const plan = mode === "checkout" ? await api.planBatchCheckout(worktreeIds, params.branchName ?? "", params.createIfMissing ?? true)
-      : mode === "commit" ? await api.planBatchCommit(params.items ?? []) : await api.planBatchPush(worktreeIds);
-    state.modal = { kind: "batchFetch", plan, batchOutcomes: [], batchRunning: false, batchWriteMode: mode, errorText: null };
+    const request = mode === "checkout"
+      ? { kind: "batchCheckout", worktreeIds, branchName: params.branchName ?? "", createIfMissing: params.createIfMissing ?? true }
+      : mode === "commit"
+        ? { kind: "batchCommit", items: params.items ?? [] }
+        : { kind: "batchPush", worktreeIds };
+    const plan = await api.planRaw(request);
+    state.modal = { kind: "batchFetch", plan, planRequest: request, batchOutcomes: [], batchRunning: false, batchWriteMode: mode, errorText: null };
   } catch (err) { setError(err); }
 }
 
@@ -113,7 +132,7 @@ export async function confirmAndExecutePlan(planId: string) {
   const execution = ++executionSeq;
   const isLatest = () => execution === executionSeq;
   const originModal = state.modal;
-  const worktreeId = originModal.plan?.worktreeId ?? state.activeWorktreeId;
+  const worktreeId = originModal.plan?.worktreeId ?? originModal.pushPending?.worktreeId ?? state.activeWorktreeId;
   const viewGen = state.viewGen;
   const branch = state.status?.branchHead ?? null;
   const sameView = () => state.activeWorktreeId === worktreeId && state.viewGen === viewGen
@@ -121,57 +140,127 @@ export async function confirmAndExecutePlan(planId: string) {
   const sameModal = () => isLatest() && sameView() && state.modal === originModal;
   state.activeTaskId = null;
   state.activeTaskLabel = "正在执行操作...";
-  try {
-    if (state.modal.kind === "batchFetch") state.modal.batchRunning = true;
-    const res = await api.executePlan(planId, (evt) => {
-      if (!isLatest()) return;
-      state.activeTaskId = evt.taskId;
-      if (sameModal() && state.modal.kind === "batchFetch" && evt.batchItems.length > 0) state.modal.batchOutcomes = evt.batchItems;
-    });
-    if (!isLatest()) return;
-    if (res.commitOutcome) {
-      if (!sameModal() || !worktreeId) {
-        state.bannerNotice = `原工作区的本地提交 ${res.commitOutcome.shortHead} 已完成；未推送`;
-        return;
-      }
-      Object.assign(state, { commitMessage: "", amendMode: false, savedNonAmendDraft: null, checkedFiles: {}, checkedHunks: {}, checkedLines: {} });
-      clearDraftDirty();
-      await persistCurrentViewState();
-      if (sameModal()) await refreshActiveRepo();
-      if (!sameModal()) return;
-      if (res.stage === "commit_done_ready_push" && res.pushPendingAfterCommit) {
-        state.modal = { kind: "pushPending", pushPending: { worktreeId, viewGen, branch, preview: res.pushPendingAfterCommit, newCommitOid: res.commitOutcome.shortHead, setUpstream: !res.pushPendingAfterCommit.hasUpstream, pushError: null } };
-      } else if (res.stage === "commit_done_push_failed") {
-        const msg = res.error ?? "推送准备失败，请检查远端配置后单独重试推送";
-        state.bannerNotice = `本地提交 ${res.commitOutcome.shortHead} 已完成（不会重复提交）`;
-        state.bannerError = msg;
-        state.modal = { kind: "pushPending", pushPending: { worktreeId, viewGen, branch, preview: null, newCommitOid: res.commitOutcome.shortHead, setUpstream: true, pushError: msg } };
-      } else { state.bannerNotice = `已提交 ${res.commitOutcome.shortHead}`; state.modal = { kind: "none" }; }
-      return;
-    }
-    if (res.pushOutcome || res.updateOutcome) {
-      if (!sameView()) return;
-      state.bannerNotice = res.pushOutcome?.summary ?? res.updateOutcome?.summary ?? "";
-      if (sameModal()) { state.modal = { kind: "none" }; await refreshActiveRepo(); }
-      return;
-    }
-    if (sameModal() && state.modal.kind === "batchFetch") {
-      state.modal.batchRunning = false; state.modal.batchOutcomes = res.batchItems;
-      for (const it of res.batchItems) if (it.status === "succeeded") {
-        await api.refreshSnapshot(it.worktreeId, false);
-        if (!isLatest()) return;
-        if (it.worktreeId === state.activeWorktreeId) await refreshActiveRepo();
-      }
-      const repos = await api.listRepositories();
-      if (isLatest()) state.repositories = repos;
-    }
-  } catch (err) {
+  let activePlanId = planId;
+  let authRounds = 0;
+
+  const reportPlanError = (err: unknown, codeOverride?: string | null) => {
     if (!isLatest() || !sameView()) return;
     if (sameModal() && state.modal.kind === "batchFetch") state.modal.batchRunning = false;
     if (sameModal() && state.modal.kind === "operationPreview") {
       state.modal.errorText = extractMessage(err);
-      state.modal.errorCode = err && typeof err === "object" && "code" in err ? String((err as { code?: string }).code ?? "") : null;
-    } else setError(err);
+      state.modal.errorCode = codeOverride ?? (err && typeof err === "object" && "code" in err ? String((err as { code?: string }).code ?? "") : null);
+    } else if (sameModal() && state.modal.kind === "pushPending" && state.modal.pushPending) {
+      state.modal.pushPending.pushError = extractMessage(err);
+    } else {
+      setError(err);
+    }
+  };
+
+  try {
+    for (;;) {
+      try {
+        if (state.modal.kind === "batchFetch") state.modal.batchRunning = true;
+        const res = await api.executePlan(activePlanId, (evt) => {
+          if (!isLatest()) return;
+          state.activeTaskId = evt.taskId;
+          if (sameModal() && state.modal.kind === "batchFetch" && evt.batchItems.length > 0) state.modal.batchOutcomes = evt.batchItems;
+        });
+        if (!isLatest()) return;
+        if (res.commitOutcome) {
+          if (!sameModal() || !worktreeId) {
+            state.bannerNotice = `原工作区的本地提交 ${res.commitOutcome.shortHead} 已完成；未推送`;
+            return;
+          }
+          Object.assign(state, { commitMessage: "", amendMode: false, savedNonAmendDraft: null, checkedFiles: {}, checkedHunks: {}, checkedLines: {} });
+          clearDraftDirty();
+          await persistCurrentViewState();
+          if (sameModal()) await refreshActiveRepo();
+          if (!sameModal()) return;
+          if (res.stage === "commit_done_ready_push" && res.pushPendingAfterCommit) {
+            state.modal = { kind: "pushPending", pushPending: { worktreeId, viewGen, branch, preview: res.pushPendingAfterCommit, newCommitOid: res.commitOutcome.shortHead, setUpstream: !res.pushPendingAfterCommit.hasUpstream, pushError: null } };
+          } else if (res.stage === "commit_done_push_failed") {
+            const msg = res.error ?? "推送准备失败，请检查远端配置后单独重试推送";
+            state.bannerNotice = `本地提交 ${res.commitOutcome.shortHead} 已完成（不会重复提交）`;
+            state.bannerError = msg;
+            state.modal = { kind: "pushPending", pushPending: { worktreeId, viewGen, branch, preview: null, newCommitOid: res.commitOutcome.shortHead, setUpstream: true, pushError: msg } };
+          } else { state.bannerNotice = `已提交 ${res.commitOutcome.shortHead}`; state.modal = { kind: "none" }; }
+          return;
+        }
+        if (res.pushOutcome || res.updateOutcome) {
+          if (!sameView()) return;
+          state.bannerNotice = res.pushOutcome?.summary ?? res.updateOutcome?.summary ?? "";
+          if (sameModal()) { state.modal = { kind: "none" }; await refreshActiveRepo(); }
+          return;
+        }
+        if (sameModal() && state.modal.kind === "batchFetch") {
+          state.modal.batchRunning = false; state.modal.batchOutcomes = res.batchItems;
+          const authItem = res.batchItems.find((it) => it.auth);
+          if (authItem?.auth && authRounds < 3 && originModal.planRequest) {
+            authRounds += 1;
+            try {
+              await promptForGitAuth({ code: "AUTH_REQUIRED", message: authItem.message, auth: authItem.auth }, authRounds - 1);
+            } catch {
+              return;
+            }
+            if (!isLatest() || !sameModal()) return;
+            const failedIds = res.batchItems
+              .filter((it) => it.canRetry && (it.status === "failed" || it.status === "unknown"))
+              .map((it) => it.worktreeId);
+            const baseRequest = originModal.planRequest;
+            const retryRequest = Array.isArray(baseRequest.worktreeIds)
+              ? { ...baseRequest, worktreeIds: failedIds }
+              : baseRequest;
+            try {
+              const fresh = await api.planRaw(retryRequest);
+              if (!isLatest() || !sameModal()) return;
+              state.modal.plan = fresh;
+              state.modal.planRequest = retryRequest;
+              state.activeTaskId = null;
+              state.activeTaskLabel = "正在执行操作...";
+              activePlanId = fresh.planId;
+              continue;
+            } catch (planErr) {
+              reportPlanError(planErr);
+              return;
+            }
+          }
+          for (const it of res.batchItems) if (it.status === "succeeded") {
+            await api.refreshSnapshot(it.worktreeId, false);
+            if (!isLatest()) return;
+            if (it.worktreeId === state.activeWorktreeId) await refreshActiveRepo();
+          }
+          const repos = await api.listRepositories();
+          if (isLatest()) state.repositories = repos;
+        }
+        return;
+      } catch (err) {
+        if (isAuthRequired(err) && authRounds < 3 && originModal.planRequest && sameModal()) {
+          authRounds += 1;
+          try {
+            await promptForGitAuth(err, authRounds - 1);
+          } catch (cancelErr) {
+            reportPlanError(cancelErr, "AUTH_REQUIRED");
+            return;
+          }
+          if (!isLatest() || !sameModal()) return;
+          try {
+            const fresh = await api.planRaw(originModal.planRequest);
+            if (!isLatest() || !sameModal()) return;
+            state.modal.plan = fresh;
+            state.activeTaskId = null;
+            state.activeTaskLabel = "正在执行操作...";
+            activePlanId = fresh.planId;
+            continue;
+          } catch (planErr) {
+            reportPlanError(planErr);
+            return;
+          }
+        }
+        throw err;
+      }
+    }
+  } catch (err) {
+    reportPlanError(err);
   } finally {
     if (isLatest()) { state.activeTaskId = null; state.activeTaskLabel = null; }
   }

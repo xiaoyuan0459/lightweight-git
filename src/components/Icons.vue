@@ -54,7 +54,14 @@ export type IconName =
   | "win-min"
   | "win-max"
   | "win-restore"
-  | "win-close";
+  | "win-close"
+  | "edit"
+  | "trash"
+  | "merge"
+  | "rebase"
+  | "compare"
+  | "info"
+  | "copy";
 
 defineProps<{
   name: IconName;
@@ -353,6 +360,46 @@ defineProps<{
     <template v-else-if="name === 'win-close'">
       <rect x="3.75781" y="3.05029" width="13" height="1" transform="rotate(45 3.75781 3.05029)" fill="currentColor" />
       <rect width="13" height="1" transform="matrix(-0.707107 0.707107 0.707107 0.707107 12.2432 3.05029)" fill="currentColor" />
+    </template>
+
+    <template v-else-if="name === 'edit'">
+      <path d="M9.9 3.1a1.4 1.4 0 0 1 2 0l1 1a1.4 1.4 0 0 1 0 2L6 13l-3.2.7.7-3.2 6.4-7.4Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" />
+      <path d="M9.2 3.9l2.9 2.9" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" />
+    </template>
+
+    <template v-else-if="name === 'trash'">
+      <path d="M2.8 4.4h10.4M6.2 4.4V2.9h3.6v1.5M4.3 4.4l.5 8.1c.04.6.54 1.1 1.15 1.1h4.1c.61 0 1.11-.5 1.15-1.1l.5-8.1M6.6 6.8v4.1M9.4 6.8v4.1" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round" />
+    </template>
+
+    <template v-else-if="name === 'merge'">
+      <circle cx="4" cy="3.6" r="1.7" stroke="currentColor" stroke-width="1.15" />
+      <circle cx="4" cy="12.4" r="1.7" stroke="currentColor" stroke-width="1.15" />
+      <circle cx="12" cy="8" r="1.7" stroke="currentColor" stroke-width="1.15" />
+      <path d="M4 5.3v5.4M4 5.3c0 2.4 2.3 2.7 4.3 2.7h2" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" />
+    </template>
+
+    <template v-else-if="name === 'rebase'">
+      <circle cx="3.6" cy="12.2" r="1.5" stroke="currentColor" stroke-width="1.15" />
+      <circle cx="12.4" cy="3.8" r="1.5" stroke="currentColor" stroke-width="1.15" />
+      <path d="M3.6 10.7V6.2c0-1.4 1-2.4 2.4-2.4h2.2M12.4 5.3v4.5c0 1.4-1 2.4-2.4 2.4H7.8" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" />
+      <path d="M8.2 2.4l1.6 1.4-1.6 1.4M7.8 13.6L6.2 12.2l1.6-1.4" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round" />
+    </template>
+
+    <template v-else-if="name === 'info'">
+      <circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.2" />
+      <path d="M8 7.2v4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+      <circle cx="8" cy="4.9" r="0.75" fill="currentColor" />
+    </template>
+
+    <template v-else-if="name === 'copy'">
+      <rect x="5.2" y="5.2" width="8" height="8.2" rx="1.2" stroke="currentColor" stroke-width="1.15" />
+      <path d="M10.4 3.2H3.9C3.3 3.2 2.8 3.7 2.8 4.3v6.5" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" />
+    </template>
+
+    <template v-else-if="name === 'compare'">
+      <rect x="2.2" y="2.6" width="5" height="10.8" rx="1" stroke="currentColor" stroke-width="1.15" />
+      <rect x="8.8" y="2.6" width="5" height="10.8" rx="1" stroke="currentColor" stroke-width="1.15" />
+      <path d="M5.8 8h4.4M8.6 6.4L10.2 8l-1.6 1.6" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round" />
     </template>
   </svg>
 </template>

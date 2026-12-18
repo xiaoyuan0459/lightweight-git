@@ -52,6 +52,15 @@ watch(historyMenuOpen, (open) => { if (open) void loadCommitMessageHistory(); })
 
 // Unresolved conflicts are ALWAYS global (never hidden by changelist filters).
 const conflictChanges = computed(() => (state.status?.entries ?? []).filter((e) => e.isConflict));
+const ONGOING_OP_LABELS: Record<string, string> = {
+  merge: "合并 (Merge)",
+  rebase: "变基 (Rebase)",
+  "rebase-interactive": "交互式变基 (Interactive Rebase)",
+  "cherry-pick": "拣选 (Cherry-pick)",
+  revert: "还原 (Revert)",
+  bisect: "二分查找 (Bisect)",
+};
+const ongoingOpLabel = computed(() => ONGOING_OP_LABELS[state.status?.ongoingOp ?? ""] ?? state.status?.ongoingOp ?? "");
 
 const expandedAll = computed<FileChangeEntry[]>(() => {
   const out: FileChangeEntry[] = [];
@@ -334,6 +343,19 @@ function onMessageKeyDown(event: KeyboardEvent) {
             {{ effectiveCommitMode === "checkbox" ? "勾选" : "暂存" }}
           </button>
         </UiTooltip>
+        <UiTooltip
+          v-if="effectiveCommitMode === 'checkbox' && trackedChanges.some((e) => e.isStaged)"
+          text="已有暂存路径不可勾选，以防混入提交；点击切换到暂存区模式"
+          side="bottom"
+        >
+          <button
+            class="icon-btn sm warn-ico"
+            aria-label="已有暂存路径不可勾选，点击切换到暂存区模式"
+            @click="switchCommitMode('stage', 'workspace')"
+          >
+            <Icons name="alert" :size="14" />
+          </button>
+        </UiTooltip>
         <UiDropdown align="end" :width="216" tooltip="更多操作" tooltip-side="bottom">
           <template #trigger>
             <button class="icon-btn sm" aria-label="更多操作">
@@ -344,7 +366,7 @@ function onMessageKeyDown(event: KeyboardEvent) {
           <DropdownMenuItem class="ui-menu-item" @select="state.groupChangesByTree = !state.groupChangesByTree">
             <span>{{ state.groupChangesByTree ? "平铺展示路径" : "按目录树分组" }}</span>
           </DropdownMenuItem>
-          <DropdownMenuItem class="ui-menu-item" @select="openWorkingCombinedDiff()">打开工作区组合 Diff</DropdownMenuItem>
+          <DropdownMenuItem class="ui-menu-item" @select="openWorkingCombinedDiff()">打开工作区组合差异</DropdownMenuItem>
           <DropdownMenuSeparator class="ui-menu-sep" />
           <DropdownMenuItem class="ui-menu-item" @select="state.modal = { kind: 'shelve', targetPaths: selectedOrActivePaths() }">搁置所选改动…</DropdownMenuItem>
           <DropdownMenuItem class="ui-menu-item" @select="state.modal = { kind: 'stashSave', targetPaths: selectedOrActivePaths() }">储藏所选改动…</DropdownMenuItem>
@@ -367,8 +389,8 @@ function onMessageKeyDown(event: KeyboardEvent) {
           <UiTooltip text="回滚所选改动" side="bottom">
             <button class="icon-btn sm" aria-label="回滚所选改动" @click="state.modal = { kind: 'confirmRevert', targetPaths: selectedOrActivePaths() }"><Icons name="revert" :size="14" /></button>
           </UiTooltip>
-          <UiTooltip text="组合 Diff" side="bottom">
-            <button class="icon-btn sm" aria-label="组合 Diff" @click="openWorkingCombinedDiff"><Icons name="diff" :size="14" /></button>
+          <UiTooltip text="组合差异" side="bottom">
+            <button class="icon-btn sm" aria-label="组合差异" @click="openWorkingCombinedDiff"><Icons name="diff" :size="14" /></button>
           </UiTooltip>
           <UiTooltip text="搁置改动 (Shelve)" side="bottom">
             <button class="icon-btn sm" aria-label="搁置改动" @click="state.modal = { kind: 'shelve', targetPaths: selectedOrActivePaths() }"><Icons name="shelve" :size="14" /></button>
@@ -380,8 +402,8 @@ function onMessageKeyDown(event: KeyboardEvent) {
           <UiTooltip text="变更列表管理" side="bottom">
             <button class="icon-btn sm" :class="{ active: showChangelistStrip }" aria-label="变更列表管理" @click="showChangelistBar = !showChangelistBar"><Icons name="changelist" :size="14" /></button>
           </UiTooltip>
-          <UiTooltip :text="state.groupChangesByTree ? '切换平铺列表' : '按目录分组'" side="bottom">
-            <button class="icon-btn sm" :class="{ active: state.groupChangesByTree }" :aria-label="state.groupChangesByTree ? '切换平铺列表' : '按目录分组'" @click="state.groupChangesByTree = !state.groupChangesByTree"><Icons name="tree" :size="14" /></button>
+          <UiTooltip :text="state.groupChangesByTree ? '当前按目录树分组，点击切换为平铺列表' : '当前平铺显示，点击切换为按目录树分组'" side="bottom">
+            <button class="icon-btn sm" :class="{ active: state.groupChangesByTree }" :aria-label="state.groupChangesByTree ? '切换为平铺列表' : '切换为按目录树分组'" @click="state.groupChangesByTree = !state.groupChangesByTree"><Icons name="tree" :size="14" /></button>
           </UiTooltip>
         </div>
         <div class="tool-group">
@@ -399,19 +421,24 @@ function onMessageKeyDown(event: KeyboardEvent) {
           <option value="all">全部变更列表</option>
           <option v-for="cl in state.changelists" :key="cl.id" :value="cl.id">{{ cl.name }}{{ cl.isDefault ? " (默认)" : "" }}</option>
         </select>
-        <button class="mini-action" @click="state.modal = { kind: 'changelistModal', changelistAction: 'create', changelistName: '' }">+ 列表</button>
-        <button v-if="activeChangelist && !activeChangelist.isDefault" class="mini-action" @click="runChangelistOp((wt) => api.setDefaultChangelist(wt, activeChangelist!.id))">默认</button>
-        <button v-if="activeChangelist" class="mini-action" @click="state.modal = { kind: 'changelistModal', changelistAction: 'rename', changelistId: activeChangelist.id, changelistName: activeChangelist.name }">改名</button>
-        <button v-if="activeChangelist && !activeChangelist.isDefault" class="mini-action danger-mini" @click="runChangelistOp(async (wt) => { await api.deleteChangelist(wt, activeChangelist!.id); activeChangelistId = 'all'; })">删</button>
+        <button class="mini-action" @click="state.modal = { kind: 'changelistModal', changelistAction: 'create', changelistName: '' }">+ 新建列表</button>
+        <button v-if="activeChangelist && !activeChangelist.isDefault" class="mini-action" @click="runChangelistOp((wt) => api.setDefaultChangelist(wt, activeChangelist!.id))">设为默认</button>
+        <button v-if="activeChangelist" class="mini-action" @click="state.modal = { kind: 'changelistModal', changelistAction: 'rename', changelistId: activeChangelist.id, changelistName: activeChangelist.name }">重命名</button>
+        <button v-if="activeChangelist && !activeChangelist.isDefault" class="mini-action danger-mini" @click="runChangelistOp(async (wt) => { await api.deleteChangelist(wt, activeChangelist!.id); activeChangelistId = 'all'; })">删除</button>
       </div>
 
-      <div v-if="activeRepoItem && !activeRepoItem.record.trusted" class="warn-strip">
-        <span>未信任仓库（远端写入与钩子需确认）</span>
+      <div v-if="activeRepoItem && !activeRepoItem.record.trusted" class="warn-strip compact">
+        <span class="note-row">
+          <span>未信任仓库</span>
+          <UiTooltip text="执行远端写入或钩子操作前需要先确认信任该仓库" side="bottom">
+            <span class="info-dot" tabindex="0" aria-label="未信任仓库说明"><Icons name="info" :size="13" /></span>
+          </UiTooltip>
+        </span>
         <button class="link-btn" @click="api.trustRepository(activeRepoItem.record.worktreeId, true).then(refreshActiveRepo)">设为信任</button>
       </div>
 
       <div v-if="state.status?.ongoingOp && state.status.ongoingOp !== 'none'" class="warn-strip">
-        <span>进行中：<strong>{{ state.status.ongoingOp }}</strong></span>
+        <span>进行中：<strong>{{ ongoingOpLabel }}</strong></span>
         <div class="row-gap">
           <button class="mini-action primary-mini" :disabled="conflictChanges.length > 0" @click="state.activeWorktreeId && api.continueOngoingOp(state.activeWorktreeId).then(handleGitOpResult).catch(setError)">继续</button>
           <button v-if="['rebase', 'rebase-interactive', 'cherry-pick'].includes(state.status.ongoingOp)" class="mini-action" @click="state.activeWorktreeId && api.skipOngoingOp(state.activeWorktreeId).then(handleGitOpResult).catch(setError)">跳过</button>
@@ -533,11 +560,6 @@ function onMessageKeyDown(event: KeyboardEvent) {
                 </template>
               </template>
 
-              <div v-if="effectiveCommitMode === 'checkbox' && trackedChanges.some((e) => e.isStaged)" class="warn-strip">
-                <span>已有暂存路径不可勾选，以防混入提交。</span>
-                <button class="link-btn" @click="switchCommitMode('stage', 'workspace')">切暂存模式</button>
-              </div>
-
               <template v-if="effectiveCommitMode === 'stage' && state.includeIgnored">
                 <div class="section-row"><span>已忽略</span><span class="sec-count">{{ ignoredChanges.length }}</span></div>
                 <div v-for="entry in ignoredChanges" :key="`ign:${entry.path}`" class="tree-row file-row">
@@ -557,9 +579,9 @@ function onMessageKeyDown(event: KeyboardEvent) {
               loop
               @escape-key-down="markOverlayDismissed()"
             >
-              <ContextMenuItem class="ui-menu-item" @select="openEntryDiff(ctxTarget.entry, ctxTarget.section)">打开 Diff</ContextMenuItem>
+              <ContextMenuItem class="ui-menu-item" @select="openEntryDiff(ctxTarget.entry, ctxTarget.section)">查看差异</ContextMenuItem>
               <ContextMenuItem class="ui-menu-item" @select="openFileHistoryTab(ctxTarget.entry.path)">查看文件历史</ContextMenuItem>
-              <ContextMenuItem class="ui-menu-item" @select="openBlameTab(ctxTarget.entry.path)">查看 Blame</ContextMenuItem>
+              <ContextMenuItem class="ui-menu-item" @select="openBlameTab(ctxTarget.entry.path)">逐行追溯 (Blame)</ContextMenuItem>
               <ContextMenuItem class="ui-menu-item" @select="copyCtxPath(ctxTarget.entry.path)">复制相对路径</ContextMenuItem>
               <ContextMenuItem class="ui-menu-item" @select="state.activeWorktreeId && api.revealInFileManager(state.activeWorktreeId, ctxTarget.entry.path).catch(setError)">在文件管理器中显示</ContextMenuItem>
               <ContextMenuItem class="ui-menu-item" @select="copyPatchToClipboard([ctxTarget.entry.path])">复制补丁</ContextMenuItem>
@@ -578,9 +600,11 @@ function onMessageKeyDown(event: KeyboardEvent) {
         <div class="amend-row">
           <label class="inline-check">
             <input type="checkbox" :checked="state.amendMode" :disabled="Boolean(state.status?.unborn)" @change="toggleAmend(($event.target as HTMLInputElement).checked)" />
-            <span class="amend-label">修订</span>
-            <span class="muted">Amend</span>
+            <span class="amend-label">修补 (Amend)</span>
           </label>
+          <UiTooltip text="双击上方文件可逐块或逐行选择；Ctrl+Enter 打开提交预览" side="top">
+            <span class="info-dot" tabindex="0" aria-label="提交说明输入提示"><Icons name="info" :size="13" /></span>
+          </UiTooltip>
           <div class="row-gap">
             <UiPopover v-model:open="historyMenuOpen" side="top" align="end" :width="270" tooltip="历史提交说明" tooltip-side="top">
               <template #trigger>
@@ -612,7 +636,7 @@ function onMessageKeyDown(event: KeyboardEvent) {
           ref="messageInputRef"
           v-model="state.commitMessage"
           class="commit-textarea"
-          placeholder="输入提交说明（双击上方文件可逐块或逐行选择）"
+          placeholder="输入提交说明…"
           @input="schedulePersistDraft"
           @compositionstart="isComposing = true"
           @compositionend="isComposing = false"
@@ -637,7 +661,7 @@ function onMessageKeyDown(event: KeyboardEvent) {
       <div class="changes-toolbar">
         <span class="muted toolbar-caption" title="Git 储藏 (refs/stash)">储藏</span>
         <div class="tool-group">
-          <button class="mini-action" @click="quickStashSilently(selectedOrActivePaths())">静默</button>
+          <button class="mini-action" title="不填写说明，直接储藏所选改动" @click="quickStashSilently(selectedOrActivePaths())">快速储藏</button>
           <button v-if="state.stashes.length > 0" class="mini-action danger-mini" @click="state.modal = { kind: 'confirmClearStash' }">清空</button>
           <button class="mini-action primary-mini" @click="state.modal = { kind: 'stashSave', targetPaths: selectedOrActivePaths() }">+ 储藏</button>
         </div>
@@ -652,7 +676,7 @@ function onMessageKeyDown(event: KeyboardEvent) {
             <button class="mini-action danger-mini" @click="runWithRefresh((wt) => api.stashDrop(wt, st.reference))">删除</button>
           </div>
         </div>
-        <div v-if="state.stashes.length === 0" class="empty-section">当前仓库没有 Git Stash 记录</div>
+        <div v-if="state.stashes.length === 0" class="empty-section">当前仓库没有储藏 (Stash) 记录</div>
       </div>
     </template>
 
@@ -660,7 +684,7 @@ function onMessageKeyDown(event: KeyboardEvent) {
       <div class="changes-toolbar">
         <span class="muted toolbar-caption" title="搁置区 (Shelf)">搁置</span>
         <div class="tool-group">
-          <button class="mini-action" @click="quickShelveSilently(selectedOrActivePaths())">静默</button>
+          <button class="mini-action" title="不填写名称，直接搁置所选改动" @click="quickShelveSilently(selectedOrActivePaths())">快速搁置</button>
           <button class="mini-action" @click="state.modal = { kind: 'importPatchShelf' }">导入…</button>
           <button class="mini-action primary-mini" @click="state.modal = { kind: 'shelve', targetPaths: selectedOrActivePaths() }">+ 搁置</button>
         </div>
@@ -673,8 +697,8 @@ function onMessageKeyDown(event: KeyboardEvent) {
             <button class="mini-action" @click="state.activeWorktreeId && api.previewShelf(state.activeWorktreeId, sh.id).then((e) => state.modal = { kind: 'shelfPreview', shelfEntry: e }).catch(setError)">预览</button>
             <button class="mini-action" @click="state.modal = { kind: 'renameShelf', targetShelfId: sh.id, targetShelfName: sh.name }">重命名</button>
             <button class="mini-action" @click="runWithRefresh(async (wt) => { state.bannerNotice = await api.unshelve(wt, sh.id, false); })">恢复</button>
-            <button class="mini-action primary-mini" @click="runWithRefresh(async (wt) => { state.bannerNotice = await api.unshelve(wt, sh.id, true); })">恢复并删</button>
-            <button class="mini-action danger-mini" @click="runWithRefresh((wt) => api.deleteShelf(wt, sh.id))">删</button>
+            <button class="mini-action primary-mini" @click="runWithRefresh(async (wt) => { state.bannerNotice = await api.unshelve(wt, sh.id, true); })">恢复并删除</button>
+            <button class="mini-action danger-mini" @click="runWithRefresh((wt) => api.deleteShelf(wt, sh.id))">删除</button>
           </div>
         </div>
         <div v-if="state.shelves.length === 0" class="empty-section">当前工作树没有搁置记录</div>
@@ -872,6 +896,7 @@ function onMessageKeyDown(event: KeyboardEvent) {
 .warn-strip {
   padding: 6px 10px;
   font-size: 12px;
+  line-height: 1.45;
   background: rgba(228, 173, 95, 0.09);
   border-bottom: 1px solid var(--border-subtle);
   color: var(--status-warning);
@@ -880,6 +905,10 @@ function onMessageKeyDown(event: KeyboardEvent) {
   justify-content: space-between;
   gap: 8px;
 }
+
+.warn-strip.compact { padding: 4px 10px; }
+.warn-ico { color: var(--status-warning); }
+.warn-ico:hover:not(:disabled) { color: var(--status-warning); background: rgba(228, 173, 95, 0.14); }
 
 .ctx-guard {
   flex: 1;

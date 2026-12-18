@@ -27,6 +27,30 @@ button, input, select, textarea {
   outline-offset: -1px;
 }
 
+::selection {
+  background: var(--bg-selected);
+  color: var(--text-strong);
+}
+
+/* Keep dense chrome non-selectable, but allow copying readable content and messages. */
+.banner-text,
+.err-box,
+.warn-box,
+.trust-box,
+.preview-msg,
+.preview-patch,
+.placeholder,
+.auth-message,
+.auth-host,
+.diff-table .code,
+.console-line,
+.commit-message,
+.commit-subject,
+textarea,
+input {
+  user-select: text;
+}
+
 .mono {
   font-family: var(--font-mono);
   font-variant-ligatures: none;
@@ -156,6 +180,17 @@ input[type="radio"]:disabled {
 .btn-ghost:hover:not(:disabled) {
   background: var(--bg-hover);
   border-color: transparent;
+}
+
+.btn.is-active {
+  background: var(--bg-selected-muted);
+  border-color: var(--tab-active-border);
+  color: var(--text-strong);
+}
+
+.btn.is-active:hover:not(:disabled) {
+  background: var(--bg-selected-muted);
+  border-color: var(--tab-active-border);
 }
 
 .btn-danger {
@@ -292,6 +327,8 @@ input[type="radio"]:disabled {
 textarea.input {
   height: auto;
   padding: 6px 8px;
+  resize: vertical;
+  line-height: 1.5;
 }
 
 select.input {
@@ -376,6 +413,32 @@ select.input {
 .field { display: flex; flex-direction: column; gap: 5px; }
 .inline-check { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; }
 
+.info-dot {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--icon-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: help;
+  flex-shrink: 0;
+  transition: color 0.12s ease, background-color 0.12s ease;
+}
+
+.info-dot:hover,
+.info-dot:focus-visible {
+  color: var(--text-strong);
+  background: var(--bg-hover);
+  outline: none;
+}
+
+.note-row { display: flex; align-items: center; gap: 6px; }
+.h-row { display: flex; align-items: center; gap: 5px; }
+
 .warn-box, .trust-box, .err-box {
   padding: 8px 11px;
   border-radius: 7px;
@@ -398,6 +461,9 @@ select.input {
   color: var(--status-danger);
   flex-direction: column;
   align-items: stretch;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 .preview-list {

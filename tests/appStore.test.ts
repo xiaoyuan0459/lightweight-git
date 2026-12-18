@@ -23,6 +23,8 @@ const { clearMocks, mockIPC } = await import("@tauri-apps/api/mocks");
 mockIPC(() => null, { shouldMockEvents: true });
 
 const store = await import("../src/stores/appStore.ts");
+const { api } = await import("../src/api/tauri.ts");
+const { authPrompt, submitGitAuth, cancelGitAuth } = await import("../src/api/authPrompt.ts");
 const { MAX_LOADED_LOG_COMMITS } = await import("../src/utils/workspaceState.ts");
 
 function makeRepoOverview(worktreeId: string, isActive = false, branchHead = "main") {
@@ -555,4 +557,72 @@ test("a late failure does not replace another worktree's error", async () => {
   await a;
   assert.equal(store.state.activeWorktreeId, "wt-b");
   assert.equal(store.state.bannerError, "B's existing error");
+});
+
+
+test("AUTH_REQUIRED opens the Git login prompt, stores credentials, and retries the command", async () => {
+  let fetchCalls = 0;
+  const stored: Array<Record<string, unknown>> = [];
+  mockIPC((cmd, args = {}) => {
+    if (cmd === "fetch_single_repo") {
+      fetchCalls += 1;
+      if (fetchCalls === 1) {
+        throw {
+          code: "AUTH_REQUIRED",
+          message: "需要登录远程仓库 github.com",
+          auth: { host: "github.com", protocol: "https", method: "https" },
+        };
+      }
+      return { remote: "origin", summary: "已从 origin 获取最新引用" };
+    }
+    if (cmd === "set_git_credentials") {
+      stored.push(args as Record<string, unknown>);
+      return null;
+    }
+    return null;
+  }, { shouldMockEvents: true });
+
+  const pending = api.fetchSingleRepo("wt1");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(authPrompt.open, true);
+  assert.equal(authPrompt.host, "github.com");
+  assert.equal(authPrompt.method, "https");
+
+  authPrompt.username = "alice";
+  authPrompt.remember = true;
+  await submitGitAuth("secret-token");
+
+  const result = await pending;
+  assert.equal(fetchCalls, 2);
+  assert.equal(authPrompt.open, false);
+  assert.equal(stored.length, 1);
+  assert.deepEqual(stored[0], {
+    host: "github.com",
+    protocol: "https",
+    username: "alice",
+    password: "secret-token",
+    remember: true,
+  });
+  assert.equal(result.summary, "已从 origin 获取最新引用");
+});
+
+test("AUTH_REQUIRED prompt rejects with the original error when cancelled", async () => {
+  mockIPC((cmd) => {
+    if (cmd === "fetch_single_repo") {
+      throw {
+        code: "AUTH_REQUIRED",
+        message: "需要登录远程仓库 gitlab.com",
+        auth: { host: "gitlab.com", protocol: "https", method: "https" },
+      };
+    }
+    return null;
+  }, { shouldMockEvents: true });
+
+  const pending = api.fetchSingleRepo("wt1");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(authPrompt.open, true);
+  assert.equal(authPrompt.host, "gitlab.com");
+  cancelGitAuth();
+  await assert.rejects(pending, (err: { code?: string }) => err.code === "AUTH_REQUIRED");
+  assert.equal(authPrompt.open, false);
 });

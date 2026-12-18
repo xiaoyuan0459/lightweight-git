@@ -156,6 +156,16 @@ pub struct BatchItemOutcome {
     pub status: BatchItemStatus,
     pub message: String,
     pub can_retry: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<BatchAuthChallenge>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchAuthChallenge {
+    pub host: String,
+    pub protocol: String,
+    pub method: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

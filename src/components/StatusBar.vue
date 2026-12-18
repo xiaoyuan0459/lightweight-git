@@ -5,14 +5,30 @@ import Icons from "./Icons.vue";
 import UiTooltip from "./ui/UiTooltip.vue";
 
 const cancelActive = () => state.activeTaskId && void api.cancelTask(state.activeTaskId);
+
+async function copyRepoPath() {
+  const repoPath = activeRepoItem.value?.record.path;
+  if (!repoPath) return;
+  try {
+    await navigator.clipboard.writeText(repoPath);
+    state.bannerNotice = "已复制仓库路径";
+  } catch { /* clipboard unavailable */ }
+}
 </script>
 
 <template>
   <footer class="statusbar">
     <div class="status-group status-left">
-      <span class="status-widget mono path-text" :title="activeRepoItem?.record.path">
-        {{ activeRepoItem ? activeRepoItem.record.path : "未打开仓库" }}
-      </span>
+      <button
+        v-if="activeRepoItem"
+        type="button"
+        class="status-widget mono path-text path-btn"
+        :title="`${activeRepoItem.record.path}（点击复制）`"
+        @click="copyRepoPath"
+      >
+        {{ activeRepoItem.record.path }}
+      </button>
+      <span v-else class="status-widget mono path-text">未打开仓库</span>
       <span v-if="state.activeTaskLabel" class="task-pill">
         <span class="pulse-dot" />
         <span>{{ state.activeTaskLabel }}</span>
@@ -31,10 +47,10 @@ const cancelActive = () => state.activeTaskId && void api.cancelTask(state.activ
           aria-label="切换提交模式"
           @click="switchCommitMode(effectiveCommitMode === 'checkbox' ? 'stage' : 'checkbox', 'workspace')"
         >
-          <span>模式: {{ effectiveCommitMode === "checkbox" ? "勾选" : "暂存区" }}</span>
+          <span>提交模式：{{ effectiveCommitMode === "checkbox" ? "勾选" : "暂存区" }}</span>
         </button>
       </UiTooltip>
-      <span class="status-widget muted">刷新: {{ state.lastRefreshLabel }}</span>
+      <span class="status-widget muted">上次刷新：{{ state.lastRefreshLabel }}</span>
       <span v-if="state.status" class="status-widget branch-widget mono" :title="state.status.upstream ? `${state.status.branchHead} → ${state.status.upstream}` : state.status.branchHead">
         <Icons name="branch" :size="12" style="flex-shrink: 0" />
         <span class="branch-text">{{ state.status.branchHead }}<template v-if="state.status.upstream"> → {{ state.status.upstream }}</template></span>
@@ -107,6 +123,18 @@ const cancelActive = () => state.activeTaskId && void api.cancelTask(state.activ
   text-overflow: ellipsis;
   white-space: nowrap;
   max-width: 420px;
+}
+
+.path-btn {
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+}
+
+.path-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-strong);
 }
 
 .branch-widget {

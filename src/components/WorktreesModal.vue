@@ -208,7 +208,7 @@ const runLfsOp = (action: "pull" | "fetch" | "prune") => state.activeWorktreeId 
           </div>
         </div>
         <div class="cap-item">
-          <div class="strong">子模块 (Submodules: {{ state.repoCapabilities.submodules.length }})</div>
+          <div class="strong">子模块 (Submodules · {{ state.repoCapabilities.submodules.length }})</div>
           <div v-for="sm in state.repoCapabilities.submodules" :key="sm.path" class="muted mono">[{{ sm.status }}] {{ sm.path }} ({{ sm.oid.slice(0, 7) }})</div>
           <button v-if="state.repoCapabilities.submodules.length > 0" class="btn" :disabled="busy" @click="runSubmoduleUpdate">初始化并递归更新子模块</button>
         </div>
@@ -228,6 +228,10 @@ const runLfsOp = (action: "pull" | "fetch" | "prune") => state.activeWorktreeId 
         <textarea v-model="excludeText" class="input mono area-sm" placeholder="*.local\nscratch/" />
         <div class="add-row"><button class="btn btn-primary" @click="saveExclude">保存排除规则</button></div>
       </div>
+    </template>
+
+    <template #footer>
+      <button class="btn" @click="closeModal">关闭</button>
     </template>
   </UiDialog>
 </template>

@@ -187,7 +187,8 @@ export interface BatchPreflightItem {
   worktreeId: string; displayName: string; branch: string; remote: string | null; status: BatchStatus; reason: string | null;
   previewFiles?: string[]; totalFiles?: number;
 }
-export interface BatchItemOutcome { worktreeId: string; displayName: string; status: BatchStatus; message: string; canRetry: boolean; }
+export interface BatchAuthChallenge { host: string; protocol: string; method: string; }
+export interface BatchItemOutcome { worktreeId: string; displayName: string; status: BatchStatus; message: string; canRetry: boolean; auth?: BatchAuthChallenge | null; }
 export interface OperationPlanSummary {
   planId: string; kind: "commit" | "push" | "updateFf" | "batchFetch" | "batchCheckout" | "batchCommit" | "batchPush";
   worktreeId: string | null; commitPreview: CommitPlanData | null; andPush: boolean;

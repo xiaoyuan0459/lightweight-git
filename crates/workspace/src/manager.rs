@@ -97,6 +97,25 @@ impl WorkspaceManager {
         self.view_gen.load(Ordering::SeqCst)
     }
 
+    /// Stores credentials for the current session; optionally hands them to the system Git credential helper.
+    pub fn set_git_credentials(&self, host: &str, protocol: &str, username: &str, password: &str, remember: bool) -> WorkspaceResult<()> {
+        let credential = git_core::process::StoredCredential {
+            protocol: protocol.trim().to_ascii_lowercase(),
+            host: host.trim().to_ascii_lowercase(),
+            username: username.to_string(),
+            password: password.to_string(),
+        };
+        if remember {
+            self.runner.remember_credential(&credential)?;
+        }
+        self.runner.set_credential(credential);
+        Ok(())
+    }
+
+    pub fn clear_git_credentials(&self) {
+        self.runner.clear_credential();
+    }
+
     async fn run_read<T, F>(
         &self,
         worktree_id: &str,

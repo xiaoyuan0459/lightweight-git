@@ -40,7 +40,7 @@ async function resolveWith(kind: "acceptOurs" | "acceptTheirs" | "saveContent") 
     </div>
 
     <div v-if="tab.sides?.swappedByRebase" class="rebase-notice">
-      提示：变基 (Rebase) 期间 Git 的 Stage 2 (Ours) 为目标基线，Stage 3 (Theirs) 为正在重放的本地提交。上方已按真实角色标注。
+      提示：变基 (Rebase) 期间，Git 暂存阶段 2 (Ours) 对应目标基线，暂存阶段 3 (Theirs) 对应正在重放的本地提交；上方已按实际角色标注。
     </div>
 
     <div v-if="tab.loading" class="placeholder">加载三方冲突内容中…</div>

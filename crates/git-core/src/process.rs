@@ -91,10 +91,21 @@ impl GitOutput {
     }
 }
 
+const CREDENTIAL_HELPER: &str = r#"!f() { proto=""; host=""; while IFS= read -r line; do case "$line" in protocol=*) proto="${line#protocol=}";; host=*) host="${line#host=}";; "") break;; esac; done; if [ "$host" = "$REBASED_GIT_CRED_HOST" ] && { [ -z "$REBASED_GIT_CRED_PROTOCOL" ] || [ "$proto" = "$REBASED_GIT_CRED_PROTOCOL" ]; }; then printf 'username=%s\npassword=%s\n' "$REBASED_GIT_CRED_USERNAME" "$REBASED_GIT_CRED_PASSWORD"; fi; }; f"#;
+
+#[derive(Clone, Debug)]
+pub struct StoredCredential {
+    pub protocol: String,
+    pub host: String,
+    pub username: String,
+    pub password: String,
+}
+
 #[derive(Clone, Debug)]
 pub struct GitRunner {
     git_bin: String,
     env_config: GitEnvConfig,
+    credential: Arc<Mutex<Option<StoredCredential>>>,
 }
 
 impl Default for GitRunner {
@@ -108,13 +119,56 @@ impl GitRunner {
         Self {
             git_bin: "git".into(),
             env_config: GitEnvConfig::default(),
+            credential: Arc::new(Mutex::new(None)),
         }
     }
     pub fn with_env(env_config: GitEnvConfig) -> Self {
         Self {
             git_bin: "git".into(),
             env_config,
+            credential: Arc::new(Mutex::new(None)),
         }
+    }
+
+    pub fn set_credential(&self, credential: StoredCredential) {
+        *self.credential.lock().unwrap_or_else(|e| e.into_inner()) = Some(credential);
+    }
+
+    pub fn clear_credential(&self) {
+        *self.credential.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    pub fn stored_credential(&self) -> Option<StoredCredential> {
+        self.credential.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Hands the credential to the user's configured Git credential helper (`store` action).
+    pub fn remember_credential(&self, credential: &StoredCredential) -> GitResult<()> {
+        let mut cmd = Command::new(&self.git_bin);
+        cmd.args(["credential", "approve"])
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("LC_ALL", "C.UTF-8")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        let mut child = cmd.spawn().map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                GitError::GitNotFound
+            } else {
+                GitError::Io(e)
+            }
+        })?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let payload = format!(
+                "protocol={}\nhost={}\nusername={}\npassword={}\n\n",
+                credential.protocol, credential.host, credential.username, credential.password
+            );
+            let _ = stdin.write_all(payload.as_bytes());
+        }
+        let _ = child.wait();
+        Ok(())
     }
 
     pub(crate) fn has_git_dir_override(&self) -> bool {
@@ -145,6 +199,18 @@ impl GitRunner {
         // A path after -- can still contain Git wildcards or pathspec magic.
         if args.contains(&"--") {
             cmd.env("GIT_LITERAL_PATHSPECS", "1");
+        }
+        if let Some(cred) = self.stored_credential() {
+            // Reset configured helpers for this invocation so the credential supplied through the
+            // in-app login dialog is used for the matching host, then expose it via a shell helper.
+            cmd.arg("-c")
+                .arg("credential.helper=")
+                .arg("-c")
+                .arg(CREDENTIAL_HELPER)
+                .env("REBASED_GIT_CRED_PROTOCOL", &cred.protocol)
+                .env("REBASED_GIT_CRED_HOST", &cred.host)
+                .env("REBASED_GIT_CRED_USERNAME", &cred.username)
+                .env("REBASED_GIT_CRED_PASSWORD", &cred.password);
         }
         cmd.args(args)
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -342,6 +408,9 @@ impl GitRunner {
         };
         if !was_trunc && !status.success() {
             let msg = redact_secrets(output.stderr_lossy().trim());
+            if let Some(auth) = detect_auth_failure(&msg) {
+                return Err(auth.into_git_error());
+            }
             if msg.contains("index.lock") || (msg.contains("Unable to create") && msg.contains(".lock")) {
                 return Err(GitError::LockConflict { message: msg });
             }
@@ -362,6 +431,97 @@ impl GitRunner {
         }
         Ok((output, was_trunc))
     }
+}
+
+struct AuthFailure {
+    host: String,
+    protocol: String,
+    method: &'static str,
+    message: String,
+}
+
+impl AuthFailure {
+    fn into_git_error(self) -> GitError {
+        GitError::AuthRequired {
+            host: self.host,
+            protocol: self.protocol,
+            method: self.method.into(),
+            message: self.message,
+        }
+    }
+}
+
+/// Recognizes credential challenges from Git stderr so the UI can show a login dialog.
+fn detect_auth_failure(stderr: &str) -> Option<AuthFailure> {
+    let lower = stderr.to_lowercase();
+    let ssh_failure = lower.contains("permission denied (publickey")
+        || lower.contains("permission denied (password")
+        || lower.contains("no supported authentication methods")
+        || lower.contains("host key verification failed")
+        || (lower.contains("could not read from remote repository") && lower.contains("access rights"));
+    let http_failure = lower.contains("could not read username")
+        || lower.contains("could not read password")
+        || lower.contains("terminal prompts disabled")
+        || lower.contains("authentication failed")
+        || lower.contains("invalid username or password")
+        || lower.contains("http basic: access denied")
+        || lower.contains("returned error: 401")
+        || lower.contains("support for password authentication was removed");
+    if !ssh_failure && !http_failure {
+        return None;
+    }
+    let (detected_protocol, host) = extract_remote_host(stderr);
+    let method = if ssh_failure { "ssh" } else { "https" };
+    let protocol = if method == "ssh" { "ssh".to_string() } else { detected_protocol };
+    let message = if method == "ssh" {
+        format!("SSH 认证失败（{host}）：请检查 SSH 密钥、ssh-agent 或主机指纹配置后重试。")
+    } else {
+        format!("需要登录远程仓库 {host}：请输入用户名与密码或访问令牌（Personal Access Token）。")
+    };
+    Some(AuthFailure {
+        host,
+        protocol,
+        method,
+        message,
+    })
+}
+
+fn extract_remote_host(text: &str) -> (String, String) {
+    let lower = text.to_ascii_lowercase();
+    for scheme in ["https://", "http://", "ssh://"] {
+        if let Some(idx) = lower.find(scheme) {
+            let rest = &text[idx + scheme.len()..];
+            let authority = rest
+                .split(|c: char| matches!(c, '/' | '\'' | '"' | ')' | '>' | ']') || c.is_whitespace())
+                .next()
+                .unwrap_or("");
+            let host_port = authority.rsplit('@').next().unwrap_or(authority);
+            let host = host_port
+                .split(':')
+                .next()
+                .unwrap_or(host_port)
+                .trim()
+                .trim_end_matches('.')
+                .to_ascii_lowercase();
+            if !host.is_empty() {
+                return (scheme.trim_end_matches("://").to_string(), host);
+            }
+        }
+    }
+    // scp-like SSH remote (git@github.com:owner/repo.git)
+    if let Some(idx) = text.find('@') {
+        let rest = &text[idx + 1..];
+        let host = rest
+            .split(|c: char| matches!(c, ':' | '/' | '\'' | '"') || c.is_whitespace())
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if host.contains('.') && !host.contains('@') {
+            return ("ssh".into(), host);
+        }
+    }
+    ("https".into(), "remote".into())
 }
 
 pub fn normalize_path_key(path: &Path) -> String {
@@ -506,4 +666,79 @@ pub fn validate_oid_arg<'a>(raw: &'a str, label: &str) -> GitResult<&'a str> {
         });
     }
     Ok(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_https_credential_challenges() {
+        let err = detect_auth_failure("fatal: could not read Username for 'https://github.com': terminal prompts disabled")
+            .expect("https challenge");
+        assert_eq!(err.host, "github.com");
+        assert_eq!(err.protocol, "https");
+        assert_eq!(err.method, "https");
+        assert!(err.message.contains("github.com"));
+
+        let err = detect_auth_failure(
+            "remote: Invalid username or password.\nfatal: Authentication failed for 'https://gitlab.com/team/app.git/'",
+        )
+        .expect("auth failed");
+        assert_eq!(err.host, "gitlab.com");
+        assert_eq!(err.method, "https");
+
+        let err = detect_auth_failure(
+            "fatal: unable to access 'https://alice:***@example.com/org/repo.git/': The requested URL returned error: 401",
+        )
+        .expect("401 challenge");
+        assert_eq!(err.host, "example.com");
+    }
+
+    #[test]
+    fn detects_ssh_auth_failures() {
+        let err = detect_auth_failure("git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.")
+            .expect("ssh challenge");
+        assert_eq!(err.host, "github.com");
+        assert_eq!(err.method, "ssh");
+        assert!(err.message.contains("SSH"));
+    }
+
+    #[test]
+    fn ignores_unrelated_failures() {
+        assert!(detect_auth_failure("fatal: not a git repository").is_none());
+        assert!(detect_auth_failure("error: pathspec 'x' did not match any file(s)").is_none());
+    }
+
+    #[test]
+    fn injects_credential_helper_only_when_credential_is_stored() {
+        let runner = GitRunner::new();
+        let plain = runner.build_command(None, &["fetch", "origin"]);
+        assert!(!plain.get_args().any(|a| a == "credential.helper="));
+
+        runner.set_credential(StoredCredential {
+            protocol: "https".into(),
+            host: "github.com".into(),
+            username: "alice".into(),
+            password: "secret".into(),
+        });
+        let cmd = runner.build_command(None, &["fetch", "origin"]);
+        let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert!(args.iter().any(|a| a == "credential.helper="));
+        assert!(args.iter().any(|a| a.contains("REBASED_GIT_CRED_HOST")));
+        assert_eq!(args.last().map(String::as_str), Some("origin"));
+        let envs: Vec<(String, String)> = cmd
+            .get_envs()
+            .filter_map(|(k, v)| v.map(|v| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())))
+            .collect();
+        assert!(envs.iter().any(|(k, v)| k == "REBASED_GIT_CRED_HOST" && v == "github.com"));
+        assert!(envs.iter().any(|(k, v)| k == "REBASED_GIT_CRED_USERNAME" && v == "alice"));
+        assert!(envs.iter().any(|(k, v)| k == "REBASED_GIT_CRED_PASSWORD" && v == "secret"));
+
+        runner.clear_credential();
+        assert!(!runner
+            .build_command(None, &["fetch", "origin"])
+            .get_args()
+            .any(|a| a == "credential.helper="));
+    }
 }

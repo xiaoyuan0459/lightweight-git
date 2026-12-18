@@ -348,7 +348,7 @@ onUnmounted(() => {
         <span class="badge">{{ targetBadge }}</span>
         <div v-if="!tab.diff?.readOnly && tab.target.kind !== 'untracked'" class="pair-switcher">
           <button
-            v-for="[k, lbl] in ([['indexVsHead', 'HEAD↔暂存'], ['worktreeVsIndex', '暂存↔本地'], ['worktreeVsHead', 'HEAD↔本地']] as const)"
+            v-for="[k, lbl] in ([['indexVsHead', 'HEAD ↔ 暂存区'], ['worktreeVsIndex', '暂存区 ↔ 工作区'], ['worktreeVsHead', 'HEAD ↔ 工作区']] as const)"
             :key="k"
             class="seg-btn"
             :class="{ active: tab.target.kind === k }"
@@ -377,8 +377,8 @@ onUnmounted(() => {
           <button class="icon-btn sm" aria-label="下一个代码块" @click="jumpHunk(1)"><Icons name="arrow-down" :size="14" /></button>
         </UiTooltip>
         <span class="tool-sep" />
-        <UiTooltip text="在 Diff 中搜索" shortcut="Ctrl+F" side="bottom">
-          <button class="icon-btn sm" :class="{ active: searchOpen }" aria-label="在 Diff 中搜索" @click="searchOpen = !searchOpen"><Icons name="search" :size="14" /></button>
+        <UiTooltip text="在差异中搜索" shortcut="Ctrl+F" side="bottom">
+          <button class="icon-btn sm" :class="{ active: searchOpen }" aria-label="在差异中搜索" @click="searchOpen = !searchOpen"><Icons name="search" :size="14" /></button>
         </UiTooltip>
         <UiTooltip :text="viewMode === 'split' ? '切换到统一视图' : '切换到双栏对比'" side="bottom">
           <button class="icon-btn sm" :class="{ active: viewMode === 'unified' }" :aria-label="viewMode === 'split' ? '切换到统一视图' : '切换到双栏对比'" @click="viewMode = viewMode === 'split' ? 'unified' : 'split'">
@@ -391,9 +391,9 @@ onUnmounted(() => {
           </button>
         </UiTooltip>
 
-        <UiDropdown align="end" :width="224" tooltip="更多 Diff 工具" tooltip-side="bottom">
+        <UiDropdown align="end" :width="224" tooltip="更多差异工具" tooltip-side="bottom">
           <template #trigger>
-            <button class="icon-btn sm" aria-label="更多 Diff 工具"><Icons name="more-v" :size="14" /></button>
+            <button class="icon-btn sm" aria-label="更多差异工具"><Icons name="more-v" :size="14" /></button>
           </template>
           <DropdownMenuItem class="ui-menu-item" @select="openFileHistoryTab(tab.target.path)">查看文件历史</DropdownMenuItem>
           <DropdownMenuItem class="ui-menu-item" @select="blockHistOpen = !blockHistOpen">查看选区行历史 (-L)…</DropdownMenuItem>
@@ -414,8 +414,8 @@ onUnmounted(() => {
           </DropdownMenuItem>
         </UiDropdown>
 
-        <UiTooltip text="关闭 Diff" shortcut="Esc" side="bottom">
-          <button class="icon-btn sm" aria-label="关闭 Diff" @click="closeDiffTab(tab.id)"><Icons name="close" :size="14" /></button>
+        <UiTooltip text="关闭差异标签" shortcut="Esc" side="bottom">
+          <button class="icon-btn sm" aria-label="关闭差异标签" @click="closeDiffTab(tab.id)"><Icons name="close" :size="14" /></button>
         </UiTooltip>
       </div>
     </div>

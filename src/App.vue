@@ -7,6 +7,7 @@ import CommitDetailPane from "./components/CommitDetailPane.vue";
 import CommitGraphPane from "./components/CommitGraphPane.vue";
 import EmptyWorkspace from "./components/EmptyWorkspace.vue";
 import FileIcon from "./components/FileIcon.vue";
+import GitAuthModal from "./components/GitAuthModal.vue";
 import Icons from "./components/Icons.vue";
 import StatusBar from "./components/StatusBar.vue";
 import TopToolbar from "./components/TopToolbar.vue";
@@ -421,6 +422,7 @@ function openMoreTools() {
       <InteractiveRebaseModal v-if="state.modal.kind === 'interactiveRebase'" />
       <WorktreesModal v-if="state.modal.kind === 'worktrees'" />
       <SettingsModal v-if="state.modal.kind === 'settings'" />
+      <GitAuthModal />
     </div>
   </TooltipProvider>
 </template>

@@ -10,3 +10,4 @@ release-assets/
 .bench-fixture/
 *.log
 .workbuddy/
+.workbuddy-ai/

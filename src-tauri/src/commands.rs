@@ -9,6 +9,7 @@ use git_core::rewrite::{InteractiveRebasePlan, RebaseTodoItem, ResetMode, ResetP
 use git_core::stash::{StashApplyOutcome, StashEntry};
 use git_core::status::{FileChangeEntry, RepoStatus};
 use git_core::worktree::{LfsFileInfo, RepoCapabilities, WorktreeInfo};
+use git_core::GitError;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -34,16 +35,37 @@ pub struct AppState {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct GitAuthChallenge {
+    pub host: String,
+    pub protocol: String,
+    pub method: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CommandErrorPayload {
     pub code: String,
     pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth: Option<GitAuthChallenge>,
 }
 
 impl From<WorkspaceError> for CommandErrorPayload {
     fn from(value: WorkspaceError) -> Self {
+        let auth = match &value {
+            WorkspaceError::Git(GitError::AuthRequired {
+                host, protocol, method, ..
+            }) => Some(GitAuthChallenge {
+                host: host.clone(),
+                protocol: protocol.clone(),
+                method: method.clone(),
+            }),
+            _ => None,
+        };
         Self {
             code: value.code().to_string(),
             message: value.to_string(),
+            auth,
         }
     }
 }
@@ -54,6 +76,7 @@ fn io_err(e: std::io::Error) -> CommandErrorPayload {
     CommandErrorPayload {
         code: "IO_ERROR".into(),
         message: e.to_string(),
+        auth: None,
     }
 }
 
@@ -77,6 +100,7 @@ where
         .map_err(|_| CommandErrorPayload {
             code: "VALIDATION".into(),
             message: "Background command task panicked".into(),
+            auth: None,
         })?
         .map_err(Into::into)
 }
@@ -185,6 +209,14 @@ async_cmd!(add_remote(worktree_id: String, name: String, url: String) -> () => |
 async_cmd!(remove_remote(worktree_id: String, name: String) -> () => |ws| ws.remove_remote(&worktree_id, &name));
 async_cmd!(set_remote_url(worktree_id: String, name: String, url: String) -> () => |ws| ws.set_remote_url(&worktree_id, &name, &url));
 async_cmd!(fetch_single_repo(worktree_id: String, remote: Option<String>) -> FetchOutcome => |ws| ws.fetch_single_repo(&worktree_id, remote));
+
+blocking_cmd!(set_git_credentials(host: String, protocol: Option<String>, username: String, password: String, remember: Option<bool>) -> () => |ws| ws.set_git_credentials(&host, protocol.as_deref().unwrap_or("https"), &username, &password, remember.unwrap_or(false)));
+
+#[tauri::command]
+pub fn clear_git_credentials(state: State<'_, AppState>) -> CmdResult<()> {
+    state.workspace.clear_git_credentials();
+    Ok(())
+}
 async_cmd!(list_tags(worktree_id: String) -> Vec<TagInfo> => |ws| ws.list_tags(&worktree_id));
 async_cmd!(create_tag(worktree_id: String, name: String, target_oid: Option<String>, message: Option<String>) -> () => |ws| ws.create_tag(&worktree_id, name, target_oid, message));
 async_cmd!(delete_tag(worktree_id: String, name: String) -> () => |ws| ws.delete_tag(&worktree_id, name));
@@ -312,6 +344,7 @@ pub fn launch_external_diff(state: State<'_, AppState>, worktree_id: String, rel
         return Err(CommandErrorPayload {
             code: "VALIDATION".into(),
             message: "外部差异比较工具名称仅允许字母、数字、下划线、连字符和点".into(),
+            auth: None,
         });
     }
     let mut cmd = Command::new("git");
@@ -335,6 +368,7 @@ pub fn open_external_url(url: String) -> CmdResult<()> {
         return Err(CommandErrorPayload {
             code: "VALIDATION".into(),
             message: "仅支持打开合法的 http/https 外部链接".into(),
+            auth: None,
         });
     }
     #[cfg(windows)]

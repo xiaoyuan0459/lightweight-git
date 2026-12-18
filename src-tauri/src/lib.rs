@@ -136,6 +136,8 @@ fn command_handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> boo
         commands::remove_remote,
         commands::set_remote_url,
         commands::fetch_single_repo,
+        commands::set_git_credentials,
+        commands::clear_git_credentials,
         commands::resolve_revision,
         commands::compare_revisions,
         commands::stage_paths,

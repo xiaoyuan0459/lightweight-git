@@ -215,7 +215,7 @@ const doDeleteTag = (name: string) => state.activeWorktreeId && runAction(async 
         <template v-if="state.activeWorktreeId">
           <DropdownMenuItem class="ui-menu-item" @select="copyPatchToClipboard([])"><span>复制工作区补丁到剪贴板</span></DropdownMenuItem>
           <DropdownMenuItem class="ui-menu-item" @select="state.modal = { kind: 'applyPatch' }"><span>应用补丁到工作区…</span></DropdownMenuItem>
-          <DropdownMenuItem class="ui-menu-item" @select="openRemoteReviewInBrowser()"><span>在浏览器打开 PR / MR 比较页</span></DropdownMenuItem>
+          <DropdownMenuItem class="ui-menu-item" @select="openRemoteReviewInBrowser()"><span>在浏览器中打开 PR / MR 对比页</span></DropdownMenuItem>
           <DropdownMenuSeparator class="ui-menu-sep" />
           <DropdownMenuItem class="ui-menu-item" @select="runAction(async () => { state.modal = { kind: 'remotes', remoteList: await api.listRemotes(state.activeWorktreeId!) }; })"><span>配置远程仓库…</span></DropdownMenuItem>
           <DropdownMenuItem class="ui-menu-item" @select="openWorktreesModal('worktrees')"><span>工作树与特殊仓库管理…</span></DropdownMenuItem>
@@ -299,8 +299,16 @@ const doDeleteTag = (name: string) => state.activeWorktreeId && runAction(async 
         </div>
         <div class="popover-actions">
           <button class="btn btn-primary" @click="closeMenus(); state.modal = { kind: 'newBranch', branchStartPoint: null }">+ 新建分支…</button>
-          <button class="btn" @click="copyCurrentBranchName">复制分支名</button>
-          <button class="btn" @click="groupBranchesByPath = !groupBranchesByPath">{{ groupBranchesByPath ? "平铺" : "分组" }}</button>
+          <UiTooltip text="复制当前分支名" side="bottom">
+            <button class="icon-btn" aria-label="复制当前分支名" @click="copyCurrentBranchName">
+              <Icons name="copy" :size="14" />
+            </button>
+          </UiTooltip>
+          <UiTooltip :text="groupBranchesByPath ? '按目录分组（点击切换为平铺显示）' : '平铺显示（点击切换为按目录分组）'" side="bottom">
+            <button class="icon-btn" :class="{ active: groupBranchesByPath }" aria-label="切换分支显示方式" @click="groupBranchesByPath = !groupBranchesByPath">
+              <Icons name="tree" :size="14" />
+            </button>
+          </UiTooltip>
         </div>
         <div class="popover-scroll">
           <div class="group-label">本地分支</div>
@@ -312,12 +320,12 @@ const doDeleteTag = (name: string) => state.activeWorktreeId && runAction(async 
                 <span class="muted mono">{{ br.isCurrent ? "当前" : br.oid.slice(0, 7) }}</span>
               </button>
               <div class="row-hover-actions">
-                <button class="mini-action" title="重命名" @click.stop="closeMenus(); state.modal = { kind: 'renameBranch', targetBranchName: br.name }">改名</button>
+                <button class="mini-icon" title="重命名分支" aria-label="重命名分支" @click.stop="closeMenus(); state.modal = { kind: 'renameBranch', targetBranchName: br.name }"><Icons name="edit" :size="12" /></button>
                 <template v-if="!br.isCurrent">
-                  <button class="mini-action" title="合并到当前分支" @click.stop="runRefGitOp((id) => api.mergeRef(id, br.name))">合并</button>
-                  <button class="mini-action" title="当前分支变基到此分支" @click.stop="runRefGitOp((id) => api.rebaseOnto(id, br.name))">变基</button>
-                  <button class="mini-action" title="与当前分支比较" @click.stop="closeMenus(); compareSelectedCommits('HEAD', br.name)">比较</button>
-                  <button class="mini-action danger-mini" title="删除本地分支" @click.stop="closeMenus(); state.modal = { kind: 'deleteBranch', targetBranchName: br.name }">删</button>
+                  <button class="mini-icon" title="合并到当前分支" aria-label="合并到当前分支" @click.stop="runRefGitOp((id) => api.mergeRef(id, br.name))"><Icons name="merge" :size="12" /></button>
+                  <button class="mini-icon" title="将当前分支变基到此分支" aria-label="将当前分支变基到此分支" @click.stop="runRefGitOp((id) => api.rebaseOnto(id, br.name))"><Icons name="rebase" :size="12" /></button>
+                  <button class="mini-icon" title="与当前分支比较" aria-label="与当前分支比较" @click.stop="closeMenus(); compareSelectedCommits('HEAD', br.name)"><Icons name="compare" :size="12" /></button>
+                  <button class="mini-icon danger-mini" title="删除本地分支" aria-label="删除本地分支" @click.stop="closeMenus(); state.modal = { kind: 'deleteBranch', targetBranchName: br.name }"><Icons name="trash" :size="12" /></button>
                 </template>
               </div>
             </div>
@@ -332,15 +340,15 @@ const doDeleteTag = (name: string) => state.activeWorktreeId && runAction(async 
                 <span class="muted mono">{{ br.oid.slice(0, 7) }}</span>
               </button>
               <div class="row-hover-actions">
-                <button class="mini-action" title="合并到当前分支" @click.stop="runRefGitOp((id) => api.mergeRef(id, br.name))">合并</button>
-                <button class="mini-action" title="变基到此远端分支" @click.stop="runRefGitOp((id) => api.rebaseOnto(id, br.name))">变基</button>
-                <button class="mini-action" title="与当前分支比较" @click.stop="closeMenus(); compareSelectedCommits('HEAD', br.name)">比较</button>
+                <button class="mini-icon" title="合并到当前分支" aria-label="合并到当前分支" @click.stop="runRefGitOp((id) => api.mergeRef(id, br.name))"><Icons name="merge" :size="12" /></button>
+                <button class="mini-icon" title="将当前分支变基到此远端分支" aria-label="将当前分支变基到此远端分支" @click.stop="runRefGitOp((id) => api.rebaseOnto(id, br.name))"><Icons name="rebase" :size="12" /></button>
+                <button class="mini-icon" title="与当前分支比较" aria-label="与当前分支比较" @click.stop="closeMenus(); compareSelectedCommits('HEAD', br.name)"><Icons name="compare" :size="12" /></button>
               </div>
             </div>
           </template>
 
           <div class="group-label tag-head">
-            <span>标签 (Tags)</span>
+            <span>标签</span>
             <button class="mini-action" @click.stop="closeMenus(); state.modal = { kind: 'createTag', tagTargetOid: null }">+ 新建标签…</button>
           </div>
           <div v-for="tag in filteredTags" :key="tag.name" class="popover-row">
@@ -349,8 +357,8 @@ const doDeleteTag = (name: string) => state.activeWorktreeId && runAction(async 
               <span class="muted mono">{{ tag.shortOid }}</span>
             </div>
             <div class="row-hover-actions">
-              <button class="mini-action" title="推送标签到远端" @click.stop="doPushTag(tag.name)">推送</button>
-              <button class="mini-action danger-mini" title="删除本地标签" @click.stop="doDeleteTag(tag.name)">删</button>
+              <button class="mini-icon" title="推送标签到远端" aria-label="推送标签到远端" @click.stop="doPushTag(tag.name)"><Icons name="push" :size="12" /></button>
+              <button class="mini-icon danger-mini" title="删除本地标签" aria-label="删除本地标签" @click.stop="doDeleteTag(tag.name)"><Icons name="trash" :size="12" /></button>
             </div>
           </div>
           <div v-if="filteredTags.length === 0" class="popover-empty">暂无标签</div>
@@ -359,27 +367,27 @@ const doDeleteTag = (name: string) => state.activeWorktreeId && runAction(async 
 
       <!-- Icon-only VCS Actions matching Rebased MainToolbar -->
       <template v-if="state.activeWorktreeId">
-        <UiTooltip text="获取远端引用 (Fetch)" side="bottom">
-          <button class="icon-btn" aria-label="获取" @click="runAction(async () => { state.bannerNotice = (await api.fetchSingleRepo(state.activeWorktreeId!)).summary; await refreshActiveRepo(); })">
+        <UiTooltip text="获取远程更新 (Fetch)" side="bottom">
+          <button class="icon-btn" aria-label="获取远程更新" @click="runAction(async () => { state.bannerNotice = (await api.fetchSingleRepo(state.activeWorktreeId!)).summary; await refreshActiveRepo(); })">
             <Icons name="fetch" :size="16" />
           </button>
         </UiTooltip>
-        <UiTooltip text="更新项目" shortcut="Ctrl+T" side="bottom">
-          <button class="icon-btn" aria-label="更新" @click="openUpdateFfPreview">
+        <UiTooltip text="更新当前分支（仅快进）" shortcut="Ctrl+T" side="bottom">
+          <button class="icon-btn" aria-label="更新当前分支" @click="openUpdateFfPreview">
             <Icons name="update" :size="16" />
           </button>
         </UiTooltip>
-        <UiTooltip text="推送" shortcut="Ctrl+Shift+K" side="bottom">
+        <UiTooltip text="推送 (Push)" shortcut="Ctrl+Shift+K" side="bottom">
           <button class="icon-btn" aria-label="推送" @click="openPushPreview()">
             <Icons name="push" :size="16" />
           </button>
         </UiTooltip>
 
-        <button v-if="state.activeIdentity?.isLinkedWorktree" class="cap-pill" @click="openWorktreesModal('worktrees')">Worktree</button>
-        <button v-if="state.repoCapabilities?.isShallow" class="cap-pill" @click="openWorktreesModal('special')">Shallow</button>
-        <button v-if="state.repoCapabilities?.sparseCheckoutEnabled" class="cap-pill" @click="openWorktreesModal('special')">Sparse</button>
-        <button v-if="(state.repoCapabilities?.submodules.length ?? 0) > 0" class="cap-pill" @click="openWorktreesModal('special')">Submodules ({{ state.repoCapabilities?.submodules.length }})</button>
-        <button v-if="state.repoCapabilities?.lfsDetected" class="cap-pill" @click="openWorktreesModal('special')">LFS</button>
+        <button v-if="state.activeIdentity?.isLinkedWorktree" class="cap-pill" title="当前仓库是链接工作树" @click="openWorktreesModal('worktrees')">工作树</button>
+        <button v-if="state.repoCapabilities?.isShallow" class="cap-pill" title="浅克隆仓库，历史不完整" @click="openWorktreesModal('special')">浅克隆</button>
+        <button v-if="state.repoCapabilities?.sparseCheckoutEnabled" class="cap-pill" title="已启用稀疏检出" @click="openWorktreesModal('special')">稀疏检出</button>
+        <button v-if="(state.repoCapabilities?.submodules.length ?? 0) > 0" class="cap-pill" title="包含子模块" @click="openWorktreesModal('special')">子模块 ({{ state.repoCapabilities?.submodules.length }})</button>
+        <button v-if="state.repoCapabilities?.lfsDetected" class="cap-pill" title="检测到 Git LFS" @click="openWorktreesModal('special')">LFS</button>
       </template>
     </div>
 
@@ -562,11 +570,13 @@ const doDeleteTag = (name: string) => state.activeWorktreeId && runAction(async 
   margin-left: 2px;
   white-space: nowrap;
   flex-shrink: 0;
+  transition: color 0.12s ease, border-color 0.12s ease, background-color 0.12s ease;
 }
 
 .cap-pill:hover {
   color: var(--text-strong);
   border-color: var(--border-strong);
+  background: var(--bg-hover);
 }
 
 .popover-search {
@@ -645,8 +655,34 @@ const doDeleteTag = (name: string) => state.activeWorktreeId && runAction(async 
   transition: opacity 0.1s ease;
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
   padding-right: 4px;
+}
+
+.mini-icon {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--icon-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.mini-icon:hover {
+  background: var(--bg-hover-strong);
+  color: var(--text-strong);
+}
+
+.mini-icon.danger-mini:hover {
+  background: var(--status-danger-bg);
+  color: var(--status-danger);
 }
 
 .popover-row:hover .row-hover-actions,
@@ -688,8 +724,15 @@ const doDeleteTag = (name: string) => state.activeWorktreeId && runAction(async 
 .popover-actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
   padding: 2px 0;
+}
+
+.popover-actions .icon-btn {
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--border-control);
 }
 
 .group-label {

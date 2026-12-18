@@ -39,13 +39,33 @@ pub(super) fn batch_branch_hint(rec: &RepositoryRecord, fallback: &str) -> Strin
         .unwrap_or_else(|| fallback.into())
 }
 
-fn batch_outcome(item: &BatchPreflightItem, status: BatchItemStatus, message: String, can_retry: bool) -> BatchItemOutcome {
+fn batch_outcome(
+    item: &BatchPreflightItem,
+    status: BatchItemStatus,
+    message: String,
+    can_retry: bool,
+    auth: Option<BatchAuthChallenge>,
+) -> BatchItemOutcome {
     BatchItemOutcome {
         worktree_id: item.worktree_id.clone(),
         display_name: item.display_name.clone(),
         status,
         message,
         can_retry,
+        auth,
+    }
+}
+
+fn batch_auth(err: &GitError) -> Option<BatchAuthChallenge> {
+    match err {
+        GitError::AuthRequired {
+            host, protocol, method, ..
+        } => Some(BatchAuthChallenge {
+            host: host.clone(),
+            protocol: protocol.clone(),
+            method: method.clone(),
+        }),
+        _ => None,
     }
 }
 
@@ -408,9 +428,9 @@ impl WorkspaceManager {
             let (runner, storage, id_c, mut op) = (self.runner.clone(), Arc::clone(&self.storage), id.clone(), f.clone());
             let res = tokio::task::spawn_blocking(move || op(runner, storage, id_c, trusted, extra)).await;
             outcomes.push(match res {
-                Ok(Ok(msg)) => batch_outcome(&item, BatchItemStatus::Succeeded, msg, false),
-                Ok(Err(err)) => batch_outcome(&item, BatchItemStatus::Failed, err.to_string(), true),
-                Err(_) => batch_outcome(&item, BatchItemStatus::Unknown, unknown_msg.into(), true),
+                Ok(Ok(msg)) => batch_outcome(&item, BatchItemStatus::Succeeded, msg, false, None),
+                Ok(Err(err)) => batch_outcome(&item, BatchItemStatus::Failed, err.to_string(), true, batch_auth(&err)),
+                Err(_) => batch_outcome(&item, BatchItemStatus::Unknown, unknown_msg.into(), true, None),
             });
         }
         outcomes
@@ -533,7 +553,7 @@ impl WorkspaceManager {
                         );
                         tokio::spawn(async move {
                             let Ok(_p) = sem.acquire_owned().await else {
-                                return batch_outcome(&item, BatchItemStatus::Cancelled, "获取已取消".into(), true);
+                                return batch_outcome(&item, BatchItemStatus::Cancelled, "获取已取消".into(), true, None);
                             };
                             let trusted = storage.get_repository(&id.worktree_id).ok().flatten().is_some_and(|r| r.trusted);
                             let lock = locks.lock_for(&id.repo_id);
@@ -542,14 +562,21 @@ impl WorkspaceManager {
                             match tokio::task::spawn_blocking(move || fetch_remote(&runner, &ic, rem.as_deref(), trusted, None)).await {
                                 Ok(Ok(FetchOutcome { summary, .. })) => {
                                     let _ = storage.append_operation_log(&id.repo_id, &id.worktree_id, "batch_fetch", "ok", &summary);
-                                    batch_outcome(&item, BatchItemStatus::Succeeded, summary, false)
+                                    batch_outcome(&item, BatchItemStatus::Succeeded, summary, false, None)
                                 }
                                 Ok(Err(e)) => {
                                     let m = e.to_string();
+                                    let auth = batch_auth(&e);
                                     let _ = storage.append_operation_log(&id.repo_id, &id.worktree_id, "batch_fetch", "failed", &m);
-                                    batch_outcome(&item, BatchItemStatus::Failed, m, true)
+                                    batch_outcome(&item, BatchItemStatus::Failed, m, true, auth)
                                 }
-                                Err(_) => batch_outcome(&item, BatchItemStatus::Unknown, "获取任务异常终止，请复核远端状态".into(), true),
+                                Err(_) => batch_outcome(
+                                    &item,
+                                    BatchItemStatus::Unknown,
+                                    "获取任务异常终止，请复核远端状态".into(),
+                                    true,
+                                    None,
+                                ),
                             }
                         })
                     })

@@ -51,7 +51,7 @@ function openSingleTarget(idx: number) {
 
     <div v-else class="comb-scroll">
       <div v-if="tab.truncatedTargetCount && tab.truncatedTargetCount > 0" class="guard-note">
-        已达到组合 Diff 上限（仅展示前 100 个文件，另有 {{ tab.truncatedTargetCount }} 个文件未加载）
+        已达到组合差异上限（仅展示前 100 个文件，另有 {{ tab.truncatedTargetCount }} 个文件未加载）
       </div>
       <div v-for="(diff, dIdx) in tab.diffs" :key="diff.path" :ref="(el) => { if (el) blockRefs[dIdx] = el as HTMLElement; }" class="file-block">
         <div class="block-header" @click="collapsedPaths[diff.path] = !collapsedPaths[diff.path]">

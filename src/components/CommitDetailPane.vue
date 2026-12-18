@@ -131,13 +131,13 @@ function formatMetaTime(ts: number): string {
     <!-- 38px Islands Header matching Center & Left headers -->
     <div class="island-header">
       <div class="tool-group">
-        <UiTooltip text="打开 Diff" side="bottom">
-          <button class="icon-btn sm" :disabled="displayedFiles.length === 0" aria-label="打开 Diff" @click="openSelectedOrFirstDiff">
+        <UiTooltip text="查看差异" side="bottom">
+          <button class="icon-btn sm" :disabled="displayedFiles.length === 0" aria-label="查看差异" @click="openSelectedOrFirstDiff">
             <Icons name="diff" :size="14" />
           </button>
         </UiTooltip>
-        <UiTooltip text="组合 Diff" side="bottom">
-          <button class="icon-btn sm" :disabled="displayedFiles.length === 0" aria-label="组合 Diff" @click="openCommitCombinedDiff">
+        <UiTooltip text="组合差异" side="bottom">
+          <button class="icon-btn sm" :disabled="displayedFiles.length === 0" aria-label="组合差异" @click="openCommitCombinedDiff">
             <Icons name="side-by-side" :size="14" />
           </button>
         </UiTooltip>
@@ -227,9 +227,9 @@ function formatMetaTime(ts: number): string {
               loop
               @escape-key-down="markOverlayDismissed()"
             >
-              <ContextMenuItem class="ui-menu-item" @select="openHistoricalDiff(ctxFile)">打开 Diff</ContextMenuItem>
+              <ContextMenuItem class="ui-menu-item" @select="openHistoricalDiff(ctxFile)">查看差异</ContextMenuItem>
               <ContextMenuItem class="ui-menu-item" @select="openFileHistoryTab(ctxFile.path)">查看文件历史</ContextMenuItem>
-              <ContextMenuItem class="ui-menu-item" @select="openBlameTab(ctxFile.path, detail?.oid ?? null)">查看 Blame</ContextMenuItem>
+              <ContextMenuItem class="ui-menu-item" @select="openBlameTab(ctxFile.path, detail?.oid ?? null)">逐行追溯 (Blame)</ContextMenuItem>
               <ContextMenuItem class="ui-menu-item" @select="copyText(ctxFile.path, `已复制路径 ${ctxFile.path}`)">复制相对路径</ContextMenuItem>
             </ContextMenuContent>
           </ContextMenuPortal>

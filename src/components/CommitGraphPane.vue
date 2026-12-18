@@ -655,7 +655,7 @@ async function jumpToRelated(commit: CommitRow, dir: "parent" | "child") {
                   <ContextMenuItem class="ui-menu-item" @select="openBrowseTreeTab(ctxCommit.oid, ctxCommit.shortOid)">浏览此提交文件树</ContextMenuItem>
                   <ContextMenuSeparator class="ui-menu-sep" />
                   <ContextMenuItem class="ui-menu-item" @select="runCtxOp(async (wt) => handleGitOpResult(await api.cherryPickCommit(wt, ctxCommit!.oid)))">拣选 (Cherry-pick)</ContextMenuItem>
-                  <ContextMenuItem class="ui-menu-item" @select="runCtxOp(async (wt) => handleGitOpResult(await api.revertCommit(wt, ctxCommit!.oid)))">回退此提交 (Revert)</ContextMenuItem>
+                  <ContextMenuItem class="ui-menu-item" @select="runCtxOp(async (wt) => handleGitOpResult(await api.revertCommit(wt, ctxCommit!.oid)))">还原此提交 (Revert)</ContextMenuItem>
                   <ContextMenuItem class="ui-menu-item" @select="runCtxOp(async (wt) => handleGitOpResult(await api.mergeRef(wt, ctxCommit!.oid)))">合并到当前分支</ContextMenuItem>
                   <ContextMenuItem class="ui-menu-item" @select="runCtxOp(async (wt) => handleGitOpResult(await api.rebaseOnto(wt, ctxCommit!.oid)))">将当前分支变基到此提交</ContextMenuItem>
                   <ContextMenuItem class="ui-menu-item" @select="openRewordModal(ctxCommit.oid, ctxCommit.subject)">修改提交说明 (Reword)…</ContextMenuItem>
@@ -664,7 +664,7 @@ async function jumpToRelated(commit: CommitRow, dir: "parent" | "child") {
                   <ContextMenuItem class="ui-menu-item" @select="openInteractiveRebaseModal(ctxCommit.oid)">交互式变基从此提交之后…</ContextMenuItem>
                   <ContextMenuItem class="ui-menu-item danger" @select="openInteractiveRebaseModal(ctxCommit.parents[0] ?? '--root', { [ctxCommit.oid]: 'drop' })">丢弃此提交 (Drop)…</ContextMenuItem>
                   <ContextMenuItem v-if="state.selectedCommitOids.length >= 2" class="ui-menu-item" @select="squashSelectedFromMenu">压缩所选提交 (Squash)…</ContextMenuItem>
-                  <ContextMenuItem class="ui-menu-item" @select="createFixupForCommit(ctxCommit.oid)">创建 Fixup 提交 (需已暂存)</ContextMenuItem>
+                  <ContextMenuItem class="ui-menu-item" @select="createFixupForCommit(ctxCommit.oid)">创建修正提交 (Fixup，需已暂存)</ContextMenuItem>
                   <ContextMenuItem class="ui-menu-item" @select="openPushUpToCommitPreview(ctxCommit.oid)">推送到此提交…</ContextMenuItem>
                   <ContextMenuSeparator class="ui-menu-sep" />
                   <ContextMenuItem v-if="ctxCommit.parents.length > 0" class="ui-menu-item" @select="jumpToRelated(ctxCommit, 'parent')">跳到父提交</ContextMenuItem>

@@ -4,10 +4,12 @@ import { api, pickFolder } from "../api/tauri";
 import type { BatchCommitTarget, BatchStatus, ResetMode } from "../api/types";
 import {
   confirmAndExecutePlan, extractMessage, focusRepository, handleGitOpResult, openBatchFetchPreview,
-  openBatchWritePreview, openCommitPreview, openPushPreview, persistDraftNow, refreshActiveRepo, setError,
+  openBatchWritePreview, openCommitPreview, openPushPreview, persistDraftNow, refreshActiveRepo,
   state, switchCommitMode,
 } from "../stores/appStore";
+import Icons from "./Icons.vue";
 import UiDialog from "./ui/UiDialog.vue";
+import UiTooltip from "./ui/UiTooltip.vue";
 
 const newBranchName = ref(""), newBranchCheckout = ref(true), renameNewName = ref(""), localTrackName = ref("");
 const targetDir = ref(""), cloneUrl = ref(""), remoteName = ref(""), remoteUrl = ref("");
@@ -47,14 +49,14 @@ watch(
 const closeModal = () => { state.modal = { kind: "none" }; };
 async function runModalAction(fn: () => Promise<void>) {
   localModalError.value = null;
-  try { await fn(); } catch (err) { localModalError.value = extractMessage(err); setError(err); }
+  try { await fn(); } catch (err) { localModalError.value = extractMessage(err); }
 }
 
 const batchTargetRepos = computed(() => { const ids = new Set(state.modal.batchTargetIds ?? []); return state.repositories.filter((r) => ids.has(r.record.worktreeId)); });
 const batchOutcomeMap = computed(() => new Map((state.modal.batchOutcomes ?? []).map((o) => [o.worktreeId, o])));
 const STATUS_LABELS: Record<BatchStatus, string> = { ready: "就绪", succeeded: "成功", failed: "失败", skipped: "已跳过", cancelled: "已取消", unknown: "状态未知" };
 const BATCH_META: Record<string, [string, string]> = { batchCheckout: ["批量切换分支", "开始切换"], batchCommit: ["批量提交", "开始提交"], batchPush: ["批量推送", "开始推送"] };
-const batchTitle = computed(() => BATCH_META[state.modal.plan?.kind ?? ""]?.[0] ?? "批量获取 (Fetch)");
+const batchTitle = computed(() => BATCH_META[state.modal.plan?.kind ?? ""]?.[0] ?? "批量获取");
 const batchConfirmLabel = computed(() => BATCH_META[state.modal.plan?.kind ?? ""]?.[1] ?? "开始获取");
 
 const modalTitle = computed(() => {
@@ -72,17 +74,17 @@ const modalTitle = computed(() => {
     case "remotes": return "配置远程仓库";
     case "initRepo": return "初始化新 Git 仓库";
     case "cloneRepo": return "克隆远程仓库";
-    case "stashSave": return "保存到 Git Stash";
-    case "shelve": return "搁置改动 (Shelf)";
+    case "stashSave": return "保存到储藏 (Stash)";
+    case "shelve": return "搁置改动 (Shelve)";
     case "shelfPreview": return `搁置详情：${m.shelfEntry?.name ?? ""}`;
-    case "createTag": return "新建标签 (Tag)";
+    case "createTag": return "新建标签";
     case "deleteBranch": return "删除本地分支";
     case "confirmRevert": return "回滚工作区改动";
     case "resetPreview": return `重置当前分支 (${m.resetPreview?.branchName ?? ""} → ${m.resetPreview?.targetShortOid ?? ""})`;
     case "rewordCommit": return `修改提交说明 (${m.rewordTarget?.oid.slice(0, 7) ?? ""})`;
-    case "confirmClearStash": return "清空全部 Git Stash";
+    case "confirmClearStash": return "清空全部储藏 (Stash)";
     case "applyPatch": return "应用补丁到工作区";
-    case "importPatchShelf": return "导入补丁到搁置区 (Shelf)";
+    case "importPatchShelf": return "导入补丁到搁置区";
     case "changelistModal": return m.changelistAction === "rename" ? "重命名变更列表" : "新建变更列表";
     case "renameShelf": return "重命名搁置项";
     default: return "";
@@ -103,16 +105,22 @@ const executePendingPush = () => runModalAction(async () => {
   const p = state.modal.pushPending;
   if (!p?.preview || !pendingPushIsCurrent(p)) throw new Error("工作区已切换，请重新打开推送预览");
   const preview = p.preview;
-  const plan = await api.planPush({
+  const request = {
+    kind: "push",
     worktreeId: p.worktreeId,
     remote: preview.remote,
     localBranch: preview.localBranch,
     setUpstream: p.setUpstream,
+    forceWithLease: false,
     expectedRemoteOid: preview.expectedRemoteOid,
-  });
+    targetCommitOid: null,
+  };
+  const plan = await api.planRaw(request);
   if (!pendingPushIsCurrent(p) || plan.pushPreview?.headOid !== preview.headOid) {
     throw new Error("本地分支 HEAD 已变化，请重新打开推送预览后再推送");
   }
+  state.modal.plan = plan;
+  state.modal.planRequest = request;
   await confirmAndExecutePlan(plan.planId);
 });
 const retryPendingPushPreview = () => runModalAction(async () => {
@@ -179,11 +187,16 @@ const pickTargetFolder = async () => { const p = await pickFolder("选择目标�
         <template v-if="state.modal.kind === 'operationPreview' && state.modal.plan">
           <div v-for="(w, i) in state.modal.plan.warnings" :key="i" class="warn-box">{{ w }}</div>
           <div v-if="!state.modal.plan.trusted" class="trust-box">
-            <span>需要先标记该仓库为已信任，才能执行写入或远端操作。</span>
+            <span class="note-row">
+              <span>仓库尚未信任</span>
+              <UiTooltip text="需要先信任仓库，才能执行写入或远端操作" side="top">
+                <span class="info-dot" tabindex="0" aria-label="信任说明"><Icons name="info" :size="13" /></span>
+              </UiTooltip>
+            </span>
             <button class="btn btn-primary" @click="trustAndContinue(state.modal.plan.worktreeId)">信任此仓库</button>
           </div>
           <template v-if="state.modal.plan.commitPreview">
-            <div>提交模式：<strong>{{ state.modal.plan.commitPreview.mode === "checkbox" ? "勾选模式（临时索引）" : "Git 暂存区模式" }}</strong> <span v-if="state.modal.plan.commitPreview.amend" class="badge">Amend</span></div>
+            <div>提交模式：<strong>{{ state.modal.plan.commitPreview.mode === "checkbox" ? "勾选模式（临时索引）" : "Git 暂存区模式" }}</strong> <span v-if="state.modal.plan.commitPreview.amend" class="badge">修补 (Amend)</span></div>
             <div class="preview-msg">{{ state.modal.plan.commitPreview.message }}</div>
             <div class="preview-list"><div v-for="file in state.modal.plan.commitPreview.previewFiles" :key="file.path" class="preview-row"><span class="mono">{{ file.path }}</span><span class="muted">{{ file.scope }}</span></div></div>
           </template>
@@ -195,14 +208,24 @@ const pickTargetFolder = async () => { const p = await pickFolder("选择目标�
             </div>
             <label v-if="state.modal.plan.pushPreview.canForceWithLease" class="inline-check">
               <input type="checkbox" :checked="state.modal.plan.warnings.some((w) => w.includes('--force-with-lease'))" @change="openPushPreview(state.modal.plan.pushPreview?.targetCommitOid ?? null, ($event.target as HTMLInputElement).checked)" />
-              <span>受保护强推 (--force-with-lease · 远端被他人推进时拒绝覆盖)</span>
+              <span class="note-row">
+                <span>受保护强制推送 (--force-with-lease)</span>
+                <UiTooltip text="远端分支被他人推进时拒绝覆盖，避免丢失远端提交" side="top">
+                  <span class="info-dot" tabindex="0" aria-label="受保护强制推送说明"><Icons name="info" :size="13" /></span>
+                </UiTooltip>
+              </span>
             </label>
             <div class="preview-list">
               <div v-for="c in state.modal.plan.pushPreview.outgoingCommits" :key="c" class="preview-row mono">{{ c }}</div>
               <div v-if="state.modal.plan.pushPreview.outgoingCommits.length === 0" class="muted" style="padding:8px">没有检测到待推送提交，或将创建远端分支。</div>
             </div>
           </template>
-          <p v-else-if="state.modal.plan.kind === 'updateFf'">将从上游获取最新引用并仅执行快进更新（<code>--ff-only</code>）。若存在分叉或冲突将保留现场并中止。</p>
+          <p v-else-if="state.modal.plan.kind === 'updateFf'" class="note-row">
+            <span>从上游获取更新并仅执行快进合并（<code>--ff-only</code>）</span>
+            <UiTooltip text="若存在分叉或冲突，将保留现场并中止更新" side="top">
+              <span class="info-dot" tabindex="0" aria-label="快进更新说明"><Icons name="info" :size="13" /></span>
+            </UiTooltip>
+          </p>
           <div v-if="state.modal.errorText" class="err-box">
             <div>{{ state.modal.errorText }}</div>
             <div class="flex-row">
@@ -213,7 +236,12 @@ const pickTargetFolder = async () => { const p = await pickFolder("选择目标�
         </template>
 
         <template v-else-if="state.modal.kind === 'pushPending' && state.modal.pushPending">
-          <p>本地提交已完成。取消或推送失败不会重复生成提交，您可以随时稍后只重试推送。</p>
+          <div class="note-row">
+            <span>本地提交已完成，可随时重试推送</span>
+            <UiTooltip text="取消或推送失败都不会重复生成提交，稍后只会重试推送" side="top">
+              <span class="info-dot" tabindex="0" aria-label="推送说明"><Icons name="info" :size="13" /></span>
+            </UiTooltip>
+          </div>
           <div v-if="state.modal.pushPending.pushError" class="err-box">{{ state.modal.pushPending.pushError }}</div>
           <template v-if="state.modal.pushPending.preview">
             <div>目标：<span class="mono">{{ state.modal.pushPending.preview.remote }} / {{ state.modal.pushPending.preview.remoteBranch }}</span></div>
@@ -248,10 +276,10 @@ const pickTargetFolder = async () => { const p = await pickFolder("选择目标�
             <label class="inline-check"><input v-model="batchCreateIfMissing" type="checkbox" /><span>若本地不存在则基于当前分支创建</span></label>
           </template>
           <template v-else>
-            <label class="field"><span>统一提交说明模板</span><input v-model="batchCommitSharedMsg" class="input" placeholder="输入批量提交说明…" @input="syncBatchSharedMessage" /></label>
+            <label class="field"><span>统一提交说明</span><input v-model="batchCommitSharedMsg" class="input" placeholder="输入批量提交说明…" @input="syncBatchSharedMessage" /></label>
             <div class="preview-list">
               <div v-for="item in batchTargetRepos" :key="item.record.worktreeId" class="batch-commit-row">
-                <div class="between-row"><strong>{{ item.record.displayName }}</strong><span class="badge">{{ effectiveRepoMode(item.record.worktreeId) === "checkbox" ? "勾选整仓" : "暂存区" }}</span></div>
+                <div class="between-row"><strong>{{ item.record.displayName }}</strong><span class="badge">{{ effectiveRepoMode(item.record.worktreeId) === "checkbox" ? "勾选模式（整仓）" : "暂存区模式" }}</span></div>
                 <input v-model="batchPerRepoMessages[item.record.worktreeId]" class="input" placeholder="此仓库的提交说明…" />
               </div>
             </div>
@@ -327,13 +355,18 @@ const pickTargetFolder = async () => { const p = await pickFolder("选择目标�
         </template>
 
         <template v-else-if="state.modal.kind === 'stashSave'">
-          <label class="field"><span>储藏备注（可选）</span><input v-model="stashMessage" class="input" placeholder="例如 WIP: 重构前临时保存" /></label>
+          <label class="field"><span>储藏备注（可选）</span><input v-model="stashMessage" class="input" placeholder="例如：WIP 重构前临时保存" /></label>
           <label class="inline-check"><input v-model="stashIncludeUntracked" type="checkbox" /><span>包含未跟踪文件 (-u)</span></label>
           <label v-if="(state.modal.targetPaths?.length ?? 0) > 0" class="inline-check"><input v-model="stashSelectedOnly" type="checkbox" /><span>仅储藏选中的 {{ state.modal.targetPaths?.length }} 个路径</span></label>
         </template>
 
         <template v-else-if="state.modal.kind === 'shelve'">
-          <div class="muted">独立保存到应用 SQLite 中，不污染 Git refs/stash；搁置后将恢复选中文件的工作区更改。</div>
+          <div class="muted note-row">
+            <span>保存到应用内置搁置区（不写入 Git Stash）</span>
+            <UiTooltip text="搁置后将恢复选中文件的工作区更改；数据保存在应用 SQLite 中" side="top">
+              <span class="info-dot" tabindex="0" aria-label="搁置说明"><Icons name="info" :size="13" /></span>
+            </UiTooltip>
+          </div>
           <label class="field"><span>搁置名称</span><input v-model="shelfName" class="input" placeholder="例如 auth-cleanup" /></label>
           <div class="preview-list">
             <div v-for="p in state.modal.targetPaths ?? []" :key="p" class="preview-row mono">{{ p }}</div>
@@ -367,12 +400,17 @@ const pickTargetFolder = async () => { const p = await pickFolder("选择目标�
         <template v-else-if="state.modal.kind === 'resetPreview' && state.modal.resetPreview">
           <div>目标提交：<strong class="mono">{{ state.modal.resetPreview.targetShortOid }}</strong> · {{ state.modal.resetPreview.targetSubject }}</div>
           <div class="field">
-            <span>重置模式</span>
-            <label v-for="[m, desc] in ([['soft', 'Soft（仅移动分支指针，保留暂存区与工作区）'], ['mixed', 'Mixed（默认：重置暂存区，保留工作区）'], ['hard', 'Hard（危险：覆盖已跟踪工作区未提交修改）']] as const)" :key="m" class="inline-check">
+            <span class="note-row">
+              <span>重置模式</span>
+              <UiTooltip text="Soft 保留暂存区与工作区；Mixed 重置暂存区并保留工作区；Hard 会覆盖已跟踪文件的未提交修改" side="top">
+                <span class="info-dot" tabindex="0" aria-label="重置模式说明"><Icons name="info" :size="13" /></span>
+              </UiTooltip>
+            </span>
+            <label v-for="[m, desc] in ([['soft', 'Soft · 仅移动分支指针'], ['mixed', 'Mixed（默认）· 重置暂存区'], ['hard', 'Hard（危险）· 覆盖工作区修改']] as const)" :key="m" class="inline-check">
               <input v-model="resetMode" type="radio" :value="m" /><span>{{ desc }}</span>
             </label>
           </div>
-          <div v-if="resetMode === 'hard' && state.modal.resetPreview.dirtyFileCount > 0" class="warn-box">警告：当前工作区有 {{ state.modal.resetPreview.dirtyFileCount }} 个已跟踪变更将被 Hard Reset 永久覆盖！</div>
+          <div v-if="resetMode === 'hard' && state.modal.resetPreview.dirtyFileCount > 0" class="warn-box">警告：当前工作区有 {{ state.modal.resetPreview.dirtyFileCount }} 个已跟踪变更，将被硬重置 (Hard Reset) 永久覆盖！</div>
           <div class="muted">将从当前分支历史移除以下 {{ state.modal.resetPreview.commitsToMove.length }} 条提交引用：</div>
           <div class="preview-list">
             <div v-for="c in state.modal.resetPreview.commitsToMove" :key="c.oid" class="preview-row"><span class="mono">{{ c.shortOid }}</span><span>{{ c.subject }}</span></div>
@@ -390,7 +428,7 @@ const pickTargetFolder = async () => { const p = await pickFolder("选择目标�
 
         <template v-else-if="state.modal.kind === 'applyPatch' || state.modal.kind === 'importPatchShelf'">
           <label v-if="state.modal.kind === 'importPatchShelf'" class="field"><span>搁置名称</span><input v-model="importShelfName" class="input" placeholder="例如：评审建议补丁" /></label>
-          <div class="between-row"><span>Unified Diff 补丁内容</span><button class="btn" @click="pastePatch">从剪贴板粘贴</button></div>
+          <div class="between-row"><span>统一差异格式（Unified Diff）补丁内容</span><button class="btn" @click="pastePatch">从剪贴板粘贴</button></div>
           <textarea v-model="patchInputText" class="input mono" rows="9" placeholder="粘贴 unified diff (diff --git ...)" />
           <label v-if="state.modal.kind === 'applyPatch'" class="inline-check"><input v-model="patchThreeWay" type="checkbox" /><span>冲突时启用三路合并 (--3way)</span></label>
         </template>
@@ -403,8 +441,8 @@ const pickTargetFolder = async () => { const p = await pickFolder("选择目标�
           <label class="field"><span>新的搁置名称</span><input v-model="renameShelfInput" class="input" placeholder="输入新名称…" /></label>
         </template>
 
-      <template v-if="!['watchLimit', 'recovery', 'remotes'].includes(state.modal.kind)" #footer>
-        <button class="btn" @click="closeModal">{{ state.modal.kind === "pushPending" ? "暂不推送（保留本地提交）" : state.modal.kind === "batchFetch" || state.modal.kind === "shelfPreview" ? "关闭" : "取消" }}</button>
+      <template v-if="!['watchLimit', 'recovery'].includes(state.modal.kind)" #footer>
+        <button class="btn" @click="closeModal">{{ state.modal.kind === "pushPending" ? "暂不推送" : ["batchFetch", "shelfPreview", "remotes"].includes(state.modal.kind) ? "关闭" : "取消" }}</button>
 
         <button v-if="state.modal.kind === 'operationPreview' && state.modal.plan" class="btn btn-primary" :disabled="!state.modal.plan.trusted || Boolean(state.modal.errorText)" @click="confirmAndExecutePlan(state.modal.plan.planId)">{{ state.modal.plan.andPush ? "执行提交并继续推送" : "确认执行" }}</button>
         <template v-else-if="state.modal.kind === 'pushPending'">
@@ -431,7 +469,7 @@ const pickTargetFolder = async () => { const p = await pickFolder("选择目标�
         <button v-else-if="state.modal.kind === 'confirmRevert'" class="btn btn-danger" :disabled="(state.modal.targetPaths?.length ?? 0) === 0" @click="submitActiveOp(async (wt) => { const ps = [...(state.modal.targetPaths ?? [])]; await api.revertWorkingPaths(wt, ps); for (const p of ps) { delete state.checkedFiles[p]; delete state.checkedHunks[p]; delete state.checkedLines[p]; } state.bannerNotice = `已回滚 ${ps.length} 个文件的工作区改动`; })">确认回滚</button>
         <button v-else-if="state.modal.kind === 'resetPreview' && state.modal.resetPreview" class="btn btn-danger" @click="submitActiveOp(async (wt) => { state.bannerNotice = await api.resetToCommit(wt, state.modal.resetPreview!.planId, resetMode); })">执行重置 ({{ resetMode }})</button>
         <button v-else-if="state.modal.kind === 'rewordCommit' && state.modal.rewordTarget" class="btn btn-primary" :disabled="!rewordText.trim()" @click="submitActiveOp(async (wt) => { await handleGitOpResult(await api.rewordCommit(wt, state.modal.rewordTarget!.oid, rewordText.trim())); }, false)">保存提交说明</button>
-        <button v-else-if="state.modal.kind === 'confirmClearStash'" class="btn btn-danger" @click="submitActiveOp(async (wt) => { await api.stashClear(wt); state.bannerNotice = '已清空全部 Git Stash'; })">确认清空全部</button>
+        <button v-else-if="state.modal.kind === 'confirmClearStash'" class="btn btn-danger" @click="submitActiveOp(async (wt) => { await api.stashClear(wt); state.bannerNotice = '已清空全部储藏 (Stash)'; })">确认清空全部</button>
         <button v-else-if="state.modal.kind === 'applyPatch'" class="btn btn-primary" :disabled="!patchInputText.trim()" @click="submitActiveOp(async (wt) => { state.bannerNotice = (await api.applyPatchText(wt, patchInputText, patchThreeWay)) || '已应用补丁到工作区'; })">应用补丁</button>
         <button v-else-if="state.modal.kind === 'importPatchShelf'" class="btn btn-primary" :disabled="!patchInputText.trim()" @click="submitActiveOp(async (wt) => { const n = importShelfName.trim() || '导入补丁'; await api.importPatchToShelf(wt, n, patchInputText); state.shelves = await api.listShelves(wt); state.leftSubTab = 'shelf'; state.bannerNotice = `已导入补丁到搁置区: ${n}`; }, false)">导入到搁置区</button>
         <button v-else-if="state.modal.kind === 'changelistModal'" class="btn btn-primary" :disabled="!changelistInput.trim()" @click="submitActiveOp(async (wt) => { const n = changelistInput.trim(); const ren = state.modal.changelistAction === 'rename' && state.modal.changelistId; if (ren) await api.renameChangelist(wt, ren, n); else await api.createChangelist(wt, n); state.changelists = await api.listChangelists(wt); state.bannerNotice = ren ? `已重命名变更列表为 ${n}` : `已新建变更列表 ${n}`; }, false)">{{ state.modal.changelistAction === "rename" ? "保存名称" : "创建列表" }}</button>

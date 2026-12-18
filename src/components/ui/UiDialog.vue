@@ -14,6 +14,7 @@ const props = withDefaults(defineProps<{
   height?: number | string;
   preventEscape?: boolean;
   noBodyPadding?: boolean;
+  zIndex?: number;
 }>(), {
   open: true,
   title: "",
@@ -22,6 +23,7 @@ const props = withDefaults(defineProps<{
   height: undefined,
   preventEscape: false,
   noBodyPadding: false,
+  zIndex: undefined,
 });
 
 const emit = defineEmits<{
@@ -35,8 +37,13 @@ const dialogVars = computed(() => {
   if (props.height !== undefined) {
     vars["--dialog-h"] = typeof props.height === "number" ? `min(${props.height}px, calc(100vh - 48px))` : props.height;
   }
+  if (props.zIndex !== undefined) {
+    vars["z-index"] = String(props.zIndex);
+  }
   return vars;
 });
+
+const overlayStyle = computed(() => (props.zIndex !== undefined ? { zIndex: String(props.zIndex) } : undefined));
 
 function onOpenChange(nextOpen: boolean) {
   if (!nextOpen) emit("close");
@@ -54,7 +61,7 @@ function onEscapeKeyDown(event: KeyboardEvent) {
 <template>
   <DialogRoot :open="open" @update:open="onOpenChange">
     <DialogPortal>
-      <DialogOverlay class="ui-dialog-overlay" />
+      <DialogOverlay class="ui-dialog-overlay" :style="overlayStyle" />
       <DialogContent
         class="ui-dialog-content"
         :style="dialogVars"

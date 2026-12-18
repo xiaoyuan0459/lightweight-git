@@ -4,7 +4,9 @@ import { api } from "../api/tauri";
 import type { GpgConfig } from "../api/types";
 import { formatCombo, SHORTCUT_DEFINITIONS } from "../composables/useShortcuts";
 import { applyTheme, effectiveCommitMode, extractMessage, refreshCherryPickedHighlights, state, switchCommitMode } from "../stores/appStore";
+import Icons from "./Icons.vue";
 import UiDialog from "./ui/UiDialog.vue";
+import UiTooltip from "./ui/UiTooltip.vue";
 
 type SectionKey = "git" | "log" | "signing" | "appearance" | "shortcuts" | "storage";
 const SECTIONS: Array<[SectionKey, string]> = [
@@ -132,26 +134,30 @@ async function clearWorkspaceCaches() {
 
       <div class="settings-panel">
         <template v-if="activeSection === 'git'">
-          <h4>提交方式</h4>
-          <p class="muted">切换模式只改界面展示与执行策略，绝不自动写入或清空 Git 真实暂存区。</p>
+          <div class="h-row">
+            <h4>提交方式</h4>
+            <UiTooltip text="切换模式只改界面展示与执行策略，绝不自动写入或清空 Git 真实暂存区" side="top">
+              <span class="info-dot" tabindex="0" aria-label="提交方式说明"><Icons name="info" :size="13" /></span>
+            </UiTooltip>
+          </div>
 
           <div class="field">
             <div class="strong">全局默认模式</div>
-            <label class="inline-check"><input type="radio" name="globalMode" :checked="state.settings.defaultCommitMode === 'checkbox'" @change="switchCommitMode('checkbox', 'global')" /><span>勾选提交（Rebased 习惯：通过临时索引仅提交勾选项）</span></label>
-            <label class="inline-check"><input type="radio" name="globalMode" :checked="state.settings.defaultCommitMode === 'stage'" @change="switchCommitMode('stage', 'global')" /><span>Git 暂存区模式（直接展示已暂存 / 未暂存并提交真实索引）</span></label>
+            <label class="inline-check"><input type="radio" name="globalMode" :checked="state.settings.defaultCommitMode === 'checkbox'" @change="switchCommitMode('checkbox', 'global')" /><span>勾选提交（临时索引）</span></label>
+            <label class="inline-check"><input type="radio" name="globalMode" :checked="state.settings.defaultCommitMode === 'stage'" @change="switchCommitMode('stage', 'global')" /><span>Git 暂存区模式（真实索引）</span></label>
           </div>
 
           <div v-if="state.activeWorktreeId" class="field">
             <div class="strong">当前仓库覆盖</div>
             <div class="btn-row">
-              <button class="btn" :class="{ 'btn-primary': effectiveCommitMode === 'checkbox' }" @click="switchCommitMode('checkbox', 'workspace')">当前仓库使用勾选模式</button>
-              <button class="btn" :class="{ 'btn-primary': effectiveCommitMode === 'stage' }" @click="switchCommitMode('stage', 'workspace')">当前仓库使用暂存区模式</button>
+              <button class="btn" :class="{ 'btn-primary': effectiveCommitMode === 'checkbox' }" @click="switchCommitMode('checkbox', 'workspace')">本仓库使用勾选模式</button>
+              <button class="btn" :class="{ 'btn-primary': effectiveCommitMode === 'stage' }" @click="switchCommitMode('stage', 'workspace')">本仓库使用暂存区模式</button>
             </div>
           </div>
 
-          <label class="inline-check"><input v-model="state.settings.singleClickPreview" type="checkbox" @change="saveSettings" /><span>单击变更文件时同步预览 Diff</span></label>
-          <label class="inline-check"><input type="checkbox" :checked="state.settings.syntaxHighlighting !== false" @change="state.settings.syntaxHighlighting = ($event.target as HTMLInputElement).checked; saveSettings()" /><span>Diff 代码语法高亮</span></label>
-          <label class="inline-check"><input v-model="state.settings.showWhitespace" type="checkbox" @change="saveSettings" /><span>Diff 显示空格与制表符标记</span></label>
+          <label class="inline-check"><input v-model="state.settings.singleClickPreview" type="checkbox" @change="saveSettings" /><span>单击变更文件时同步预览差异</span></label>
+          <label class="inline-check"><input type="checkbox" :checked="state.settings.syntaxHighlighting !== false" @change="state.settings.syntaxHighlighting = ($event.target as HTMLInputElement).checked; saveSettings()" /><span>差异内容语法高亮</span></label>
+          <label class="inline-check"><input v-model="state.settings.showWhitespace" type="checkbox" @change="saveSettings" /><span>差异中显示空格与制表符标记</span></label>
         </template>
 
         <template v-else-if="activeSection === 'log'">
@@ -162,11 +168,11 @@ async function clearWorkspaceCaches() {
               <option :value="100">100</option><option :value="200">200（推荐）</option><option :value="500">500</option>
             </select>
           </label>
-          <label class="inline-check"><input v-model="state.settings.showTagNames" type="checkbox" @change="saveSettings" /><span>在提交图行内显示标签名称</span></label>
+          <label class="inline-check"><input v-model="state.settings.showTagNames" type="checkbox" @change="saveSettings" /><span>显示标签名称</span></label>
           <label class="inline-check"><input v-model="state.settings.compactRefs" type="checkbox" @change="saveSettings" /><span>紧凑显示分支/标签徽章</span></label>
-          <label class="inline-check"><input v-model="state.settings.alignRefLabels" type="checkbox" @change="saveSettings" /><span>将分支/标签徽章对齐到行右侧</span></label>
-          <label class="inline-check"><input v-model="state.settings.preferCommitDate" type="checkbox" @change="saveSettings" /><span>日期列优先显示提交时间（默认显示作者时间）</span></label>
-          <label class="inline-check"><input v-model="state.settings.highlightCherryPicked" type="checkbox" @change="toggleCherryPickSetting" /><span>高亮已在对比分支拣选的等效提交</span></label>
+          <label class="inline-check"><input v-model="state.settings.alignRefLabels" type="checkbox" @change="saveSettings" /><span>分支/标签徽章右对齐</span></label>
+          <label class="inline-check"><input v-model="state.settings.preferCommitDate" type="checkbox" @change="saveSettings" /><span>日期列优先显示提交时间</span></label>
+          <label class="inline-check"><input v-model="state.settings.highlightCherryPicked" type="checkbox" @change="toggleCherryPickSetting" /><span>高亮已拣选提交</span></label>
           <label class="field-row">
             <span>提交详情面板位置</span>
             <select v-model="state.settings.detailLayout" class="input" @change="saveSettings">
@@ -176,14 +182,18 @@ async function clearWorkspaceCaches() {
         </template>
 
         <template v-else-if="activeSection === 'signing'">
-          <h4>外部差异对比工具</h4>
-          <p class="muted">填写已加入 PATH 的命令名称（允许字符：[A-Za-z0-9_.-]+，例如 code、meld、kdiff3、bcomp）。</p>
+          <div class="h-row">
+            <h4>外部差异对比工具</h4>
+            <UiTooltip text="填写已加入 PATH 的命令名称，允许字母、数字、下划线、连字符和点，例如 code、meld、kdiff3、bcomp" side="top">
+              <span class="info-dot" tabindex="0" aria-label="外部差异工具说明"><Icons name="info" :size="13" /></span>
+            </UiTooltip>
+          </div>
           <label class="field-row">
             <span>工具命令</span>
             <input v-model="state.settings.externalDiffTool" class="input mono" placeholder="例如：code 或 meld" @change="saveSettings" />
           </label>
 
-          <h4 style="margin-top: 8px">提交签名 (GPG / SSH / X.509)</h4>
+          <h4 class="section-gap">提交签名 (GPG / SSH / X.509)</h4>
           <div v-if="!state.activeWorktreeId" class="muted">请先打开一个本地仓库以读取并修改签名配置。</div>
           <div v-else-if="gpgLoading" class="muted">正在读取 Git 签名配置…</div>
           <template v-else-if="gpgCfg">
@@ -203,8 +213,8 @@ async function clearWorkspaceCaches() {
 
         <template v-else-if="activeSection === 'appearance'">
           <h4>界面主题</h4>
-          <label class="inline-check"><input v-model="state.settings.theme" type="radio" value="dark" @change="saveSettings" /><span>Islands Dark（深色）</span></label>
-          <label class="inline-check"><input v-model="state.settings.theme" type="radio" value="light" @change="saveSettings" /><span>Islands Light（浅色）</span></label>
+          <label class="inline-check"><input v-model="state.settings.theme" type="radio" value="dark" @change="saveSettings" /><span>Islands Dark · 深色</span></label>
+          <label class="inline-check"><input v-model="state.settings.theme" type="radio" value="light" @change="saveSettings" /><span>Islands Light · 浅色</span></label>
         </template>
 
         <template v-else-if="activeSection === 'shortcuts'">
@@ -238,7 +248,7 @@ async function clearWorkspaceCaches() {
             <div>已打开仓库：<strong>{{ state.diagnostics.openRepoCount }}</strong></div>
             <div>实时关注：<strong>{{ state.diagnostics.liveWatchCount }}</strong>（活跃监听 {{ state.diagnostics.activeWatcherCount }}）</div>
             <div>日志内存缓存：<strong>{{ (state.diagnostics.logCacheBytes / 1048576).toFixed(2) }} MiB</strong></div>
-            <div>Diff 内存缓存：<strong>{{ (state.diagnostics.diffCacheBytes / 1048576).toFixed(2) }} MiB</strong></div>
+            <div>差异内存缓存：<strong>{{ (state.diagnostics.diffCacheBytes / 1048576).toFixed(2) }} MiB</strong></div>
             <div class="muted mono">数据库：{{ state.diagnostics.dbPath }}</div>
           </div>
           <div v-if="cacheError" class="err-box">{{ cacheError }}</div>
@@ -251,6 +261,10 @@ async function clearWorkspaceCaches() {
         </template>
       </div>
     </div>
+
+    <template #footer>
+      <button class="btn btn-primary" @click="close">完成</button>
+    </template>
   </UiDialog>
 </template>
 
@@ -262,6 +276,7 @@ async function clearWorkspaceCaches() {
 .nav-btn.active { background: var(--tab-active-bg); border-color: var(--tab-active-border); color: var(--text-strong); font-weight: 500; }
 .settings-panel { flex: 1; padding: 16px 20px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
 .settings-panel h4 { margin: 0; color: var(--text-strong); font-size: 13.5px; }
+.section-gap { margin-top: 8px !important; }
 .field-row { display: flex; align-items: center; gap: 8px; }
 .btn-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .keymap-table { width: 100%; border-collapse: collapse; }

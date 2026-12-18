@@ -6,6 +6,7 @@ import {
   focusRepository, openBatchFetchPreview, openBatchWritePreview, setError, state, toggleLiveWatchWithPrompt,
 } from "../stores/appStore";
 import Icons from "./Icons.vue";
+import UiTooltip from "./ui/UiTooltip.vue";
 
 const previewWorktreeId = ref<string | null>(
   state.repositories.find((r) => r.isActive)?.record.worktreeId ?? state.repositories[0]?.record.worktreeId ?? null,
@@ -128,7 +129,7 @@ function statusPillLabel(item: RepoOverviewItem): string {
               <span class="repo-avatar" :style="repoAvatarStyle(item.record.displayName)">{{ item.record.displayName.charAt(0).toUpperCase() }}</span>
               <span class="strong repo-name-cut">{{ item.record.displayName }}</span>
             </span>
-            <span class="muted row-summary">{{ item.record.snapshot ? `${item.record.snapshot.changedCount} 改 / ${item.record.snapshot.untrackedCount} 新` : "未检查" }}</span>
+            <span class="muted row-summary">{{ item.record.snapshot ? `修改 ${item.record.snapshot.changedCount} · 新增 ${item.record.snapshot.untrackedCount}` : "未检查" }}</span>
           </div>
           <div class="muted mono" style="padding-left:24px">{{ item.record.snapshot?.branchHead ?? "未知" }}</div>
         </div>
@@ -138,18 +139,33 @@ function statusPillLabel(item: RepoOverviewItem): string {
     <section class="ov-center island">
       <div class="ov-toolbar">
         <div class="ov-tools-left">
-          <button class="btn" @click="selectAllBatch(selectedBatchIds.length < state.repositories.length)">
-            {{ selectedBatchIds.length === state.repositories.length ? "取消全选" : "全选" }}
-          </button>
-          <button class="btn" :disabled="batchRefreshing" @click="batchLocalRefresh">
-            {{ batchRefreshing ? (batchRefreshProgress || "刷新中...") : "批量本地刷新" }}
-          </button>
-          <button class="btn btn-primary" :disabled="selectedBatchIds.length === 0" @click="openBatchFetchPreview(selectedBatchIds)">
-            批量获取 ({{ selectedBatchIds.length }})
-          </button>
-          <button class="btn" :disabled="selectedBatchIds.length === 0" @click="state.modal = { kind: 'batchWrite', batchWriteMode: 'checkout', batchTargetIds: selectedBatchIds }">批量切分支</button>
-          <button class="btn" :disabled="selectedBatchIds.length === 0" @click="state.modal = { kind: 'batchWrite', batchWriteMode: 'commit', batchTargetIds: selectedBatchIds }">批量提交</button>
-          <button class="btn" :disabled="selectedBatchIds.length === 0" @click="openBatchWritePreview('push', selectedBatchIds, {})">批量推送</button>
+          <span class="muted selected-count">已选 {{ selectedBatchIds.length }}</span>
+          <UiTooltip text="批量本地刷新" side="bottom">
+            <button class="icon-btn toolbar-icon" :disabled="batchRefreshing" aria-label="批量本地刷新" @click="batchLocalRefresh">
+              <Icons name="refresh" :size="15" />
+            </button>
+          </UiTooltip>
+          <UiTooltip :text="selectedBatchIds.length > 0 ? `批量获取所选 ${selectedBatchIds.length} 个仓库` : '批量获取（请先勾选仓库）'" side="bottom">
+            <button class="icon-btn toolbar-icon primary" :disabled="selectedBatchIds.length === 0" aria-label="批量获取" @click="openBatchFetchPreview(selectedBatchIds)">
+              <Icons name="fetch" :size="15" />
+            </button>
+          </UiTooltip>
+          <UiTooltip text="批量切换分支" side="bottom">
+            <button class="icon-btn toolbar-icon" :disabled="selectedBatchIds.length === 0" aria-label="批量切换分支" @click="state.modal = { kind: 'batchWrite', batchWriteMode: 'checkout', batchTargetIds: selectedBatchIds }">
+              <Icons name="branch" :size="15" />
+            </button>
+          </UiTooltip>
+          <UiTooltip text="批量提交" side="bottom">
+            <button class="icon-btn toolbar-icon" :disabled="selectedBatchIds.length === 0" aria-label="批量提交" @click="state.modal = { kind: 'batchWrite', batchWriteMode: 'commit', batchTargetIds: selectedBatchIds }">
+              <Icons name="commit" :size="15" />
+            </button>
+          </UiTooltip>
+          <UiTooltip text="批量推送" side="bottom">
+            <button class="icon-btn toolbar-icon" :disabled="selectedBatchIds.length === 0" aria-label="批量推送" @click="openBatchWritePreview('push', selectedBatchIds, {})">
+              <Icons name="push" :size="15" />
+            </button>
+          </UiTooltip>
+          <span v-if="batchRefreshing" class="muted">{{ batchRefreshProgress || "刷新中…" }}</span>
         </div>
         <button v-if="state.activeWorktreeId" class="btn" @click="state.viewMode = 'single'">返回当前仓库</button>
       </div>
@@ -157,7 +173,18 @@ function statusPillLabel(item: RepoOverviewItem): string {
       <div class="ov-table-wrap">
         <table class="ov-table">
           <thead>
-            <tr><th style="width: 32px" /><th>仓库</th><th>状态</th><th>分支 / 上游</th><th>变更</th><th>最近提交</th><th>操作</th></tr>
+            <tr>
+              <th style="width: 32px">
+                <input
+                  type="checkbox"
+                  aria-label="全选仓库"
+                  :checked="selectedBatchIds.length === state.repositories.length && state.repositories.length > 0"
+                  :indeterminate="selectedBatchIds.length > 0 && selectedBatchIds.length < state.repositories.length"
+                  @change="selectAllBatch(($event.target as HTMLInputElement).checked)"
+                />
+              </th>
+              <th>仓库</th><th>状态</th><th>分支 / 上游</th><th>变更</th><th>最近提交</th><th>操作</th>
+            </tr>
           </thead>
           <tbody>
             <template v-for="item in state.repositories" :key="item.record.worktreeId">
@@ -184,24 +211,26 @@ function statusPillLabel(item: RepoOverviewItem): string {
                   </span>
                 </td>
                 <td>
-                  <template v-if="item.record.snapshot">{{ item.record.snapshot.changedCount }} 改 / {{ item.record.snapshot.untrackedCount }} 新</template>
+                  <template v-if="item.record.snapshot">修改 {{ item.record.snapshot.changedCount }} · 新增 {{ item.record.snapshot.untrackedCount }}</template>
                   <span v-else class="muted">未知</span>
                 </td>
                 <td class="subject-cell">
                   <span v-if="item.record.snapshot?.lastCommitOid" class="mono muted">{{ item.record.snapshot.lastCommitOid.slice(0, 7) }}</span>
                   {{ item.record.snapshot?.lastCommitSubject ?? "" }}
                 </td>
-                <td class="ops-cell" @click.stop>
-                  <button class="icon-btn sm hover-op" :class="{ pinned: item.record.isFavorite }" :title="item.record.isFavorite ? '取消收藏' : '收藏'" @click="toggleFavorite(item)">
-                    <Icons :name="item.record.isFavorite ? 'star-filled' : 'star'" :size="14" />
-                  </button>
-                  <button class="icon-btn sm hover-op" :class="{ watching: item.record.watchLive }" title="实时刷新（最多额外关注 2 个仓库）" @click="toggleLiveWatchWithPrompt(item.record.worktreeId, !item.record.watchLive)">
-                    <Icons name="eye" :size="14" />
-                  </button>
-                  <button class="icon-btn sm hover-op" title="读取当前快照" @click="refreshSnapshot(item)">
-                    <Icons name="refresh" :size="14" />
-                  </button>
-                  <button v-if="item.record.snapshot && !item.record.snapshot.available" class="mini-action" @click="relocateMissingRepo(item)">重新定位…</button>
+                <td @click.stop>
+                  <div class="ops-row">
+                    <button class="icon-btn sm hover-op" :class="{ pinned: item.record.isFavorite }" :title="item.record.isFavorite ? '取消收藏' : '收藏'" :aria-label="item.record.isFavorite ? '取消收藏' : '收藏'" @click="toggleFavorite(item)">
+                      <Icons :name="item.record.isFavorite ? 'star-filled' : 'star'" :size="14" />
+                    </button>
+                    <button class="icon-btn sm hover-op" :class="{ watching: item.record.watchLive }" title="实时刷新（最多额外关注 2 个仓库）" aria-label="切换实时刷新" @click="toggleLiveWatchWithPrompt(item.record.worktreeId, !item.record.watchLive)">
+                      <Icons name="eye" :size="14" />
+                    </button>
+                    <button class="icon-btn sm hover-op" title="刷新快照" aria-label="刷新快照" @click="refreshSnapshot(item)">
+                      <Icons name="refresh" :size="14" />
+                    </button>
+                    <button v-if="item.record.snapshot && !item.record.snapshot.available" class="mini-action" @click="relocateMissingRepo(item)">重新定位…</button>
+                  </div>
                 </td>
               </tr>
               <tr v-if="state.expandedOverviewIds[item.record.worktreeId]" class="detail-expand-row">
@@ -218,7 +247,7 @@ function statusPillLabel(item: RepoOverviewItem): string {
                       </div>
                     </div>
                   </div>
-                  <div v-else class="muted">加载摘要详情中…</div>
+                  <div v-else class="muted">正在加载摘要详情…</div>
                 </td>
               </tr>
             </template>
@@ -236,13 +265,13 @@ function statusPillLabel(item: RepoOverviewItem): string {
         </div>
         <div class="mono muted path-wrap">{{ previewItem.record.path }}</div>
         <div class="detail-kv"><span class="muted">状态</span><span>{{ statusPillLabel(previewItem) }}</span></div>
-        <div class="detail-kv"><span class="muted">信任</span><span>{{ previewItem.record.trusted ? "已信任" : "未信任（远端需确认）" }}</span></div>
+        <div class="detail-kv"><span class="muted">信任</span><span>{{ previewItem.record.trusted ? "已信任" : "未信任（执行远端操作前需确认）" }}</span></div>
         <div v-if="previewItem.watchDegraded" class="degraded-msg">{{ previewItem.watchDegraded }}</div>
         <div v-if="previewItem.record.snapshot?.unavailableReason" class="degraded-msg">
           {{ previewItem.record.snapshot.unavailableReason }}
           <div><button class="btn" @click="relocateMissingRepo(previewItem)">重新定位仓库路径…</button></div>
         </div>
-        <button class="btn btn-primary" @click="focusRepository(previewItem.record.worktreeId)">聚焦并打开日志</button>
+        <button class="btn btn-primary" @click="focusRepository(previewItem.record.worktreeId)">打开此仓库</button>
       </div>
     </aside>
   </div>
@@ -290,9 +319,30 @@ function statusPillLabel(item: RepoOverviewItem): string {
 .ov-tools-left {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   flex-wrap: wrap;
   min-width: 0;
+}
+
+.selected-count { margin-right: 4px; white-space: nowrap; }
+
+.toolbar-icon {
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--border-control);
+  border-radius: var(--control-radius);
+}
+
+.toolbar-icon.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+.toolbar-icon.primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+  color: #ffffff;
 }
 
 .ov-left-list {
@@ -390,6 +440,7 @@ function statusPillLabel(item: RepoOverviewItem): string {
   font-weight: 500;
   position: sticky;
   top: 0;
+  z-index: 1;
 }
 
 .ov-table tbody tr:hover {
@@ -469,9 +520,10 @@ function statusPillLabel(item: RepoOverviewItem): string {
   text-overflow: ellipsis;
 }
 
-.ops-cell {
+.ops-row {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 2px;
 }
 

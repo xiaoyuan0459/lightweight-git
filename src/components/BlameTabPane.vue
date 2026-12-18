@@ -29,7 +29,7 @@ async function jumpToCommit(oid: string) {
         <button class="icon-btn sm" title="关闭" @click="closeDiffTab(tab.id)"><Icons name="close" :size="14" /></button>
       </div>
     </div>
-    <div v-if="tab.loading" class="placeholder">加载 Blame 信息中…</div>
+    <div v-if="tab.loading" class="placeholder">正在加载逐行追溯 (Blame)…</div>
     <div v-else-if="tab.error" class="placeholder error">{{ tab.error }}</div>
     <div v-else class="blame-scroll">
       <table class="blame-table mono">

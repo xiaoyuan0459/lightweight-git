@@ -14,7 +14,7 @@ function initialOf(name: string): string {
         <Icons name="rebased" :size="44" />
         <div>
           <h2>Rebased Lite</h2>
-          <p class="subtitle">轻量独立 Git 客户端 · Islands UI 工作流与双模式安全提交</p>
+          <p class="subtitle">轻量独立 Git 客户端</p>
         </div>
       </div>
 

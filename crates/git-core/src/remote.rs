@@ -66,7 +66,7 @@ pub fn fetch_remote(
     let remotes = list_remotes(r, id, false, cancel)?;
     if remotes.is_empty() {
         return Err(GitError::Validation {
-            message: "No remotes configured for this repository".into(),
+            message: "当前仓库尚未配置远端".into(),
         });
     }
     let target = match remote_opt.map(str::trim).filter(|s| !s.is_empty()) {
@@ -104,11 +104,11 @@ pub fn update_fast_forward(r: &GitRunner, id: &RepoIdentity, trusted: bool) -> G
     }
     if status.detached {
         return Err(GitError::Validation {
-            message: "Cannot update while HEAD is detached".into(),
+            message: "HEAD 处于分离状态，无法更新".into(),
         });
     }
     let upstream = status.upstream.clone().ok_or_else(|| GitError::Validation {
-        message: "Current branch has no upstream tracking branch".into(),
+        message: "当前分支尚未设置上游跟踪分支".into(),
     })?;
     let rem = resolve_branch_remote(r, id, &status.branch_head, &upstream);
     fetch_remote(r, id, rem.as_deref(), true, None)?;
@@ -152,13 +152,13 @@ pub fn preview_push_up_to(r: &GitRunner, id: &RepoIdentity, target_opt: Option<&
     let status = read_status(r, id, false, None)?;
     if status.detached || status.unborn {
         return Err(GitError::Validation {
-            message: "Cannot push from detached or unborn HEAD".into(),
+            message: "分离 HEAD 或尚无提交时无法推送".into(),
         });
     }
     let remotes = list_remotes(r, id, false, None)?;
     if remotes.is_empty() {
         return Err(GitError::Validation {
-            message: "No remotes configured for push".into(),
+            message: "当前仓库尚未配置可用于推送的远端".into(),
         });
     }
     let target_oid = match target_opt.map(str::trim).filter(|s| !s.is_empty()) {
@@ -278,7 +278,7 @@ pub fn execute_push_with_options(r: &GitRunner, id: &RepoIdentity, opts: PushOpt
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| GitError::Validation {
-                message: "受保护强推需要明确的预期远端提交 ID (--force-with-lease)".into(),
+                message: "受保护强制推送需要明确的远端预期提交 ID（--force-with-lease）".into(),
             })?;
         args.push(format!(
             "--force-with-lease=refs/heads/{dest}:{}",

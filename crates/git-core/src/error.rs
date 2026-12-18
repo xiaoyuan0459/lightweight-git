@@ -5,57 +5,65 @@ pub type GitResult<T> = Result<T, GitError>;
 
 #[derive(Debug, Error)]
 pub enum GitError {
-    #[error("The selected path is not a Git repository: {path}")]
+    #[error("所选路径不是 Git 仓库：{path}")]
     NotARepo { path: String },
 
-    #[error("System Git executable was not found")]
+    #[error("未找到系统 Git 可执行文件")]
     GitNotFound,
 
-    #[error("Git command `{command}` failed (exit {exit_code:?}): {message}")]
+    #[error("Git 命令 `{command}` 执行失败（退出码 {exit_code:?}）：{message}")]
     CommandFailed {
         command: String,
         exit_code: Option<i32>,
         message: String,
     },
 
-    #[error("Operation was cancelled")]
+    #[error("{message}")]
+    AuthRequired {
+        host: String,
+        protocol: String,
+        method: String,
+        message: String,
+    },
+
+    #[error("操作已取消")]
     Cancelled,
 
-    #[error("Preview state is stale ({reason}). Review changes and generate a new preview.")]
+    #[error("预览状态已过期（{reason}），请重新检查变更并生成新的预览。")]
     StalePlan { reason: String },
 
-    #[error("Selected paths already have staged changes: {paths:?}")]
+    #[error("所选路径已包含暂存区变更：{paths:?}")]
     MixedStagedConflict { paths: Vec<String> },
 
-    #[error("Commit created {new_head}, but a hook rewrote tree ({expected_tree} -> {actual_tree}). Index sync stopped.")]
+    #[error("提交已创建（{new_head}），但钩子改写了树对象（{expected_tree} → {actual_tree}），已停止同步暂存区。")]
     HookRewriteDetected {
         new_head: String,
         expected_tree: String,
         actual_tree: String,
     },
 
-    #[error("External process modified the real index while committing. Index sync stopped without discarding changes.")]
+    #[error("提交期间外部进程修改了真实暂存区，已停止同步且未丢弃任何更改。")]
     ExternalIndexChanged,
 
-    #[error("Branch cannot fast-forward cleanly. Keep local state and resolve manually.")]
+    #[error("分支无法干净地快进，已保留本地状态，请手动处理。")]
     NonFastForward { message: String },
 
-    #[error("Repository has an ongoing operation ({operation}). Finish or abort it first.")]
+    #[error("仓库有进行中的操作（{operation}），请先完成或中止。")]
     OngoingOperation { operation: String },
 
-    #[error("Repository is not trusted yet. Confirm trust before running remote or hook operations.")]
+    #[error("仓库尚未信任，请先确认信任后再执行远端或钩子操作。")]
     UntrustedRepo,
 
-    #[error("Diff exceeds preview safety limits ({size_bytes} bytes, {lines} lines). Patch generation is blocked.")]
+    #[error("差异超出预览安全限制（{size_bytes} 字节，{lines} 行），已阻止生成补丁。")]
     LargeOrTruncatedDiff { size_bytes: u64, lines: usize },
 
-    #[error("Git lock conflict ({message}). Keep the lock file and retry after the other process finishes.")]
+    #[error("Git 锁冲突（{message}），请保留锁文件并在其他进程结束后重试。")]
     LockConflict { message: String },
 
-    #[error("Validation error: {message}")]
+    #[error("校验失败：{message}")]
     Validation { message: String },
 
-    #[error("I/O error: {0}")]
+    #[error("I/O 错误：{0}")]
     Io(#[from] io::Error),
 }
 
@@ -65,6 +73,7 @@ impl GitError {
             Self::NotARepo { .. } => "NOT_A_REPO",
             Self::GitNotFound => "GIT_NOT_FOUND",
             Self::CommandFailed { .. } => "COMMAND_FAILED",
+            Self::AuthRequired { .. } => "AUTH_REQUIRED",
             Self::Cancelled => "CANCELLED",
             Self::StalePlan { .. } => "STALE_PLAN",
             Self::MixedStagedConflict { .. } => "MIXED_STAGED_CONFLICT",

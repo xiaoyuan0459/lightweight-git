@@ -2,7 +2,7 @@
 import { computed, ref, watch } from "vue";
 import { api } from "../api/tauri";
 import type { RebaseAction, RebaseTodoItem } from "../api/types";
-import { extractMessage, handleGitOpResult, setError, state } from "../stores/appStore";
+import { extractMessage, handleGitOpResult, state } from "../stores/appStore";
 import UiDialog from "./ui/UiDialog.vue";
 
 const items = ref<RebaseTodoItem[]>([]);
@@ -52,9 +52,9 @@ const validationMessage = computed(() => {
   let kept = false;
   for (const it of items.value) {
     if (it.action === "pick" || it.action === "reword") kept = true;
-    else if ((it.action === "squash" || it.action === "fixup") && !kept) return "Squash 或 Fixup 前面必须至少保留一个提交 (pick/reword)";
+    else if ((it.action === "squash" || it.action === "fixup") && !kept) return "压缩 (Squash) 或修正 (Fixup) 之前必须至少保留一个提交（pick / reword）";
   }
-  return kept ? null : "不能将所有提交都标记为 Drop";
+  return kept ? null : "不能将所有提交都标记为丢弃 (Drop)";
 });
 
 async function executeRebase() {
@@ -68,7 +68,6 @@ async function executeRebase() {
     await handleGitOpResult(res);
   } catch (err) {
     localError.value = extractMessage(err);
-    setError(err);
   } finally { running.value = false; }
 }
 </script>
@@ -87,7 +86,7 @@ async function executeRebase() {
     <div class="impact-bar">
       <span>重放顺序：最旧提交在最上方（自顶向下执行）</span>
       <span class="muted">
-        Pick {{ summaryCounts.pick }} · Reword {{ summaryCounts.reword }} · Squash {{ summaryCounts.squash }} · Fixup {{ summaryCounts.fixup }} · Drop {{ summaryCounts.drop }}
+        拣选 (Pick) {{ summaryCounts.pick }} · 改写说明 (Reword) {{ summaryCounts.reword }} · 压缩 (Squash) {{ summaryCounts.squash }} · 修正 (Fixup) {{ summaryCounts.fixup }} · 丢弃 (Drop) {{ summaryCounts.drop }}
       </span>
     </div>
 
@@ -99,7 +98,7 @@ async function executeRebase() {
             <button class="mini-action" :disabled="idx === items.length - 1" title="下移" @click="moveItem(idx, 1)">↓</button>
           </div>
           <select :value="item.action" class="input act-select" @change="onActionChange(item, ($event.target as HTMLSelectElement).value as RebaseAction)">
-            <option value="pick">pick</option><option value="reword">reword</option><option value="squash">squash</option><option value="fixup">fixup</option><option value="drop">drop</option>
+            <option value="pick">pick · 拣选</option><option value="reword">reword · 改写说明</option><option value="squash">squash · 压缩合并</option><option value="fixup">fixup · 修正合并</option><option value="drop">drop · 丢弃</option>
           </select>
           <span class="mono muted">{{ item.shortOid }}</span>
           <span class="todo-subject">{{ item.subject }}</span>
@@ -127,7 +126,7 @@ async function executeRebase() {
 .todo-row.act-drop .todo-subject { text-decoration: line-through; }
 .todo-main { display: flex; align-items: center; gap: 8px; }
 .move-btns { display: flex; gap: 2px; }
-.act-select { width: 92px; padding: 3px 6px; }
+.act-select { width: 136px; padding: 3px 6px; }
 .todo-subject { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .todo-msg-wrap { padding-left: 48px; }
 .todo-msg-wrap input { width: 100%; }

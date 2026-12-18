@@ -2,6 +2,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type * as T from "./types";
+import { isAuthRequired, promptForGitAuth } from "./authPrompt.ts";
 
 export function hasTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -13,7 +14,28 @@ export async function pickFolder(title: string): Promise<string | null> {
   return typeof picked === "string" ? picked : null;
 }
 
-const cmd = <R>(name: string, args?: Record<string, unknown>) => invoke<R>(name, args);
+const MAX_AUTH_ATTEMPTS = 3;
+
+/**
+ * Invokes a Tauri command. Credential challenges from Git open the in-app login dialog and retry
+ * the same command transparently. `execute_plan` plans are single-use, so those are retried by
+ * `confirmAndExecutePlan` after re-planning instead.
+ */
+const cmd = async <R>(name: string, args?: Record<string, unknown>): Promise<R> => {
+  let attempt = 0;
+  for (;;) {
+    try {
+      return await invoke<R>(name, args);
+    } catch (err) {
+      if (name !== "execute_plan" && isAuthRequired(err) && attempt < MAX_AUTH_ATTEMPTS) {
+        attempt += 1;
+        await promptForGitAuth(err, attempt - 1);
+        continue;
+      }
+      throw err;
+    }
+  }
+};
 const plan = (request: Record<string, unknown>) => cmd<T.OperationPlanSummary>("plan_operation", { request });
 
 export const api = {
@@ -192,6 +214,7 @@ export const api = {
     plan({ kind: "batchCheckout", worktreeIds, branchName, createIfMissing }),
   planBatchCommit: (items: T.BatchCommitTarget[]) => plan({ kind: "batchCommit", items }),
   planBatchPush: (worktreeIds: string[]) => plan({ kind: "batchPush", worktreeIds }),
+  planRaw: (request: Record<string, unknown>) => plan(request),
   executePlan: (planId: string, onMessage: (evt: T.PlanProgressEvent) => void) => {
     const onProgress = new Channel<T.PlanProgressEvent>();
     onProgress.onmessage = onMessage;
