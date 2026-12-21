@@ -2,7 +2,23 @@
 
 All notable changes to **Rebased Lite** are documented in this file.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-21
+
+### Fixed
+
+- Reject stale conflict resolutions and preserve externally staged files. Accept deletion only for a verified missing side of a conflict.
+- Require a new confirmation after push authentication. Retain batch results and exclude unknown outcomes from retries.
+- Show all batch commit paths, the full reset count with paged history, and the outgoing push count.
+- Restore selection, parent, and date filter across repository switches. Ignore late Diff replies and support commit hash searches.
+- Prevent a cleared repository session from returning on focus. Restore the default Node entry point for real-Git IPC tests.
+
+### Added
+
+- Windows installers use a localized directory chooser. Release packaging checks the NSIS directory page and the MSI folder selection controls.
+- A feedback dialog opens the project or a prefilled bug form. The optional app-only trace covers up to three minutes. Local history no longer saves free-form summaries.
+- Browse and create GitHub pull requests (including forks with an upstream remote, and syncing a fork with upstream) and same-project GitLab.com merge requests (including drafts). Page through reviews and read descriptions in the client.
+- Manage Git account profiles and repository credentials in Settings: bind or switch an account per repository, test remote authentication, toggle HTTP path usage, and purge OS credentials.
+- Switch the interface language between Simplified Chinese and English, with in-app toast notifications for operation results.
 
 ## [0.1.0] - 2026-12-18
 

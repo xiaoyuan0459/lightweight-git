@@ -1,6 +1,7 @@
 import type { RepoOverviewItem, RepoStatus } from "../api/types";
 
 export const MAX_LOADED_LOG_COMMITS = 4000;
+export const LOG_ROW_HEIGHT = 24;
 
 export function computeStatusSignature(s: RepoStatus): string {
   if (s.stateFingerprint) return s.stateFingerprint;

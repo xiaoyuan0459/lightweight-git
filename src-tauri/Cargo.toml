@@ -20,6 +20,9 @@ tauri-plugin-dialog.workspace = true
 tokio.workspace = true
 workspace = { path = "../crates/workspace" }
 
+[target.'cfg(windows)'.dependencies]
+windows-version = "=0.1.7"
+
 [dev-dependencies]
 tauri = { workspace = true, features = ["test"] }
 tempfile.workspace = true

@@ -305,6 +305,7 @@ pub struct GitLogSession {
     buffered: VecDeque<CommitRow>,
     pinned_stdin: Option<Vec<u8>>,
     pinned_rev_arg: Option<String>,
+    exact_commit: bool,
     lane_state: GraphLaneState,
     total_emitted: usize,
     exhausted: bool,
@@ -314,7 +315,7 @@ impl GitLogSession {
     pub fn open(runner: &GitRunner, identity: &RepoIdentity, filter: &LogFilter, untrusted: bool) -> GitResult<Self> {
         let branch_opt = filter.branch.as_deref().map(str::trim).filter(|s| !s.is_empty());
         let can_frontier = filter.is_unfiltered_dag();
-        let (frontier, pinned_stdin, pinned_rev_arg, exhausted) = match branch_opt {
+        let (frontier, mut pinned_stdin, mut pinned_rev_arg, mut exhausted) = match branch_opt {
             None | Some("--all") | Some("ALL") => {
                 let oids = collect_all_tips(runner, identity, untrusted)?;
                 if oids.is_empty() {
@@ -338,6 +339,38 @@ impl GitLogSession {
                 }
             }
         };
+        let mut exact_commit = false;
+        if let Some(needle) = filter
+            .text
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !filter.use_regex && (7..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            if let Some(oid) =
+                resolve_revision(runner, identity, needle, untrusted, None)?.filter(|oid| oid.starts_with(&needle.to_ascii_lowercase()))
+            {
+                if let Some(tip) = &pinned_rev_arg {
+                    if !tip.contains("..") && !tip.starts_with('^') {
+                        match runner.run_read(
+                            &identity.worktree_root,
+                            &["merge-base", "--is-ancestor", &oid, tip],
+                            untrusted,
+                            None,
+                        ) {
+                            Ok(_) => exact_commit = true,
+                            Err(GitError::CommandFailed { exit_code: Some(1), .. }) => exhausted = true,
+                            Err(err) => return Err(err),
+                        }
+                    }
+                } else {
+                    exact_commit = true;
+                }
+                if exact_commit {
+                    pinned_rev_arg = Some(format!("{oid}^!"));
+                    pinned_stdin = None;
+                }
+            }
+        }
         Ok(Self {
             runner: runner.clone(),
             worktree_root: identity.worktree_root.clone(),
@@ -349,6 +382,7 @@ impl GitLogSession {
             buffered: VecDeque::new(),
             pinned_stdin,
             pinned_rev_arg,
+            exact_commit,
             lane_state: GraphLaneState::default(),
             total_emitted: 0,
             exhausted,
@@ -415,7 +449,7 @@ impl GitLogSession {
         fn non_empty(o: &Option<String>) -> Option<&str> {
             o.as_deref().map(str::trim).filter(|s| !s.is_empty())
         }
-        if let Some(t) = non_empty(&self.filter.text) {
+        if let Some(t) = non_empty(&self.filter.text).filter(|_| !self.exact_commit) {
             args.push(
                 if self.filter.use_regex {
                     "--extended-regexp"
@@ -531,6 +565,16 @@ fn collect_all_tips(runner: &GitRunner, id: &RepoIdentity, untrusted: bool) -> G
         }
     }
     Ok(oids)
+}
+
+pub(crate) fn count_commits(r: &GitRunner, id: &RepoIdentity, range: &str) -> GitResult<usize> {
+    r.run_read(&id.worktree_root, &["rev-list", "--count", range], true, None)?
+        .stdout_lossy()
+        .trim()
+        .parse()
+        .map_err(|_| GitError::Validation {
+            message: "无法核对提交总数".into(),
+        })
 }
 
 pub fn read_head_commit_summary(

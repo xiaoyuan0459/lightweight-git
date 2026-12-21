@@ -743,3 +743,119 @@ async fn shelf_restore_rolls_back_index_and_worktree_and_can_retry() {
     assert_eq!(fs::read(dir.join("z-dir/b.txt")).unwrap(), b"blocked file");
     assert!(mgr.list_shelves(&wt).unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn multi_account_credential_isolation_switch_and_use_http_path_work() {
+    use crate::SaveAccountProfileInput;
+
+    let temp = TempDir::new().unwrap();
+    let cfg = temp.path().join("empty.gitconfig");
+    fs::write(&cfg, "").unwrap();
+    let runner = test_runner(&cfg);
+    let r_a = temp.path().join("repo-a");
+    let r_b = temp.path().join("repo-b");
+    create_sample_repo(&runner, &r_a, "a");
+    create_sample_repo(&runner, &r_b, "b");
+    runner
+        .run_write(
+            Some(&r_a),
+            &["remote", "add", "origin", "https://github.com/org/repo-a.git"],
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    runner
+        .run_write(
+            Some(&r_b),
+            &["remote", "add", "origin", "https://github.com/org/repo-b.git"],
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+
+    let storage = Storage::open(&temp.path().join("state.sqlite3")).unwrap();
+    let mgr = WorkspaceManager::new(storage, runner.clone(), Arc::new(|_, _| {})).unwrap();
+    let rec_a = mgr.add_repository(&r_a, true).unwrap();
+    let rec_b = mgr.add_repository(&r_b, true).unwrap();
+
+    let alice = mgr
+        .save_account_profile(SaveAccountProfileInput {
+            id: None,
+            label: "Alice Work".into(),
+            protocol: Some("https".into()),
+            host: "github.com".into(),
+            username: "alice-work".into(),
+            path_scope: Some("org/repo-a.git".into()),
+            auth_kind: Some("fine_grained_pat".into()),
+            secret: Some("github_pat_alice_secret".into()),
+            remember_in_os_manager: Some(false),
+            bind_worktree_id: Some(rec_a.worktree_id.clone()),
+        })
+        .unwrap();
+    assert!(alice.has_session_secret);
+
+    let bob = mgr
+        .save_account_profile(SaveAccountProfileInput {
+            id: None,
+            label: "Bob Personal".into(),
+            protocol: Some("https".into()),
+            host: "github.com".into(),
+            username: "bob-home".into(),
+            path_scope: None,
+            auth_kind: Some("fine_grained_pat".into()),
+            secret: None,
+            remember_in_os_manager: Some(false),
+            bind_worktree_id: Some(rec_b.worktree_id.clone()),
+        })
+        .unwrap();
+    assert!(!bob.has_session_secret);
+
+    let state_a = mgr.get_repo_credential_state(&rec_a.worktree_id).unwrap();
+    assert_eq!(state_a.bound_account_id.as_deref(), Some(alice.id.as_str()));
+    assert!(state_a.has_active_session_credential);
+    assert_eq!(state_a.active_session_username.as_deref(), Some("alice-work"));
+
+    // Switching repo A to Bob (who has no session secret) must clear Alice's session token on repo A!
+    let switched = mgr.switch_repo_account(&rec_a.worktree_id, Some(&bob.id)).unwrap();
+    assert_eq!(switched.bound_account_id.as_deref(), Some(bob.id.as_str()));
+    assert!(!switched.has_active_session_credential);
+    assert_eq!(switched.active_session_username, None);
+
+    // Toggling credential.https://github.com.useHttpPath locally writes only repo config.
+    let http_on = mgr.set_repo_use_http_path(&rec_a.worktree_id, Some(true)).unwrap();
+    assert_eq!(http_on.config.use_http_path_local, Some(true));
+    assert!(http_on.config.use_http_path_effective);
+    let http_unset = mgr.set_repo_use_http_path(&rec_a.worktree_id, None).unwrap();
+    assert_eq!(http_unset.config.use_http_path_local, None);
+
+    // Switching back to Alice restores Alice's session credential.
+    let back = mgr.switch_repo_account(&rec_a.worktree_id, Some(&alice.id)).unwrap();
+    assert!(back.has_active_session_credential);
+    assert_eq!(back.active_session_username.as_deref(), Some("alice-work"));
+
+    mgr.purge_repo_os_credentials(&rec_a.worktree_id, Some("unrelated"), false).unwrap();
+    assert!(
+        mgr.get_repo_credential_state(&rec_a.worktree_id)
+            .unwrap()
+            .has_active_session_credential
+    );
+    mgr.purge_repo_os_credentials(&rec_a.worktree_id, None, false).unwrap();
+    mgr.focus_repo(&rec_b.worktree_id).unwrap();
+    mgr.focus_repo(&rec_a.worktree_id).unwrap();
+    let purged = mgr.get_repo_credential_state(&rec_a.worktree_id).unwrap();
+    assert!(!purged.has_active_session_credential);
+    assert_eq!(purged.bound_account_id, None);
+    assert_eq!(
+        mgr.get_repo_credential_state(&rec_b.worktree_id).unwrap().bound_account_id,
+        Some(bob.id.clone())
+    );
+    mgr.switch_repo_account(&rec_a.worktree_id, Some(&alice.id)).unwrap();
+
+    // Deleting Alice removes her binding and clears the session credential.
+    mgr.delete_account_profile(&alice.id, false).unwrap();
+    let after_del = mgr.get_repo_credential_state(&rec_a.worktree_id).unwrap();
+    assert_eq!(after_del.bound_account_id, None);
+    assert!(!after_del.has_active_session_credential);
+}

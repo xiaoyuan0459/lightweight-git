@@ -103,6 +103,17 @@ fn paginated_merge_graph_and_parent_switching() {
 
     let merge_commit = &p1.commits[0];
     assert_eq!(merge_commit.parents.len(), 2);
+    for needle in [&merge_commit.oid[..10], &merge_commit.oid] {
+        let filter = LogFilter {
+            text: Some(needle.to_owned()),
+            ..Default::default()
+        };
+        let mut by_hash = GitLogSession::open(&runner, &id, &filter, false).unwrap();
+        let matches = by_hash.next_page(5, None).unwrap();
+        assert_eq!(matches.commits.len(), 1);
+        assert_eq!(matches.commits[0].oid, merge_commit.oid);
+        assert!(!matches.has_more);
+    }
 
     let detail_p0 = read_commit_detail(&runner, &id, &merge_commit.oid, 0, false, None).unwrap();
     let detail_p1 = read_commit_detail(&runner, &id, &merge_commit.oid, 1, false, None).unwrap();

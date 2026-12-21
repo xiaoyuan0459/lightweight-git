@@ -1,3 +1,4 @@
+export type AppLocale = "zh-CN" | "en-US";
 export type CommitMode = "checkbox" | "stage";
 export type ResetMode = "soft" | "mixed" | "hard";
 export type RebaseAction = "pick" | "reword" | "squash" | "fixup" | "drop";
@@ -38,8 +39,21 @@ export interface RepositoryRecord {
 
 export interface RepoOverviewItem { record: RepositoryRecord; isActive: boolean; watchDegraded: string | null; }
 
+export interface FeedbackReport {
+  environment: string;
+  log: string;
+  count: number;
+  truncated: boolean;
+  through: number;
+  issueUrl: string;
+  issueWithLogUrl: string;
+  included: number;
+}
+
 export interface ViewStateRecord {
   activeTab: string | null; selectedCommitOid: string | null; logScrollTop: number;
+  selectedParentIndex?: number; selectedCommitRow?: number | null;
+  filterSince?: string | null; filterUntil?: string | null;
   filterText: string | null; filterBranch: string | null; filterAuthor: string | null; filterPath: string | null;
   filterMatchCase: boolean; filterUseRegex?: boolean;
   checkedPaths: Record<string, string[]>;
@@ -55,7 +69,7 @@ export interface AppSettings {
   logPageSize: number; showTagNames: boolean; compactRefs?: boolean; alignRefLabels?: boolean;
   preferCommitDate?: boolean; detailLayout?: "right" | "bottom"; highlightCherryPicked?: boolean;
   syntaxHighlighting?: boolean; showWhitespace?: boolean; externalDiffTool?: string;
-  keybindings: Record<string, string>;
+  keybindings: Record<string, string>; locale?: AppLocale;
 }
 
 export interface GpgConfig { commitGpgSign: boolean; signingKey: string; gpgFormat: string; gpgProgram: string; gpgAvailable: boolean; }
@@ -141,6 +155,7 @@ export type PathSelection =
 
 export interface GitOpResult { status: "succeeded" | "conflict"; ongoingOp: string; conflictedFiles: string[]; summary: string; }
 export interface ConflictSides {
+  version: string;
   path: string; ongoingOp: string; swappedByRebase: boolean; baseLabel: string; oursLabel: string; theirsLabel: string;
   baseContent: string | null; oursContent: string | null; theirsContent: string | null; workingContent: string;
 }
@@ -161,10 +176,13 @@ export interface CommitPlanData {
   amend: boolean; selections: PathSelection[]; previewFiles: PlannedFileSummary[];
 }
 export interface PushPreview { headOid: string;
+  endpointId: string;
+  outgoingCount: number;
   remote: string; localBranch: string; remoteBranch: string; outgoingCommits: string[];
   hasUpstream: boolean; expectedRemoteOid: string | null; canForceWithLease: boolean; targetCommitOid: string | null;
 }
 export interface ResetPreview { planId: string;
+  totalCommits: number;
   targetOid: string; targetShortOid: string; targetSubject: string; currentHead: string | null;
   branchName: string; commitsToMove: CommitRow[]; dirtyFileCount: number; untrackedFileCount: number;
 }
@@ -187,7 +205,52 @@ export interface BatchPreflightItem {
   worktreeId: string; displayName: string; branch: string; remote: string | null; status: BatchStatus; reason: string | null;
   previewFiles?: string[]; totalFiles?: number;
 }
-export interface BatchAuthChallenge { host: string; protocol: string; method: string; }
+export interface BatchAuthChallenge { host: string; protocol: string; method: string; repoPath?: string | null; }
+export type AuthKind = "fine_grained_pat" | "classic_pat" | "password" | "ssh";
+export interface AccountProfileView {
+  id: string; label: string; protocol: string; host: string; username: string;
+  pathScope: string | null; authKind: AuthKind | string;
+  storedInOsManager: boolean; hasSessionSecret: boolean; createdAt: number; updatedAt: number;
+}
+export interface SaveAccountProfileInput {
+  id?: string | null; label: string; protocol?: string | null; host: string; username: string;
+  pathScope?: string | null; authKind?: AuthKind | string | null; secret?: string | null;
+  rememberInOsManager?: boolean | null; bindWorktreeId?: string | null;
+}
+export interface RepoCredentialConfig {
+  remoteName: string | null; remoteUrl: string | null; protocol: string; host: string;
+  repoPath: string | null; useHttpPathLocal: boolean | null; useHttpPathEffective: boolean;
+  credentialHelpers: string[];
+}
+export interface RepoCredentialState {
+  config: RepoCredentialConfig;
+  boundAccountId: string | null; boundAccountLabel: string | null; boundUsername: string | null;
+  hasActiveSessionCredential: boolean; activeSessionUsername: string | null;
+}
+export interface GitHubRepoRef { host: string; owner: string; repo: string; remoteName: string; }
+export interface BranchCommitSummary { shortOid: string; subject: string; }
+export interface ForkWorkflowStatus {
+  targetRepo: GitHubRepoRef; forkRepo: GitHubRepoRef | null; isForkWorkflow: boolean;
+  currentBranch: string; detached: boolean; isDefaultBranch: boolean;
+  upstreamRemote: string | null; defaultBaseBranch: string; baseRef: string;
+  aheadOfBase: number; behindBase: number; headPushedToOrigin: boolean;
+  workingTreeDirty: boolean; branchCommits: BranchCommitSummary[];
+}
+export interface GitHubPullRequestItem {
+  number: number; title: string; state: string; draft: boolean; merged: boolean;
+  htmlUrl: string; author: string; headLabel: string; headRef: string; baseRef: string;
+  labels: string[]; createdAt: string; updatedAt: string; body: string;
+}
+export interface PullRequestListResult {
+  repoFullName: string; items: GitHubPullRequestItem[]; authenticatedAs: string | null; hasMore: boolean;
+}
+export type ReviewFilter = "open" | "closed" | "merged" | "all";
+export interface CreatePullRequestInput {
+  title: string; body: string; base: string; head?: string | null; draft: boolean;
+}
+export interface CreatedPullRequest {
+  number: number; title: string; htmlUrl: string; state: string; draft: boolean;
+}
 export interface BatchItemOutcome { worktreeId: string; displayName: string; status: BatchStatus; message: string; canRetry: boolean; auth?: BatchAuthChallenge | null; }
 export interface OperationPlanSummary {
   planId: string; kind: "commit" | "push" | "updateFf" | "batchFetch" | "batchCheckout" | "batchCommit" | "batchPush";

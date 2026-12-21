@@ -1,8 +1,9 @@
-use crate::diff::MAX_DIFF_BYTES;
+mod conflict;
 use crate::error::{GitError, GitResult};
 use crate::identity::{detect_ongoing_op, OngoingGitOp, RepoIdentity};
-use crate::process::{require_trusted, safe_join_repo_path, short_oid, validate_ref_arg, GitRunner};
+use crate::process::{require_trusted, short_oid, validate_ref_arg, GitRunner};
 use crate::status::read_status;
+pub use conflict::{read_conflict_sides, resolve_conflict};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,6 +25,7 @@ pub struct GitOpResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConflictSides {
+    pub version: String,
     pub path: String,
     pub ongoing_op: OngoingGitOp,
     pub swapped_by_rebase: bool,
@@ -165,77 +167,6 @@ pub fn abort_ongoing_op(r: &GitRunner, id: &RepoIdentity) -> GitResult<GitOpResu
         conflicted_files: Vec::new(),
         summary: format!("已中止 {sub}，仓库已恢复操作前状态"),
     })
-}
-
-pub fn read_conflict_sides(r: &GitRunner, id: &RepoIdentity, rel_path: &str) -> GitResult<ConflictSides> {
-    let abs = safe_join_repo_path(&id.worktree_root, rel_path)?;
-    let ongoing = detect_ongoing_op(&id.git_dir);
-    let (ours_label, theirs_label) = build_conflict_labels(id, ongoing);
-    let working_content = if abs.is_file() {
-        let len = std::fs::metadata(&abs)?.len();
-        if len > MAX_DIFF_BYTES {
-            return Err(GitError::LargeOrTruncatedDiff { size_bytes: len, lines: 0 });
-        }
-        String::from_utf8_lossy(&std::fs::read(&abs)?).into_owned()
-    } else {
-        String::new()
-    };
-    Ok(ConflictSides {
-        path: rel_path.into(),
-        ongoing_op: ongoing,
-        swapped_by_rebase: matches!(ongoing, OngoingGitOp::Rebase | OngoingGitOp::RebaseInteractive),
-        base_label: "共同基线 (Stage 1)".into(),
-        ours_label,
-        theirs_label,
-        base_content: read_index_stage(r, id, 1, rel_path)?,
-        ours_content: read_index_stage(r, id, 2, rel_path)?,
-        theirs_content: read_index_stage(r, id, 3, rel_path)?,
-        working_content,
-    })
-}
-
-pub fn resolve_conflict(r: &GitRunner, id: &RepoIdentity, rel_path: &str, res: ConflictResolution) -> GitResult<()> {
-    let abs = safe_join_repo_path(&id.worktree_root, rel_path)?;
-    match res {
-        ConflictResolution::AcceptOurs | ConflictResolution::AcceptTheirs => {
-            let (stage, flag) = if matches!(res, ConflictResolution::AcceptOurs) {
-                (2u8, "--ours")
-            } else {
-                (3u8, "--theirs")
-            };
-            if read_index_stage(r, id, stage, rel_path)?.is_some() {
-                r.write(&id.worktree_root, &["checkout", flag, "--", rel_path])?;
-                r.write(&id.worktree_root, &["add", "--", rel_path])?;
-            } else {
-                r.write(&id.worktree_root, &["rm", "-f", "--", rel_path])?;
-            }
-        }
-        ConflictResolution::SaveContent { content } => {
-            if let Some(p) = abs.parent() {
-                std::fs::create_dir_all(p)?;
-            }
-            std::fs::write(&abs, content.as_bytes())?;
-            r.write(&id.worktree_root, &["add", "--", rel_path])?;
-        }
-    }
-    Ok(())
-}
-
-fn read_index_stage(r: &GitRunner, id: &RepoIdentity, stage: u8, rel: &str) -> GitResult<Option<String>> {
-    match r.run_read_capped(
-        &id.worktree_root,
-        &["show", &format!(":{stage}:{rel}")],
-        MAX_DIFF_BYTES as usize,
-        false,
-        None,
-    ) {
-        Ok((_, true)) => Err(GitError::LargeOrTruncatedDiff {
-            size_bytes: MAX_DIFF_BYTES + 1,
-            lines: 0,
-        }),
-        Ok((out, false)) => Ok(Some(out.stdout_lossy())),
-        Err(_) => Ok(None),
-    }
 }
 
 fn build_conflict_labels(id: &RepoIdentity, ongoing: OngoingGitOp) -> (String, String) {

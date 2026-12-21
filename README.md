@@ -16,6 +16,17 @@ Repository: <https://github.com/xiaoyuan0459/lightweight-git>
 - **Multi-Repo Operations**: 20-repo overview with explicit active vs. snapshot states, up to 2 optional live file watchers with replacement selection, branch-isolated commit drafts, changelists, Shelves, Stashes, and per-repo preflighted batch fetch / checkout / commit / push.
 - **Collaboration & Advanced Git**: 3-way conflict resolution, Merge, Rebase, Interactive Rebase (`pick` / `reword` / `squash` / `fixup` / `drop` + reorder), Cherry-pick, Revert, Tags, File/Block History, Blame, Worktrees, Submodules, Shallow unshallow, Sparse Checkout, `.git/info/exclude`, and Git LFS (`ls-files` / `fetch` / `pull` / `prune`).
 
+## Previews and recovery
+
+- The conflict editor verifies the selected file and unmerged index entries before applying a resolution. If another tool has changed the conflict, save any edits you need and reload the file. Resolve binary, non-UTF-8 and special-file conflicts with an external tool.
+- After signing in, check the new push preview and confirm it again. A batch keeps the other repositories' results. Only confirmed failures can enter a retry preview. Check the remote separately when an outcome is unknown.
+- Batch commits show the full set of paths. Checkbox mode in a batch covers all eligible changes in each selected repository. Reset previews show the total and load up to 200 commits per page. Push previews list up to 20 subjects and show the total.
+- Clearing matching repository credentials removes that repository's account binding. It preserves the saved profile and other repositories' bindings.
+
+## Hosted reviews
+
+Open the review dialog in a trusted repository to browse or create [GitHub pull requests](https://docs.github.com/en/rest/pulls/pulls) or [GitLab.com merge requests](https://docs.gitlab.com/api/merge_requests/). The list supports status filters, paging, and plain text descriptions. Push the source branch before creating a review. GitHub supports a fork with an upstream remote. GitLab supports branches in the same project, including projects in nested groups. Use the browser link for approvals and merges.
+
 ## Workspace Layout
 
 - `crates/git-core`: System Git process runner (`GIT_LITERAL_PATHSPECS=1`), porcelain v2 status parser, paginated commit graph, capped diff reader, fingerprint verification, dual-mode commit engine, conflict/rebase/stash/remote/worktree/LFS operations.
@@ -23,12 +34,22 @@ Repository: <https://github.com/xiaoyuan0459/lightweight-git>
 - `crates/workspace`: Priority-aware read scheduler (max 2 concurrent Git reads), per-repo write locks, max 2 live watchers, view-generation cancellation, single-use guarded plans, and memory-bounded log/diff caches.
 - `src-tauri`: Thin Tauri 2 desktop shell, least-privilege capabilities, IPC commands, and real-Git desktop E2E harness.
 - `src/`: Vue 3 + TypeScript + Vite UI (`stores/` split into `state`, `tabs`, `workspace`, `plans`).
-- `tests/`: Vue store integration tests (`appStore.test.ts`), frontend unit tests (`utils.test.ts`), and 23 real-Git IPC E2E scenarios (`desktop.e2e.mjs`).
+- `tests/`: Vue store integration tests, frontend unit tests, and real-Git IPC scenarios (`desktop.e2e.mjs`). The IPC harness replaces the WebView transport with a test runtime.
 - `scripts/`: Icon generator (`generate-icons.mjs`), 20-repo benchmark fixture generator (`generate-fixture.mjs`), and cross-platform memory benchmark runner (`measure-memory.mjs`).
 
 ## Downloads
 
 Prebuilt Windows (NSIS / MSI), macOS (DMG) and Linux (DEB / AppImage) installers are available on the [Releases page](https://github.com/xiaoyuan0459/lightweight-git/releases). A portable binary is also attached to each release build.
+
+On Windows, use the interactive setup wizard to choose the application folder. NSIS installs for the current user and offers a directory page. In the MSI wizard, select **Change** on the destination screen. Use a writable folder. Silent deployments and maintenance mode can skip this step.
+
+## Reporting bugs
+
+Open **Report a bug** from the toolbar or main menu, even when no repository is open. The dialog links to this project's repository and [bug form](https://github.com/xiaoyuan0459/lightweight-git/issues/new?template=bug_report.yml). The form opens in your browser with app, OS, CPU architecture and logical core range, Git and WebView information. Add reproduction steps, review the public issue and submit it yourself.
+
+Reproduce the problem and regenerate the report within three minutes. The in-memory trace holds at most 512 recent app events from this process. It contains relative times, operation names, fixed result codes and durations. It excludes command arguments, raw error text, repository data, user identifiers, clipboard contents and operating system logs. Closing the app loses the trace.
+
+Trace inclusion in the GitHub URL is off by default. If enabled, only the newest complete events that fit in the link are included. **Save trace** creates a new file under the app data directory's `diagnostics` folder. Select **Open log folder** to find it. Saved copies remain until you remove them. Local operation history is separate and is never exported.
 
 ## Prerequisites
 
@@ -65,8 +86,8 @@ pnpm tauri build               # binary + OS installers (NSIS/MSI/DMG/DEB/AppIma
 Releases are tag-driven. Update the version in `package.json`, `Cargo.toml` (`[workspace.package]`), and `src-tauri/tauri.conf.json`, add the matching section to `CHANGELOG.md`, then push a version tag:
 
 ```sh
-git tag -a v0.1.0 -m "Rebased Lite 0.1.0"
-git push origin v0.1.0
+git tag -a v0.2.0 -m "Rebased Lite 0.2.0"
+git push origin v0.2.0
 ```
 
 The `Release Build & Publish` workflow verifies that the tag matches the project version, builds installers on Windows, macOS (arm64 + x64), and Linux, and publishes the GitHub Release with versioned installers, portable binaries, and release notes from `CHANGELOG.md`. Manual `workflow_dispatch` runs build and upload installers as workflow artifacts without publishing a release.

@@ -1,8 +1,9 @@
 use crate::diff::MAX_DIFF_BYTES;
-use crate::error::{GitError, GitResult};
+use crate::error::{redact_secrets, GitError, GitResult};
 use crate::fingerprint::read_head_oid;
 use crate::identity::RepoIdentity;
-use crate::process::{require_trusted, GitRunner};
+use crate::process::{normalize_cred_path, require_trusted, validate_credential_field, validate_ref_arg, CancelToken, GitRunner};
+use crate::refs::{list_remotes, pick_default_remote};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::process::Command;
@@ -26,6 +27,19 @@ pub struct RemoteReviewUrl {
     pub provider: String,
     pub repo_url: String,
     pub compare_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoCredentialConfig {
+    pub remote_name: Option<String>,
+    pub remote_url: Option<String>,
+    pub protocol: String,
+    pub host: String,
+    pub repo_path: Option<String>,
+    pub use_http_path_local: Option<bool>,
+    pub use_http_path_effective: bool,
+    pub credential_helpers: Vec<String>,
 }
 
 pub fn read_gpg_config(runner: &GitRunner, identity: &RepoIdentity, untrusted: bool) -> GitResult<GpgConfig> {
@@ -236,4 +250,241 @@ pub fn apply_patch_text(
     } else {
         msg
     })
+}
+
+/// Parses a remote URL into `(protocol, host, repo_path)`.
+pub fn parse_remote_target(remote_url: &str) -> Option<(String, String, Option<String>)> {
+    let raw = remote_url.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    for scheme in ["https://", "http://", "ssh://"] {
+        if raw.get(..scheme.len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case(scheme)) {
+            let rest = &raw[scheme.len()..];
+            let (authority, path_opt) = match rest.split_once('/') {
+                Some((a, p)) => (a, normalize_cred_path(Some(p))),
+                None => (rest, None),
+            };
+            let host_port = authority.rsplit('@').next().unwrap_or(authority);
+            let host = host_port
+                .split(':')
+                .next()
+                .unwrap_or(host_port)
+                .trim()
+                .trim_end_matches('.')
+                .to_ascii_lowercase();
+            if host.is_empty() || host.chars().any(char::is_whitespace) {
+                return None;
+            }
+            let proto = scheme.trim_end_matches("://").to_string();
+            return Some((proto, host, path_opt));
+        }
+    }
+    if let Some((left, right)) = raw.split_once(':') {
+        // Reject Windows drive paths like `C:\repo` or `C:/repo`.
+        if left.len() <= 1 || right.starts_with('\\') {
+            return None;
+        }
+        let host = left
+            .rsplit('@')
+            .next()
+            .unwrap_or(left)
+            .trim()
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        if host.is_empty() || host.chars().any(char::is_whitespace) {
+            return None;
+        }
+        return Some(("ssh".into(), host, normalize_cred_path(Some(right))));
+    }
+    None
+}
+
+fn validate_use_http_path_target(protocol: &str, host: &str) -> GitResult<(String, String)> {
+    let proto = protocol.trim().to_ascii_lowercase();
+    if proto != "https" && proto != "http" {
+        return Err(GitError::Validation {
+            message: format!("useHttpPath 仅支持 http/https 协议，当前为 `{protocol}`"),
+        });
+    }
+    let clean_host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    validate_credential_field(&clean_host, "主机")?;
+    if clean_host.is_empty() || clean_host.starts_with('-') || clean_host.chars().any(char::is_whitespace) || clean_host.contains('/') {
+        return Err(GitError::Validation {
+            message: format!("无效的远端主机名：`{host}`"),
+        });
+    }
+    Ok((proto, clean_host))
+}
+
+pub fn read_repo_credential_config(runner: &GitRunner, identity: &RepoIdentity, untrusted: bool) -> GitResult<RepoCredentialConfig> {
+    let remotes = list_remotes(runner, identity, untrusted, None)?;
+    let default_name = pick_default_remote(&remotes).or_else(|| remotes.first().map(|r| r.name.clone()));
+    let active_remote = default_name
+        .as_deref()
+        .and_then(|n| remotes.iter().find(|r| r.name == n))
+        .or_else(|| remotes.first());
+    let raw_url = active_remote.and_then(|r| r.fetch_url.clone().or_else(|| r.push_url.clone()));
+    let remote_url = raw_url.as_deref().map(redact_secrets);
+
+    let (protocol, host, repo_path) = raw_url
+        .as_deref()
+        .and_then(parse_remote_target)
+        .unwrap_or_else(|| ("https".into(), "github.com".into(), None));
+
+    let cfg_proto = if protocol == "http" { "http" } else { "https" };
+    let key = format!("credential.{cfg_proto}://{host}.useHttpPath");
+
+    let parse_bool = |res: GitResult<crate::process::GitOutput>| -> Option<bool> {
+        res.ok().and_then(|o| match o.stdout_lossy().trim().to_ascii_lowercase().as_str() {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => None,
+        })
+    };
+
+    let use_http_path_local = parse_bool(runner.run_read(
+        &identity.worktree_root,
+        &["config", "--local", "--bool", "--get", &key],
+        untrusted,
+        None,
+    ));
+    let use_http_path_effective =
+        parse_bool(runner.run_read(&identity.worktree_root, &["config", "--bool", "--get", &key], untrusted, None)).unwrap_or(false);
+
+    let credential_helpers = runner
+        .run_read(
+            &identity.worktree_root,
+            &["config", "--get-all", "credential.helper"],
+            untrusted,
+            None,
+        )
+        .map(|o| {
+            o.stdout_lossy()
+                .lines()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    Ok(RepoCredentialConfig {
+        remote_name: default_name,
+        remote_url,
+        protocol,
+        host,
+        repo_path,
+        use_http_path_local,
+        use_http_path_effective,
+        credential_helpers,
+    })
+}
+
+pub fn set_repo_use_http_path(
+    runner: &GitRunner,
+    identity: &RepoIdentity,
+    protocol: &str,
+    host: &str,
+    enabled: bool,
+    trusted: bool,
+) -> GitResult<()> {
+    require_trusted(trusted)?;
+    let (proto, clean_host) = validate_use_http_path_target(protocol, host)?;
+    let key = format!("credential.{proto}://{clean_host}.useHttpPath");
+    let val = if enabled { "true" } else { "false" };
+    runner.write(&identity.worktree_root, &["config", "--local", "--", &key, val])?;
+    Ok(())
+}
+
+pub fn unset_repo_use_http_path(runner: &GitRunner, identity: &RepoIdentity, protocol: &str, host: &str, trusted: bool) -> GitResult<()> {
+    require_trusted(trusted)?;
+    let (proto, clean_host) = validate_use_http_path_target(protocol, host)?;
+    let key = format!("credential.{proto}://{clean_host}.useHttpPath");
+    match runner.write(&identity.worktree_root, &["config", "--local", "--unset-all", "--", &key]) {
+        Ok(_) => Ok(()),
+        // Git exits with code 5 when `--unset-all` matches no entries.
+        Err(GitError::CommandFailed { exit_code: Some(5), .. }) => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+pub fn test_remote_auth(
+    runner: &GitRunner,
+    identity: &RepoIdentity,
+    remote_opt: Option<&str>,
+    trusted: bool,
+    cancel: Option<&CancelToken>,
+) -> GitResult<String> {
+    require_trusted(trusted)?;
+    let remotes = list_remotes(runner, identity, false, cancel)?;
+    if remotes.is_empty() {
+        return Err(GitError::Validation {
+            message: "当前仓库尚未配置远端".into(),
+        });
+    }
+    let target = match remote_opt.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(x) => validate_ref_arg(x, "Remote name")?.to_string(),
+        None => pick_default_remote(&remotes).unwrap_or_else(|| remotes[0].name.clone()),
+    };
+    let out = runner.run_write(
+        Some(&identity.worktree_root),
+        &["ls-remote", "--heads", "--", &target],
+        None,
+        None,
+        cancel,
+    )?;
+    let count = out.stdout_lossy().lines().filter(|l| !l.trim().is_empty()).count();
+    Ok(format!("远端 {target} 认证通过（检测到 {count} 个远端分支）"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::identity::init_repository;
+    use tempfile::tempdir;
+
+    #[test]
+    fn parses_remote_targets_and_rejects_windows_drives() {
+        assert_eq!(
+            parse_remote_target("https://user:secret@github.com/Org/Repo.git"),
+            Some(("https".into(), "github.com".into(), Some("Org/Repo.git".into())))
+        );
+        assert_eq!(
+            parse_remote_target("git@github.com:owner/my-repo.git"),
+            Some(("ssh".into(), "github.com".into(), Some("owner/my-repo.git".into())))
+        );
+        assert_eq!(parse_remote_target(r"C:\repo\demo"), None);
+    }
+
+    #[test]
+    fn reads_and_updates_local_use_http_path_only_in_repo_config() {
+        let dir = tempdir().expect("tempdir");
+        let runner = GitRunner::new();
+        init_repository(&runner, dir.path()).expect("init repo");
+        let id = crate::identity::resolve_identity(&runner, dir.path(), false).expect("identity");
+        runner
+            .write(
+                &id.worktree_root,
+                &["remote", "add", "origin", "https://github.com/acme/widget.git"],
+            )
+            .expect("add remote");
+
+        set_repo_use_http_path(&runner, &id, "https", "github.com", true, true).expect("set true");
+        let cfg = read_repo_credential_config(&runner, &id, false).expect("read cfg");
+        assert_eq!(cfg.remote_name.as_deref(), Some("origin"));
+        assert_eq!(cfg.protocol, "https");
+        assert_eq!(cfg.host, "github.com");
+        assert_eq!(cfg.repo_path.as_deref(), Some("acme/widget.git"));
+        assert_eq!(cfg.use_http_path_local, Some(true));
+        assert!(cfg.use_http_path_effective);
+
+        set_repo_use_http_path(&runner, &id, "https", "github.com", false, true).expect("set false");
+        let cfg2 = read_repo_credential_config(&runner, &id, false).expect("read cfg2");
+        assert_eq!(cfg2.use_http_path_local, Some(false));
+
+        unset_repo_use_http_path(&runner, &id, "https", "github.com", true).expect("unset");
+        let cfg3 = read_repo_credential_config(&runner, &id, false).expect("read cfg3");
+        assert_eq!(cfg3.use_http_path_local, None);
+    }
 }

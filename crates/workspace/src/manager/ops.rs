@@ -188,8 +188,14 @@ impl WorkspaceManager {
     pub async fn read_diff(&self, worktree_id: &str, target: DiffTarget, expected_view_gen: u64) -> WorkspaceResult<DiffChunk> {
         self.check_view_gen(expected_view_gen)?;
         let task_id = Uuid::new_v4().to_string();
-        let key = format!("{worktree_id}:{}", serde_json::to_string(&target).unwrap_or_default());
-        if let Some(cached) = lock_or_recover(&self.diff_cache).get(&key) {
+        // Watcher invalidation is asynchronous. Only immutable revision pairs may use cached contents.
+        let key = match &target {
+            DiffTarget::CommitVsParent { .. } | DiffTarget::RevisionRange { .. } => {
+                Some(format!("{worktree_id}:{}", serde_json::to_string(&target).unwrap_or_default()))
+            }
+            _ => None,
+        };
+        if let Some(cached) = key.as_ref().and_then(|key| lock_or_recover(&self.diff_cache).get(key)) {
             return Ok(DiffChunk {
                 task_id,
                 view_gen: expected_view_gen,
@@ -205,7 +211,9 @@ impl WorkspaceManager {
                 move |r, id, u, c| read_diff(&r, &id, &target, u, Some(&c)),
             )
             .await?;
-        lock_or_recover(&self.diff_cache).insert(key, result.clone());
+        if let Some(key) = key {
+            lock_or_recover(&self.diff_cache).insert(key, result.clone());
+        }
         Ok(DiffChunk {
             task_id,
             view_gen: expected_view_gen,
@@ -637,9 +645,11 @@ impl WorkspaceManager {
         .await
     }
 
-    pub async fn resolve_conflict(&self, wt: &str, path: String, res: ConflictResolution) -> WorkspaceResult<()> {
-        self.run_write_quiet(wt, false, "Resolve conflict", move |r, id, _| resolve_conflict(&r, &id, &path, res))
-            .await
+    pub async fn resolve_conflict(&self, wt: &str, path: String, res: ConflictResolution, version: String) -> WorkspaceResult<()> {
+        self.run_write_quiet(wt, false, "Resolve conflict", move |r, id, _| {
+            resolve_conflict(&r, &id, &path, res, &version)
+        })
+        .await
     }
 
     pub async fn stash_save(&self, wt: &str, msg: String, inc: bool, paths: Vec<String>) -> WorkspaceResult<String> {

@@ -10,10 +10,12 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "camelCase")]
 pub struct PushPreview {
     pub head_oid: String,
+    pub endpoint_id: String,
     pub remote: String,
     pub local_branch: String,
     pub remote_branch: String,
     pub outgoing_commits: Vec<String>,
+    pub outgoing_count: usize,
     pub has_upstream: bool,
     pub expected_remote_oid: Option<String>,
     pub can_force_with_lease: bool,
@@ -206,12 +208,22 @@ pub fn preview_push_up_to(r: &GitRunner, id: &RepoIdentity, target_opt: Option<&
         .ok()
         .map(|o| o.stdout_lossy().trim().to_string())
         .filter(|s| !s.is_empty());
+    let name = validate_ref_arg(&remote, "Remote name")?;
+    let urls = r
+        .run_read(&id.worktree_root, &["remote", "get-url", "--all", "--push", name], true, None)?
+        .stdout;
+    if urls.split(|b| *b == b'\n').filter(|part| !part.is_empty()).count() != 1 {
+        return Err(GitError::Validation {
+            message: "远端包含多个推送地址，请先选择唯一推送目标".into(),
+        });
+    }
     let top = target_oid.as_deref().unwrap_or(&head_oid);
-    let range = if has_upstream && expected.is_some() {
-        format!("{remote}/{remote_branch}..{top}")
+    let range = if let Some(previous) = &expected {
+        format!("{previous}..{top}")
     } else {
         top.to_string()
     };
+    let outgoing_count = crate::log::count_commits(r, id, &range)?;
     let outgoing = r
         .run_read(&id.worktree_root, &["log", "--oneline", "-n", "20", &range], false, None)
         .map(|o| {
@@ -221,14 +233,15 @@ pub fn preview_push_up_to(r: &GitRunner, id: &RepoIdentity, target_opt: Option<&
                 .filter(|l| !l.is_empty())
                 .map(str::to_string)
                 .collect()
-        })
-        .unwrap_or_default();
+        })?;
     Ok(PushPreview {
         head_oid,
+        endpoint_id: crate::fingerprint::sha256_hex(&urls),
         remote,
         local_branch: local,
         remote_branch,
         outgoing_commits: outgoing,
+        outgoing_count,
         has_upstream,
         can_force_with_lease: expected.is_some(),
         expected_remote_oid: expected,

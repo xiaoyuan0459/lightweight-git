@@ -3,6 +3,7 @@ pub mod config;
 pub mod diff;
 pub mod error;
 pub mod fingerprint;
+pub mod github;
 pub mod identity;
 pub mod log;
 pub mod ops;

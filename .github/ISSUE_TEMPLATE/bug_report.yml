@@ -12,7 +12,7 @@ body:
     id: version
     attributes:
       label: 应用版本
-      description: 例如 0.1.0，可在安装包名或设置中查看
+      description: 例如 0.1.0，可在客户端的“问题反馈”中查看
     validations:
       required: true
   - type: dropdown
@@ -59,8 +59,7 @@ body:
   - type: textarea
     id: logs
     attributes:
-      label: 日志或截图
-      description: 请脱敏仓库路径、分支名和凭据信息
-      render: shell
+      label: 运行环境与程序诊断日志
+      description: 在客户端打开“问题反馈”，复现后重新生成最近 3 分钟的日志。可复制报告或附加诊断文件。请勿粘贴原始 Git 输出、个人信息、仓库数据或访问令牌。
     validations:
       required: false

@@ -59,11 +59,16 @@ fn batch_outcome(
 fn batch_auth(err: &GitError) -> Option<BatchAuthChallenge> {
     match err {
         GitError::AuthRequired {
-            host, protocol, method, ..
+            host,
+            protocol,
+            method,
+            repo_path,
+            ..
         } => Some(BatchAuthChallenge {
             host: host.clone(),
             protocol: protocol.clone(),
             method: method.clone(),
+            repo_path: repo_path.clone(),
         }),
         _ => None,
     }
@@ -150,6 +155,7 @@ impl WorkspaceManager {
                 and_push,
             } => {
                 let rec = self.get_repo_record(&worktree_id)?;
+                require_trusted(rec.trusted)?;
                 let id = self.fast_cached_identity(&rec)?;
                 let (runner, id_c) = (self.runner.clone(), id.clone());
                 let data = spawn_panic(
@@ -159,9 +165,6 @@ impl WorkspaceManager {
                 let mut warnings = Vec::new();
                 if amend {
                     warnings.push("修订上次提交会改写当前分支最近一笔历史，请确认尚未推送或已了解影响。".into());
-                }
-                if !rec.trusted {
-                    warnings.push("该仓库尚未标记为信任；请先确认是否允许执行仓库钩子。".into());
                 }
                 self.insert_plan(
                     plan_id.clone(),
@@ -204,7 +207,7 @@ impl WorkspaceManager {
                         {
                             return Err(stale("目标分支、远端或租约与预览不一致"));
                         }
-                        PushPlan::new(&runner, &id_c, pv, set_upstream, force_with_lease)
+                        Ok(PushPlan::new(pv, set_upstream, force_with_lease))
                     })
                     .await,
                     "Preview push",
@@ -357,7 +360,7 @@ impl WorkspaceManager {
                                 Ok(pd) => {
                                     let mut item = batch_ready(rec, st.branch_head, Some(format!("{} 个文件", pd.preview_files.len())));
                                     item.total_files = pd.preview_files.len();
-                                    item.preview_files = pd.preview_files.iter().take(20).map(|f| f.path.clone()).collect();
+                                    item.preview_files = pd.preview_files.iter().map(|f| f.path.clone()).collect();
                                     Ok(Ok((item.clone(), (id, pd, item))))
                                 }
                                 Err(err) => Ok(Err(batch_skip(rec, st.branch_head, err.to_string()))),
@@ -383,7 +386,7 @@ impl WorkspaceManager {
                         |r, rec, id, ()| match preview_push(r, &id) {
                             Ok(pv) => {
                                 let item = batch_ready(rec, pv.local_branch.clone(), Some(format!("{}/{}", pv.remote, pv.remote_branch)));
-                                let push = PushPlan::new(r, &id, pv, false, false)?;
+                                let push = PushPlan::new(pv, false, false);
                                 Ok(Ok((item.clone(), (id, push, item))))
                             }
                             Err(err) => Ok(Err(batch_skip(rec, "HEAD".into(), err.to_string()))),
@@ -430,7 +433,7 @@ impl WorkspaceManager {
             outcomes.push(match res {
                 Ok(Ok(msg)) => batch_outcome(&item, BatchItemStatus::Succeeded, msg, false, None),
                 Ok(Err(err)) => batch_outcome(&item, BatchItemStatus::Failed, err.to_string(), true, batch_auth(&err)),
-                Err(_) => batch_outcome(&item, BatchItemStatus::Unknown, unknown_msg.into(), true, None),
+                Err(_) => batch_outcome(&item, BatchItemStatus::Unknown, unknown_msg.into(), false, None),
             });
         }
         outcomes
@@ -574,7 +577,7 @@ impl WorkspaceManager {
                                     &item,
                                     BatchItemStatus::Unknown,
                                     "获取任务异常终止，请复核远端状态".into(),
-                                    true,
+                                    false,
                                     None,
                                 ),
                             }

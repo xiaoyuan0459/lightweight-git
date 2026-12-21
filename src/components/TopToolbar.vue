@@ -5,8 +5,8 @@ import { api } from "../api/tauri";
 import type { BranchInfo, GitOpResult } from "../api/types";
 import {
   activeRepoItem, applyTheme, compareSelectedCommits, copyPatchToClipboard, focusRepository,
-  handleGitOpResult, openBlankDiffTab, openPushPreview, openRemoteReviewInBrowser,
-  openRepositoryDialog, openUpdateFfPreview, openWorktreesModal, persistDraftNow, refreshActiveRepo, setError, state,
+  handleGitOpResult, openBlankDiffTab, openGitHubPrModal, openPushPreview, openRemoteReviewInBrowser,
+  openRepositoryDialog, openUpdateFfPreview, openWorktreesModal, persistDraftNow, refreshActiveRepo, setError, state, t,
 } from "../stores/appStore";
 import Icons from "./Icons.vue";
 import UiDropdown from "./ui/UiDropdown.vue";
@@ -215,12 +215,14 @@ const doDeleteTag = (name: string) => state.activeWorktreeId && runAction(async 
         <template v-if="state.activeWorktreeId">
           <DropdownMenuItem class="ui-menu-item" @select="copyPatchToClipboard([])"><span>复制工作区补丁到剪贴板</span></DropdownMenuItem>
           <DropdownMenuItem class="ui-menu-item" @select="state.modal = { kind: 'applyPatch' }"><span>应用补丁到工作区…</span></DropdownMenuItem>
+          <DropdownMenuItem class="ui-menu-item" @select="openGitHubPrModal('list')"><span>{{ t("pr.menuItem") }}</span></DropdownMenuItem>
           <DropdownMenuItem class="ui-menu-item" @select="openRemoteReviewInBrowser()"><span>在浏览器中打开 PR / MR 对比页</span></DropdownMenuItem>
           <DropdownMenuSeparator class="ui-menu-sep" />
           <DropdownMenuItem class="ui-menu-item" @select="runAction(async () => { state.modal = { kind: 'remotes', remoteList: await api.listRemotes(state.activeWorktreeId!) }; })"><span>配置远程仓库…</span></DropdownMenuItem>
           <DropdownMenuItem class="ui-menu-item" @select="openWorktreesModal('worktrees')"><span>工作树与特殊仓库管理…</span></DropdownMenuItem>
         </template>
         <DropdownMenuSeparator class="ui-menu-sep" />
+        <DropdownMenuItem class="ui-menu-item" @select="state.modal = { kind: 'feedback' }"><span>{{ t("feedback.title") }}…</span></DropdownMenuItem>
         <DropdownMenuItem class="ui-menu-item" @select="state.modal = { kind: 'settings' }"><span>设置…</span></DropdownMenuItem>
       </UiDropdown>
 
@@ -382,6 +384,11 @@ const doDeleteTag = (name: string) => state.activeWorktreeId && runAction(async 
             <Icons name="push" :size="16" />
           </button>
         </UiTooltip>
+        <UiTooltip :text="t('pr.toolbarTooltip')" side="bottom">
+          <button class="icon-btn" :aria-label="t('pr.toolbarTooltip')" @click="openGitHubPrModal('list')">
+            <Icons name="pull-request" :size="16" />
+          </button>
+        </UiTooltip>
 
         <button v-if="state.activeIdentity?.isLinkedWorktree" class="cap-pill" title="当前仓库是链接工作树" @click="openWorktreesModal('worktrees')">工作树</button>
         <button v-if="state.repoCapabilities?.isShallow" class="cap-pill" title="浅克隆仓库，历史不完整" @click="openWorktreesModal('special')">浅克隆</button>
@@ -402,6 +409,11 @@ const doDeleteTag = (name: string) => state.activeWorktreeId && runAction(async 
       <UiTooltip :text="state.settings.theme === 'dark' ? '切换到浅色主题' : '切换到深色主题'" side="bottom">
         <button class="icon-btn" aria-label="切换亮暗主题" @click="toggleTheme">
           <Icons :name="state.settings.theme === 'dark' ? 'sun' : 'moon'" :size="16" />
+        </button>
+      </UiTooltip>
+      <UiTooltip :text="t('feedback.title')" side="bottom">
+        <button class="icon-btn" :aria-label="t('feedback.title')" @click="state.modal = { kind: 'feedback' }">
+          <Icons name="feedback" :size="16" />
         </button>
       </UiTooltip>
       <UiTooltip text="设置" side="bottom">

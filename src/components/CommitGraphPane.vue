@@ -8,19 +8,19 @@ import { api } from "../api/tauri";
 import type { CommitRow, RebaseAction } from "../api/types";
 import {
   compareSelectedCommits, createFixupForCommit, handleGitOpResult,
-  loadMoreLog, loadMoreLogTab, openBrowseTreeTab, openInteractiveRebaseModal,
+  DEFAULT_FILTER, loadMoreLog, loadMoreLogTab, openAdditionalLogTab, openBrowseTreeTab, openInteractiveRebaseModal,
   openPushUpToCommitPreview, openResetPreviewModal, openRewordModal,
   refreshCherryPickedHighlights, reloadLog, reloadLogTab, selectCommit, setError,
   state, uncommitLatest, type OpenLogTab,
 } from "../stores/appStore";
 import { markOverlayDismissed } from "../utils/overlayGuard";
+import { LOG_ROW_HEIGHT as ROW_HEIGHT } from "../utils/workspaceState";
 import Icons from "./Icons.vue";
 import UiPopover from "./ui/UiPopover.vue";
 import UiTooltip from "./ui/UiTooltip.vue";
 
 const props = defineProps<{ logTab?: OpenLogTab }>();
 
-const ROW_HEIGHT = 24;
 const OVERSCAN = 12;
 const LANE_WIDTH = 15;
 const DARK_LANES = ["#c24b89", "#b8964a", "#5688c7", "#539c82", "#c76b58", "#9572c7", "#879c4d", "#4f9eb3"];
@@ -43,7 +43,9 @@ const textFilter = ref(activeFilterObj.value.text ?? "");
 const branchFilter = ref(activeFilterObj.value.branch ?? "");
 const authorFilter = ref(activeFilterObj.value.author ?? "");
 const pathFilter = ref(activeFilterObj.value.path ?? "");
-const datePreset = ref("");
+const SINCE_MAP: Record<string, string> = { today: "midnight", "7d": "7 days ago", "30d": "30 days ago" };
+const savedDate = () => Object.keys(SINCE_MAP).find(k => SINCE_MAP[k] === activeFilterObj.value.since) ?? "";
+const datePreset = ref(savedDate());
 const matchCase = ref(activeFilterObj.value.matchCase);
 const useRegex = ref(Boolean(activeFilterObj.value.useRegex));
 const goToRefOpen = ref(false);
@@ -85,6 +87,7 @@ watch(() => state.activeWorktreeId, () => {
   branchFilter.value = state.logFilter.branch ?? "";
   authorFilter.value = state.logFilter.author ?? "";
   pathFilter.value = state.logFilter.path ?? "";
+  datePreset.value = savedDate();
   matchCase.value = state.logFilter.matchCase;
   useRegex.value = Boolean(state.logFilter.useRegex);
   scrollTop.value = state.logScrollTop;
@@ -266,7 +269,6 @@ onUnmounted(() => {
   resizeObs?.disconnect();
 });
 
-const SINCE_MAP: Record<string, string> = { today: "midnight", "7d": "7 days ago", "30d": "30 days ago" };
 const DATE_LABELS: Record<string, string> = { today: "今天", "7d": "近 7 天", "30d": "近 30 天" };
 
 function closeAllPopovers() {
@@ -285,7 +287,8 @@ function applyFilters() {
     since: SINCE_MAP[datePreset.value] ?? null, until: null, matchCase: matchCase.value, useRegex: useRegex.value,
   };
   if (props.logTab) { props.logTab.filter = nextFilter; props.logTab.scrollTop = 0; }
-  else state.logFilter = nextFilter;
+  else { state.logFilter = nextFilter; state.logScrollTop = 0; }
+  if (scrollContainerRef.value) scrollContainerRef.value.scrollTop = 0;
   doReload();
 }
 
@@ -316,16 +319,25 @@ async function toggleDetailLayoutMode() {
   if (state.tauriAvailable) await api.updateSettings(state.settings);
 }
 
+let jumpSeq = 0;
 async function submitGoToRef() {
   if (!state.activeWorktreeId || !goToRefText.value.trim()) return;
+  const seq = ++jumpSeq, gen = state.viewGen;
   try {
     const oid = await api.resolveRevision(state.activeWorktreeId, goToRefText.value.trim(), state.viewGen);
+    if (state.viewGen !== gen || seq !== jumpSeq || !isThisTabActive()) return;
     if (!oid) { state.bannerNotice = `未找到提交或分支：${goToRefText.value}`; return; }
     const idx = activeCommits.value.findIndex((c) => c.oid === oid);
     if (idx >= 0) { scrollToRowIndex(idx); goToRefOpen.value = false; }
-    else state.bannerNotice = `提交 ${oid.slice(0, 7)} 不在当前筛选结果或已加载页中`;
+    else {
+      goToRefOpen.value = false;
+      const opened = openAdditionalLogTab({ ...DEFAULT_FILTER(), branch: oid });
+      const tabId = state.activeCenterTabId;
+      await opened;
+      if (gen !== state.viewGen || seq !== jumpSeq || state.activeCenterTabId !== tabId) return;
+    }
     await selectCommit(oid, 0);
-  } catch (err) { setError(err); }
+  } catch (err) { if (state.viewGen === gen && seq === jumpSeq) setError(err); }
 }
 
 function jumpToTopWithLatest() {

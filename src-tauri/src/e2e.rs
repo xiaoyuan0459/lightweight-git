@@ -29,7 +29,7 @@ fn desktop_api_to_git() {
     let db = Storage::open(&temp.path().join("state.sqlite3")).unwrap();
     let workspace = Arc::new(WorkspaceManager::new(db, runner, Arc::new(|_, _| {})).unwrap());
     let app = mock_builder()
-        .manage(AppState { workspace })
+        .manage(AppState::new(workspace, temp.path()))
         .invoke_handler(command_handler())
         .build(mock_context(noop_assets()))
         .unwrap();

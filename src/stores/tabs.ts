@@ -9,6 +9,7 @@ import {
 } from "./state";
 
 let extraLogTabSeq = 1;
+const reads = new WeakMap<AsyncTab, symbol>();
 const tabSeqs = new Map<string, number>();
 
 export async function stepDiffFile(delta: -1 | 1) {
@@ -29,7 +30,7 @@ export async function stepDiffFile(delta: -1 | 1) {
   }
 }
 
-async function openAsyncTab<T extends Extract<CenterTab, AsyncTab>>(tabId: string, create: () => T, load: (wtId: string, gen: number, tab: T) => Promise<void>) {
+async function openAsyncTab<T extends Extract<CenterTab, AsyncTab>>(tabId: string, create: () => T, load: (wtId: string, gen: number) => Promise<Partial<T>>) {
   const wtId = state.activeWorktreeId;
   if (!wtId) return;
   const gen = state.viewGen;
@@ -37,50 +38,55 @@ async function openAsyncTab<T extends Extract<CenterTab, AsyncTab>>(tabId: strin
   if (!tab) { tab = reactive(create()) as T; state.centerTabs.push(tab); }
   else { tab.loading = true; tab.error = null; }
   state.activeCenterTabId = tabId;
-  const seq = (tabSeqs.get(tabId) ?? 0) + 1;
-  tabSeqs.set(tabId, seq);
+  const request = Symbol(tabId);
+  reads.set(tab, request);
+  const current = () => reads.get(tab) === request && state.viewGen === gen &&
+    state.activeWorktreeId === wtId && state.centerTabs.includes(tab);
   try {
-    await load(wtId, gen, tab);
-    if (tabSeqs.get(tabId) === seq && state.viewGen === gen && state.activeWorktreeId === wtId) tab.loading = false;
+    const result = await load(wtId, gen);
+    if (current()) Object.assign(tab, result);
   } catch (err) {
-    if (tabSeqs.get(tabId) === seq && !isStaleError(err)) { tab.error = extractMessage(err); tab.loading = false; }
+    if (current() && !isStaleError(err)) tab.error = extractMessage(err);
+  } finally {
+    if (current()) tab.loading = false;
   }
 }
 
 export const openDiffTab = (title: string, target: DiffTarget, source: "changes" | "commitDetail") =>
   openAsyncTab<OpenDiffTab>(`diff:${JSON.stringify(target)}`, () => ({ id: `diff:${JSON.stringify(target)}`, tabKind: "diff", title, target, loading: true, diff: null, error: null, source }),
-    async (wtId, gen, tab) => { const c = await api.readDiff(wtId, target, gen); if (c.viewGen === state.viewGen && state.activeWorktreeId === wtId) tab.diff = markRaw(c.result); });
+    async (wtId, gen) => {
+      const chunk = await api.readDiff(wtId, target, gen);
+      return chunk.viewGen === gen ? { diff: markRaw(chunk.result) } : {};
+    });
 
 export const openConflictTab = (path: string) =>
   openAsyncTab<OpenConflictTab>(`conflict:${path}`, () => ({ id: `conflict:${path}`, tabKind: "conflict", title: `冲突: ${baseNameOf(path)}`, path, loading: true, sides: null, error: null }),
-    async (wtId, gen, tab) => { const s = await api.readConflictSides(wtId, path); if (state.viewGen === gen && state.activeWorktreeId === wtId) tab.sides = markRaw(s); });
+    async wtId => ({ sides: markRaw(await api.readConflictSides(wtId, path)) }));
 
 export const openFileHistoryTab = (path: string) =>
   openAsyncTab<OpenHistoryTab>(`history:${path}`, () => ({ id: `history:${path}`, tabKind: "history", title: `历史: ${baseNameOf(path)}`, path, loading: true, commits: [], error: null }),
-    async (wtId, gen, tab) => { const c = await api.readFileHistory(wtId, path, gen, 200); if (state.viewGen === gen && state.activeWorktreeId === wtId) tab.commits = markRaw(c); });
+    async (wtId, gen) => ({ commits: markRaw(await api.readFileHistory(wtId, path, gen, 200)) }));
 
 export const openBlameTab = (path: string, rev: string | null = null) => {
   const id = `blame:${path}:${rev ?? "HEAD"}`;
   return openAsyncTab<OpenBlameTab>(id, () => ({ id, tabKind: "blame", title: `Blame: ${baseNameOf(path)}`, path, rev, loading: true, lines: [], error: null }),
-    async (wtId, gen, tab) => { const l = await api.readFileBlame(wtId, path, gen, rev); if (state.viewGen === gen && state.activeWorktreeId === wtId) tab.lines = markRaw(l); });
+    async (wtId, gen) => ({ lines: markRaw(await api.readFileBlame(wtId, path, gen, rev)) }));
 };
 
 export const openCombinedDiffTab = (title: string, targets: DiffTarget[]) => targets.length === 0 ? Promise.resolve() :
   openAsyncTab<OpenCombinedDiffTab>(
     `combined:${title}`,
     () => ({ id: `combined:${title}`, tabKind: "combinedDiff", title, targets, diffs: [], truncatedTargetCount: Math.max(0, targets.length - 100), loading: true, error: null }),
-    async (wtId, gen, tab) => {
-      tab.targets = targets;
-      tab.truncatedTargetCount = Math.max(0, targets.length - 100);
-      const d = await api.readCombinedDiffs(wtId, targets, gen);
-      if (state.viewGen === gen && state.activeWorktreeId === wtId) tab.diffs = markRaw(d);
-    },
+    async (wtId, gen) => ({
+      targets, truncatedTargetCount: Math.max(0, targets.length - 100),
+      diffs: markRaw(await api.readCombinedDiffs(wtId, targets, gen)),
+    }),
   );
 
 export const openBlockHistoryTab = (path: string, startLine: number, endLine: number, rev: string | null = null) => {
   const id = `block:${path}:${startLine}-${endLine}:${rev ?? "HEAD"}`;
   return openAsyncTab<OpenBlockHistoryTab>(id, () => ({ id, tabKind: "blockHistory", title: `行历史: ${baseNameOf(path)}:${startLine}-${endLine}`, path, startLine, endLine, rev, loading: true, commits: [], error: null }),
-    async (wtId, gen, tab) => { const c = await api.readBlockHistory(wtId, path, startLine, endLine, rev, gen); if (state.viewGen === gen && state.activeWorktreeId === wtId) tab.commits = markRaw(c); });
+    async (wtId, gen) => ({ commits: markRaw(await api.readBlockHistory(wtId, path, startLine, endLine, rev, gen)) }));
 };
 
 export async function openBrowseTreeTab(rev: string, label: string) {
@@ -121,6 +127,9 @@ export function closeDiffTab(tabId: string) {
   const idx = state.centerTabs.findIndex((t) => t.id === tabId);
   if (idx === -1) return;
   state.centerTabs.splice(idx, 1);
+  tabSeqs.delete(tabId);
+  tabSeqs.delete(tabId + ":dir");
+  tabSeqs.delete(tabId + ":blob");
   if (state.activeCenterTabId === tabId) state.activeCenterTabId = state.centerTabs.at(-1)?.id ?? "log";
 }
 
@@ -165,14 +174,14 @@ export async function loadMoreLogTab(tab: OpenLogTab) {
     tab.hasMore = false;
     return;
   }
-  const gen = state.viewGen, qid = tab.queryId;
+  const gen = state.viewGen, qid = tab.queryId, seq = tabSeqs.get(tab.id);
   tab.loading = true;
   try {
     const msg = await api.readLogNextPage(qid, gen, state.settings.logPageSize);
-    if (msg.viewGen === state.viewGen && msg.queryId === tab.queryId) {
+    if (tabSeqs.get(tab.id) === seq && msg.viewGen === state.viewGen && msg.queryId === tab.queryId) {
       const next = appendCappedCommits(tab.commits, msg.commits, msg.hasMore, MAX_LOADED_LOG_COMMITS);
       Object.assign(tab, { commits: markRaw(next.commits), hasMore: next.hasMore, capped: next.capped, totalEmitted: msg.totalEmitted });
     }
-  } catch (err) { if (!isStaleError(err)) setError(err); }
-  finally { tab.loading = false; }
+  } catch (err) { if (tabSeqs.get(tab.id) === seq && !isStaleError(err)) setError(err); }
+  finally { if (tabSeqs.get(tab.id) === seq) tab.loading = false; }
 }

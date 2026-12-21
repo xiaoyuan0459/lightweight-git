@@ -7,18 +7,29 @@ import Icons from "./Icons.vue";
 
 const props = defineProps<{ tab: OpenConflictTab }>();
 const mergedText = ref("");
+const busy = ref(false);
+const stale = ref(false);
 
-watch(() => props.tab.sides, (sides) => { if (sides) mergedText.value = sides.workingContent; }, { immediate: true });
+watch(() => props.tab.sides, (sides) => {
+  if (sides) { mergedText.value = sides.workingContent; stale.value = false; }
+}, { immediate: true });
 
 async function resolveWith(kind: "acceptOurs" | "acceptTheirs" | "saveContent") {
-  if (!state.activeWorktreeId || !props.tab.sides) return;
+  const wt = state.activeWorktreeId, gen = state.viewGen, tab = props.tab;
+  if (!wt || !tab.sides || tab.loading || tab.error || busy.value || stale.value) return;
+  busy.value = true;
   try {
     const resolution = kind === "saveContent" ? { kind: "saveContent" as const, content: mergedText.value } : { kind };
-    await api.resolveConflict(state.activeWorktreeId, props.tab.path, resolution);
-    state.bannerNotice = `已标记解决冲突：${props.tab.path}`;
-    closeDiffTab(props.tab.id);
+    await api.resolveConflict(wt, tab.path, resolution, tab.sides.version);
+    if (state.viewGen !== gen || state.activeWorktreeId !== wt) return;
+    state.bannerNotice = `已标记解决冲突：${tab.path}`;
+    if (state.centerTabs.includes(tab)) closeDiffTab(tab.id);
     await refreshActiveRepo();
-  } catch (err) { setError(err); }
+  } catch (err) {
+    if (state.viewGen !== gen || state.activeWorktreeId !== wt) return;
+    stale.value = (err as {code?:string})?.code === "STALE_PLAN";
+    setError(err);
+  } finally { busy.value = false; }
 }
 </script>
 
@@ -31,14 +42,17 @@ async function resolveWith(kind: "acceptOurs" | "acceptTheirs" | "saveContent") 
         <span class="badge op-badge">{{ tab.sides?.ongoingOp ?? "conflict" }}</span>
       </div>
       <div class="head-row head-right">
-        <button class="icon-btn sm" title="重新读取" @click="openConflictTab(tab.path)"><Icons name="refresh" :size="14" /></button>
-        <button class="btn" @click="resolveWith('acceptOurs')">采用左侧</button>
-        <button class="btn" @click="resolveWith('acceptTheirs')">采用右侧</button>
-        <button class="btn btn-primary" @click="resolveWith('saveContent')">保存并标记解决</button>
+        <button class="icon-btn sm" title="重新读取" :disabled="busy || tab.loading" @click="openConflictTab(tab.path)"><Icons name="refresh" :size="14" /></button>
+        <template v-if="tab.sides && !tab.loading && !tab.error">
+          <button class="btn" :disabled="busy || stale" @click="resolveWith('acceptOurs')">{{ tab.sides.oursContent === null ? '采用左侧删除' : '采用左侧' }}</button>
+          <button class="btn" :disabled="busy || stale" @click="resolveWith('acceptTheirs')">{{ tab.sides.theirsContent === null ? '采用右侧删除' : '采用右侧' }}</button>
+          <button class="btn btn-primary" :disabled="busy || stale" @click="resolveWith('saveContent')">保存并标记解决</button>
+        </template>
         <button class="icon-btn sm" title="关闭" @click="closeDiffTab(tab.id)"><Icons name="close" :size="14" /></button>
       </div>
     </div>
 
+    <div v-if="stale" class="rebase-notice" role="alert">冲突内容已变化，操作已停止。请先保留需要的编辑内容，再重新读取。</div>
     <div v-if="tab.sides?.swappedByRebase" class="rebase-notice">
       提示：变基 (Rebase) 期间，Git 暂存阶段 2 (Ours) 对应目标基线，暂存阶段 3 (Theirs) 对应正在重放的本地提交；上方已按实际角色标注。
     </div>

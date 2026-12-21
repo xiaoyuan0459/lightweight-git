@@ -1,6 +1,7 @@
 use git_core::commit::{RecoveryDiagnosis, RecoveryRecord};
 use git_core::config::{GpgConfig, RemoteReviewUrl};
 use git_core::diff::{DiffResult, DiffTarget};
+use git_core::github::ForkWorkflowStatus;
 use git_core::log::{BlameLine, BlobPreview, CommitDetail, CommitRow, LogFilter, RevisionComparison, TreeEntry};
 use git_core::ops::{ConflictResolution, ConflictSides, GitOpResult};
 use git_core::refs::{BranchInfo, RemoteInfo, TagInfo};
@@ -15,15 +16,18 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
+use std::time::Instant;
 use storage::{
     AppSettings, ChangelistRecord, CommitMessageHistoryEntry, DraftRecord, OperationLogRecord, RepoSnapshot, RepositoryRecord, ShelfEntry,
     ShelfSummary, ViewStateRecord,
 };
 use tauri::ipc::Channel;
 use tauri::State;
+use workspace::manager::ReviewProvider;
 use workspace::{
-    BlockHistoryParams, DiagnosticsSnapshot, DiffChunk, FocusRepoResult, LogChunk, OperationPlanRequest, OperationPlanSummary,
-    PlanProgressEvent, RepoOverviewItem, SnapshotDetail, TaskPriority, WatchChangeResult, WorkspaceError, WorkspaceManager,
+    AccountProfileView, BlockHistoryParams, CreatePullRequestInput, CreatedPullRequest, DiagnosticsSnapshot, DiffChunk, FocusRepoResult,
+    LogChunk, OperationPlanRequest, OperationPlanSummary, PlanProgressEvent, PullRequestListResult, RepoCredentialState, RepoOverviewItem,
+    SaveAccountProfileInput, SnapshotDetail, TaskPriority, WatchChangeResult, WorkspaceError, WorkspaceManager,
 };
 
 #[cfg(windows)]
@@ -31,6 +35,20 @@ use std::os::windows::process::CommandExt;
 
 pub struct AppState {
     pub workspace: Arc<WorkspaceManager>,
+    pub feedback: Arc<crate::feedback::Recorder>,
+    pub feedback_dir: PathBuf,
+}
+
+impl AppState {
+    pub fn new(workspace: Arc<WorkspaceManager>, data_dir: &std::path::Path) -> Self {
+        let feedback = Arc::new(crate::feedback::Recorder::default());
+        feedback.record("app_start", Instant::now(), "OK");
+        Self {
+            workspace,
+            feedback,
+            feedback_dir: data_dir.join("diagnostics"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -39,31 +57,38 @@ pub struct GitAuthChallenge {
     pub host: String,
     pub protocol: String,
     pub method: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CommandErrorPayload {
-    pub code: String,
+    pub code: &'static str,
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub auth: Option<GitAuthChallenge>,
+    pub auth: Option<Box<GitAuthChallenge>>,
 }
 
 impl From<WorkspaceError> for CommandErrorPayload {
     fn from(value: WorkspaceError) -> Self {
         let auth = match &value {
             WorkspaceError::Git(GitError::AuthRequired {
-                host, protocol, method, ..
-            }) => Some(GitAuthChallenge {
+                host,
+                protocol,
+                method,
+                repo_path,
+                ..
+            }) => Some(Box::new(GitAuthChallenge {
                 host: host.clone(),
                 protocol: protocol.clone(),
                 method: method.clone(),
-            }),
+                repo_path: repo_path.clone(),
+            })),
             _ => None,
         };
         Self {
-            code: value.code().to_string(),
+            code: value.code(),
             message: value.to_string(),
             auth,
         }
@@ -74,7 +99,7 @@ type CmdResult<T> = Result<T, CommandErrorPayload>;
 
 fn io_err(e: std::io::Error) -> CommandErrorPayload {
     CommandErrorPayload {
-        code: "IO_ERROR".into(),
+        code: "IO_ERROR",
         message: e.to_string(),
         auth: None,
     }
@@ -98,7 +123,7 @@ where
     tokio::task::spawn_blocking(move || f(&ws))
         .await
         .map_err(|_| CommandErrorPayload {
-            code: "VALIDATION".into(),
+            code: "VALIDATION",
             message: "Background command task panicked".into(),
             auth: None,
         })?
@@ -110,7 +135,8 @@ macro_rules! sync_cmd {
         #[tauri::command]
         pub fn $name(state: State<'_, AppState>, $($arg: $ty),*) -> CmdResult<$ret> {
             let $ws = &state.workspace;
-            Ok($body?)
+            let start = Instant::now();
+            state.feedback.finish(stringify!($name), start, $body.map_err(Into::into))
         }
     };
 }
@@ -120,7 +146,8 @@ macro_rules! async_cmd {
         #[tauri::command]
         pub async fn $name(state: State<'_, AppState>, $($arg: $ty),*) -> CmdResult<$ret> {
             let $ws = &state.workspace;
-            Ok($body.await?)
+            let start = Instant::now();
+            state.feedback.finish(stringify!($name), start, $body.await.map_err(Into::into))
         }
     };
 }
@@ -129,7 +156,9 @@ macro_rules! blocking_cmd {
     ($name:ident ( $($arg:ident : $ty:ty),* $(,)? ) -> $ret:ty => |$ws:ident| $body:expr) => {
         #[tauri::command]
         pub async fn $name(state: State<'_, AppState>, $($arg: $ty),*) -> CmdResult<$ret> {
-            run_blocking(Arc::clone(&state.workspace), move |$ws| $body).await
+            let start = Instant::now();
+            let result=run_blocking(Arc::clone(&state.workspace), move |$ws| $body).await;
+            state.feedback.finish(stringify!($name), start, result)
         }
     };
 }
@@ -144,11 +173,15 @@ pub struct OpenWorkspaceResult {
 
 #[tauri::command]
 pub fn open_workspace(state: State<'_, AppState>) -> CmdResult<OpenWorkspaceResult> {
-    Ok(OpenWorkspaceResult {
-        repositories: state.workspace.list_repositories()?,
-        settings: state.workspace.get_settings()?,
-        diagnostics: state.workspace.get_diagnostics()?,
-    })
+    let start = Instant::now();
+    let result = (|| {
+        Ok(OpenWorkspaceResult {
+            repositories: state.workspace.list_repositories()?,
+            settings: state.workspace.get_settings()?,
+            diagnostics: state.workspace.get_diagnostics()?,
+        })
+    })();
+    state.feedback.finish("open_workspace", start, result)
 }
 
 // --- Workspace, Repositories & Settings ---
@@ -210,13 +243,58 @@ async_cmd!(remove_remote(worktree_id: String, name: String) -> () => |ws| ws.rem
 async_cmd!(set_remote_url(worktree_id: String, name: String, url: String) -> () => |ws| ws.set_remote_url(&worktree_id, &name, &url));
 async_cmd!(fetch_single_repo(worktree_id: String, remote: Option<String>) -> FetchOutcome => |ws| ws.fetch_single_repo(&worktree_id, remote));
 
-blocking_cmd!(set_git_credentials(host: String, protocol: Option<String>, username: String, password: String, remember: Option<bool>) -> () => |ws| ws.set_git_credentials(&host, protocol.as_deref().unwrap_or("https"), &username, &password, remember.unwrap_or(false)));
+#[tauri::command]
+#[expect(clippy::too_many_arguments, reason = "IPC credential prompt entry point")]
+pub async fn set_git_credentials(
+    state: State<'_, AppState>,
+    host: String,
+    protocol: Option<String>,
+    username: String,
+    password: String,
+    remember: Option<bool>,
+    worktree_id: Option<String>,
+    repo_path: Option<String>,
+    save_profile: Option<bool>,
+    profile_label: Option<String>,
+    auth_kind: Option<String>,
+) -> CmdResult<()> {
+    run_blocking(Arc::clone(&state.workspace), move |ws| {
+        ws.set_git_credentials(
+            &host,
+            protocol.as_deref().unwrap_or("https"),
+            &username,
+            &password,
+            remember.unwrap_or(false),
+            worktree_id.as_deref(),
+            repo_path.as_deref(),
+            save_profile.unwrap_or(false),
+            profile_label.as_deref(),
+            auth_kind.as_deref(),
+        )
+    })
+    .await
+}
 
 #[tauri::command]
 pub fn clear_git_credentials(state: State<'_, AppState>) -> CmdResult<()> {
     state.workspace.clear_git_credentials();
     Ok(())
 }
+
+blocking_cmd!(list_account_profiles() -> Vec<AccountProfileView> => |ws| ws.list_account_profiles());
+blocking_cmd!(save_account_profile(input: SaveAccountProfileInput) -> AccountProfileView => |ws| ws.save_account_profile(input));
+blocking_cmd!(delete_account_profile(account_id: String, purge_os_credential: Option<bool>) -> () => |ws| ws.delete_account_profile(&account_id, purge_os_credential.unwrap_or(false)));
+blocking_cmd!(get_repo_credential_state(worktree_id: String) -> RepoCredentialState => |ws| ws.get_repo_credential_state(&worktree_id));
+blocking_cmd!(switch_repo_account(worktree_id: String, account_id: Option<String>) -> RepoCredentialState => |ws| ws.switch_repo_account(&worktree_id, account_id.as_deref()));
+blocking_cmd!(set_repo_use_http_path(worktree_id: String, enabled: Option<bool>) -> RepoCredentialState => |ws| ws.set_repo_use_http_path(&worktree_id, enabled));
+blocking_cmd!(purge_repo_os_credentials(worktree_id: String, username: Option<String>, include_host_level: Option<bool>) -> String => |ws| ws.purge_repo_os_credentials(&worktree_id, username.as_deref(), include_host_level.unwrap_or(false)));
+async_cmd!(test_repo_remote_auth(worktree_id: String) -> String => |ws| ws.test_repo_remote_auth(&worktree_id));
+async_cmd!(get_fork_workflow_status(worktree_id: String) -> ForkWorkflowStatus => |ws| ws.get_fork_workflow_status(&worktree_id));
+async_cmd!(sync_with_upstream(worktree_id: String, mode: String) -> String => |ws| ws.sync_with_upstream(&worktree_id, mode));
+async_cmd!(list_github_pull_requests(worktree_id: String, state_filter: Option<String>, page: Option<u32>) -> PullRequestListResult => |ws| ws.list_reviews(&worktree_id, ReviewProvider::GitHub, state_filter, page));
+async_cmd!(create_github_pull_request(worktree_id: String, project: String, input: CreatePullRequestInput) -> CreatedPullRequest => |ws| ws.create_review(&worktree_id, ReviewProvider::GitHub, project, input));
+async_cmd!(list_gitlab_merge_requests(worktree_id: String, state_filter: Option<String>, page: Option<u32>) -> PullRequestListResult => |ws| ws.list_reviews(&worktree_id, ReviewProvider::GitLab, state_filter, page));
+async_cmd!(create_gitlab_merge_request(worktree_id: String, project: String, input: CreatePullRequestInput) -> CreatedPullRequest => |ws| ws.create_review(&worktree_id, ReviewProvider::GitLab, project, input));
 async_cmd!(list_tags(worktree_id: String) -> Vec<TagInfo> => |ws| ws.list_tags(&worktree_id));
 async_cmd!(create_tag(worktree_id: String, name: String, target_oid: Option<String>, message: Option<String>) -> () => |ws| ws.create_tag(&worktree_id, name, target_oid, message));
 async_cmd!(delete_tag(worktree_id: String, name: String) -> () => |ws| ws.delete_tag(&worktree_id, name));
@@ -242,7 +320,7 @@ async_cmd!(continue_ongoing_op(worktree_id: String) -> GitOpResult => |ws| ws.co
 async_cmd!(skip_ongoing_op(worktree_id: String) -> GitOpResult => |ws| ws.skip_ongoing_op(&worktree_id));
 async_cmd!(abort_ongoing_op(worktree_id: String) -> GitOpResult => |ws| ws.abort_ongoing_op(&worktree_id));
 async_cmd!(read_conflict_sides(worktree_id: String, path: String) -> ConflictSides => |ws| ws.read_conflict_sides(&worktree_id, path));
-async_cmd!(resolve_conflict(worktree_id: String, path: String, resolution: ConflictResolution) -> () => |ws| ws.resolve_conflict(&worktree_id, path, resolution));
+async_cmd!(resolve_conflict(worktree_id: String, path: String, resolution: ConflictResolution, version: String) -> () => |ws| ws.resolve_conflict(&worktree_id, path, resolution, version));
 async_cmd!(list_stashes(worktree_id: String) -> Vec<StashEntry> => |ws| ws.list_stashes(&worktree_id));
 async_cmd!(stash_save(worktree_id: String, message: String, include_untracked: bool, paths: Vec<String>) -> String => |ws| ws.stash_save(&worktree_id, message, include_untracked, paths));
 async_cmd!(stash_apply(worktree_id: String, reference: String) -> StashApplyOutcome => |ws| ws.stash_apply(&worktree_id, reference));
@@ -266,6 +344,7 @@ sync_cmd!(assign_paths_to_changelist(worktree_id: String, changelist_id: String,
 // --- History Rewrite, Worktrees, Special Repos, Patches & Config ---
 
 async_cmd!(preview_reset(worktree_id: String, target_oid: String) -> ResetPreview => |ws| ws.preview_reset(&worktree_id, target_oid));
+async_cmd!(read_reset_page(worktree_id: String, plan_id: String, offset: usize) -> Vec<CommitRow> => |ws| ws.read_reset_page(&worktree_id, &plan_id, offset));
 async_cmd!(reset_to_commit(worktree_id: String, plan_id: String, mode: ResetMode) -> String => |ws| ws.reset_to_commit(&worktree_id, plan_id, mode));
 async_cmd!(uncommit_head(worktree_id: String) -> UncommitOutcome => |ws| ws.uncommit_head(&worktree_id));
 async_cmd!(plan_interactive_rebase(worktree_id: String, base_oid: String) -> InteractiveRebasePlan => |ws| ws.plan_interactive_rebase(&worktree_id, base_oid));
@@ -293,7 +372,24 @@ async_cmd!(apply_patch_text(worktree_id: String, patch_text: String, three_way: 
 async_cmd!(read_gpg_config(worktree_id: String) -> GpgConfig => |ws| ws.read_gpg_config(&worktree_id));
 async_cmd!(write_gpg_config(worktree_id: String, cfg: GpgConfig) -> () => |ws| ws.write_gpg_config(&worktree_id, cfg));
 async_cmd!(get_remote_review_url(worktree_id: String) -> Option<RemoteReviewUrl> => |ws| ws.get_remote_review_url(&worktree_id));
-async_cmd!(plan_operation(request: OperationPlanRequest) -> OperationPlanSummary => |ws| ws.plan_operation(request));
+#[tauri::command]
+pub async fn plan_operation(state: State<'_, AppState>, request: OperationPlanRequest) -> CmdResult<OperationPlanSummary> {
+    let start = Instant::now();
+    let action = match &request {
+        OperationPlanRequest::Commit { .. } => "plan_commit",
+        OperationPlanRequest::Push {
+            force_with_lease: true, ..
+        } => "plan_push_lease",
+        OperationPlanRequest::Push { .. } => "plan_push",
+        OperationPlanRequest::UpdateFf { .. } => "plan_update",
+        OperationPlanRequest::BatchCheckout { .. } => "plan_batch_checkout",
+        OperationPlanRequest::BatchFetch { .. } => "plan_batch_fetch",
+        OperationPlanRequest::BatchCommit { .. } => "plan_batch_commit",
+        OperationPlanRequest::BatchPush { .. } => "plan_batch_push",
+    };
+    let result = state.workspace.plan_operation(request).await.map_err(Into::into);
+    state.feedback.finish(action, start, result)
+}
 
 #[tauri::command]
 pub async fn execute_plan(
@@ -301,15 +397,38 @@ pub async fn execute_plan(
     plan_id: String,
     on_progress: Channel<PlanProgressEvent>,
 ) -> CmdResult<PlanProgressEvent> {
-    Ok(state
+    let start = Instant::now();
+    let result = state
         .workspace
         .execute_plan(&plan_id, |evt| {
             let _ = on_progress.send(evt);
         })
-        .await?)
+        .await;
+    state.feedback.record_plan(start, &result);
+    Ok(result?)
 }
 
 // --- OS Integration Commands ---
+
+#[tauri::command]
+pub fn open_feedback_folder(state: State<'_, AppState>) -> CmdResult<()> {
+    let path = &state.feedback_dir;
+    if !path.is_dir() {
+        return Err(CommandErrorPayload {
+            code: "IO_ERROR",
+            message: "请先保存程序日志".into(),
+            auth: None,
+        });
+    }
+    #[cfg(windows)]
+    let mut cmd = Command::new("explorer.exe");
+    #[cfg(target_os = "macos")]
+    let mut cmd = Command::new("open");
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = Command::new("xdg-open");
+    cmd.arg(path);
+    spawn_detached(cmd)
+}
 
 #[tauri::command]
 pub fn reveal_in_file_manager(state: State<'_, AppState>, worktree_id: String, rel_path: String) -> CmdResult<()> {
@@ -342,7 +461,7 @@ pub fn launch_external_diff(state: State<'_, AppState>, worktree_id: String, rel
     let tool = state.workspace.get_settings()?.external_diff_tool.trim().to_string();
     if !tool.is_empty() && !tool.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')) {
         return Err(CommandErrorPayload {
-            code: "VALIDATION".into(),
+            code: "VALIDATION",
             message: "外部差异比较工具名称仅允许字母、数字、下划线、连字符和点".into(),
             auth: None,
         });
@@ -366,7 +485,7 @@ pub fn open_external_url(url: String) -> CmdResult<()> {
             .any(|c| c.is_control() || matches!(c, '"' | '\'' | ' ' | '`' | '<' | '>'))
     {
         return Err(CommandErrorPayload {
-            code: "VALIDATION".into(),
+            code: "VALIDATION",
             message: "仅支持打开合法的 http/https 外部链接".into(),
             auth: None,
         });

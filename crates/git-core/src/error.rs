@@ -23,6 +23,7 @@ pub enum GitError {
         host: String,
         protocol: String,
         method: String,
+        repo_path: Option<String>,
         message: String,
     },
 
@@ -90,8 +91,14 @@ impl GitError {
     }
 }
 
-/// Masks credentials embedded in URLs (case-insensitive scheme matching) before logging or display.
+/// Masks credentials embedded in URLs, Authorization headers, and known token prefixes before logging or display.
 pub fn redact_secrets(input: &str) -> String {
+    let url_redacted = redact_url_credentials(input);
+    let header_redacted = redact_auth_headers(&url_redacted);
+    redact_known_tokens(&header_redacted)
+}
+
+fn redact_url_credentials(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
 
@@ -121,6 +128,74 @@ pub fn redact_secrets(input: &str) -> String {
     }
 
     out.push_str(rest);
+    out
+}
+
+fn redact_auth_headers(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+
+    while i < bytes.len() {
+        let rest_bytes = &bytes[i..];
+        let header_len = b"authorization:".len();
+        if rest_bytes.len() >= header_len && rest_bytes[..header_len].eq_ignore_ascii_case(b"authorization:") {
+            let after_colon = &input[i + header_len..];
+            let ws1 = after_colon.len() - after_colon.trim_start_matches([' ', '\t']).len();
+            let scheme_part = &after_colon[ws1..];
+            let scheme = ["bearer", "basic"]
+                .into_iter()
+                .find(|s| scheme_part.len() > s.len() && scheme_part.as_bytes()[..s.len()].eq_ignore_ascii_case(s.as_bytes()));
+            if let Some(scheme_name) = scheme {
+                let after_scheme = &scheme_part[scheme_name.len()..];
+                let ws2 = after_scheme.len() - after_scheme.trim_start_matches([' ', '\t']).len();
+                if ws2 > 0 {
+                    let token_start_rel = header_len + ws1 + scheme_name.len() + ws2;
+                    let token_tail = &input[i + token_start_rel..];
+                    let token_len = token_tail
+                        .find(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | ')' | '>' | ']' | ',' | ';'))
+                        .unwrap_or(token_tail.len());
+                    if token_len > 0 {
+                        out.push_str(&input[i..i + token_start_rel]);
+                        out.push_str("***");
+                        i += token_start_rel + token_len;
+                        continue;
+                    }
+                }
+            }
+        }
+        let ch = input[i..].chars().next().unwrap_or('\0');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn redact_known_tokens(input: &str) -> String {
+    const PREFIXES: &[&str] = &["github_pat_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_"];
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+
+    while i < input.len() {
+        let prev_ok = i == 0 || !input[..i].chars().next_back().is_some_and(|c| c.is_ascii_alphanumeric());
+        let tail = &input[i..];
+        if prev_ok {
+            if let Some(prefix) = PREFIXES.iter().find(|p| tail.starts_with(*p)) {
+                let after = &tail[prefix.len()..];
+                let body_len = after
+                    .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .unwrap_or(after.len());
+                if body_len > 0 {
+                    out.push_str("***");
+                    i += prefix.len() + body_len;
+                    continue;
+                }
+            }
+        }
+        let ch = tail.chars().next().unwrap_or('\0');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
     out
 }
 
@@ -161,5 +236,20 @@ mod tests {
 
         let ssh_msg = "ssh://deploy_token@git.internal/team/repo.git failed";
         assert_eq!(redact_secrets(ssh_msg), "ssh://***@git.internal/team/repo.git failed");
+    }
+
+    #[test]
+    fn redacts_github_tokens_and_authorization_headers() {
+        let classic = "token=ghp_1234567890abcdefXYZ in output";
+        assert_eq!(redact_secrets(classic), "token=*** in output");
+
+        let fine = "Authorization: Bearer github_pat_11AAABBB_cccddd123 failed";
+        assert_eq!(redact_secrets(fine), "Authorization: Bearer *** failed");
+
+        let basic = "authorization: basic dXNlcjpzZWNyZXQ= rejected";
+        assert_eq!(redact_secrets(basic), "authorization: basic *** rejected");
+
+        let raw_pat = "bad credential github_pat_999_ABCxyz!";
+        assert_eq!(redact_secrets(raw_pat), "bad credential ***!");
     }
 }

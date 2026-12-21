@@ -379,6 +379,7 @@ test("focusRepository restores deep scroll position and loadMoreLog caps at MAX_
     focus_repo: (args: Record<string, unknown>) => {
       const res = base.handlers.focus_repo(args) as Record<string, unknown>;
       (res.viewState as Record<string, unknown>).logScrollTop = 1400;
+      (res.viewState as Record<string, unknown>).selectedCommitOid = makeCommit(60).oid;
       return res;
     },
     read_log: (args: Record<string, unknown>) => ({
@@ -406,6 +407,8 @@ test("focusRepository restores deep scroll position and loadMoreLog caps at MAX_
   await store.focusRepository("wt1");
   assert.equal(store.state.logCommits.length, 80);
   assert.equal(store.state.logScrollTop, 1400);
+  assert.equal(store.state.selectedCommitOid, makeCommit(60).oid);
+  assert.equal(store.state.commitDetail?.oid, makeCommit(60).oid);
   assert.equal(store.state.logScrollRestoreTick, prevTick + 1);
 
   // Verify MAX_LOADED_LOG_COMMITS cap on further paging
@@ -560,6 +563,88 @@ test("a late failure does not replace another worktree's error", async () => {
 });
 
 
+test("a second diff read owns the tab even if the first response arrives last", async () => {
+  const pending: Array<(chunk: unknown) => void> = [];
+  const { handlers } = makeDefaultHandlers({ read_diff: () => new Promise(resolve => pending.push(resolve)) });
+  mockIPC((cmd, args = {}) => handlers[cmd]?.(args as Record<string, unknown>) ?? null);
+  await store.focusRepository("wt1");
+  const target = { kind: "worktreeVsHead" as const, path: "shared.txt" };
+  const first = store.openDiffTab("shared", target, "changes");
+  const second = store.openDiffTab("shared", target, "changes");
+  pending[1]({ viewGen: store.state.viewGen, result: { path: target.path, lineCount: 8 } });
+  await second;
+  pending[0]({ viewGen: store.state.viewGen, result: { path: target.path, lineCount: 1 } });
+  await first;
+  assert.equal(store.activeDiffTab.value?.diff?.lineCount, 8);
+  assert.equal(store.activeDiffTab.value?.loading, false);
+});
+
+const challenge = { host: "example.invalid", protocol: "https", method: "https" };
+async function completeAuth() {
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.ok(authPrompt.open);
+  authPrompt.username = "synthetic";
+  await submitGitAuth("offline-placeholder");
+}
+
+test("changing the push source and lease during login requires another explicit confirmation", async () => {
+  const executed: string[] = [];
+  let revision = 1;
+  const { handlers } = makeDefaultHandlers({
+    plan_operation: () => ({
+      planId: "p" + revision, worktreeId: "wt1", kind: "push", trusted: true, warnings: [],
+      pushPreview: { headOid: "source" + revision, expectedRemoteOid: "lease" + revision },
+    }),
+    execute_plan: ({ planId }) => {
+      executed.push(String(planId));
+      if (planId === "p1") throw { code: "AUTH_REQUIRED", auth: challenge };
+      return { pushOutcome: { summary: "sent" } };
+    },
+  });
+  mockIPC((cmd, args = {}) => handlers[cmd]?.(args as Record<string, unknown>) ?? null);
+  await store.focusRepository("wt1");
+  await store.openPushPreview(null, true);
+  const pending = store.confirmAndExecutePlan("p1");
+  revision = 2;
+  await completeAuth();
+  await pending;
+  assert.deepEqual(executed, ["p1"]);
+  assert.equal(store.state.modal.kind, "operationPreview");
+  assert.equal(store.state.modal.plan?.pushPreview?.expectedRemoteOid, "lease2");
+  await store.confirmAndExecutePlan("p2");
+  assert.deepEqual(executed, ["p1", "p2"]);
+});
+
+test("batch login does not replay unknown outcomes and a retry keeps the other receipts", async () => {
+  const selections: string[][] = [];
+  let executes = 0;
+  const { handlers } = makeDefaultHandlers({
+    plan_operation: ({ request }) => {
+      const ids = (request as {worktreeIds: string[]}).worktreeIds;
+      selections.push([...ids]);
+      return { planId: String(selections.length), kind: "batchPush", batchPreflight: ids.map(worktreeId => ({worktreeId,status:"ready"})) };
+    },
+    execute_plan: () => ({ batchItems: ++executes === 1 ? [
+      {worktreeId:"a",status:"succeeded",canRetry:false},
+      {worktreeId:"b",status:"failed",auth:challenge,canRetry:true},
+      {worktreeId:"c",status:"unknown",canRetry:true},
+    ] : [{worktreeId:"b",status:"succeeded",canRetry:false}] }),
+  });
+  mockIPC((cmd, args = {}) => handlers[cmd]?.(args as Record<string, unknown>) ?? null);
+  await store.focusRepository("wt1");
+  await store.openBatchWritePreview("push", ["a","b","c"], {});
+  const pending = store.confirmAndExecutePlan("1");
+  await completeAuth();
+  await pending;
+  assert.equal(executes,1);
+  await store.retryFailedBatch();
+  assert.deepEqual(selections,[["a","b","c"],["b"]]);
+  assert.equal(executes,1);
+  await store.confirmAndExecutePlan("2");
+  assert.deepEqual(Object.fromEntries(store.state.modal.batchOutcomes!.map(r => [r.worktreeId,r.status])),
+    { a:"succeeded", b:"succeeded", c:"unknown" });
+});
+
 test("AUTH_REQUIRED opens the Git login prompt, stores credentials, and retries the command", async () => {
   let fetchCalls = 0;
   const stored: Array<Record<string, unknown>> = [];
@@ -602,6 +687,7 @@ test("AUTH_REQUIRED opens the Git login prompt, stores credentials, and retries 
     username: "alice",
     password: "secret-token",
     remember: true,
+    worktreeId: "wt1",
   });
   assert.equal(result.summary, "已从 origin 获取最新引用");
 });

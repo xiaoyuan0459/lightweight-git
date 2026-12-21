@@ -183,6 +183,7 @@ fn merge_and_rebase_conflicts_expose_three_way_sides_and_recover_cleanly() {
         ConflictResolution::SaveContent {
             content: "merged-both\n".into(),
         },
+        &sides.version,
     )
     .unwrap();
     let cont = continue_ongoing_op(&runner, &id, true).unwrap();
@@ -215,7 +216,8 @@ fn merge_and_rebase_conflicts_expose_three_way_sides_and_recover_cleanly() {
 
     // Retry rebase and complete it
     rebase_onto(&runner, &id, "main", true).unwrap();
-    resolve_conflict(&runner, &id, "shared.txt", ConflictResolution::AcceptTheirs).unwrap();
+    let current = read_conflict_sides(&runner, &id, "shared.txt").unwrap();
+    resolve_conflict(&runner, &id, "shared.txt", ConflictResolution::AcceptTheirs, &current.version).unwrap();
     let rb_done = continue_ongoing_op(&runner, &id, true).unwrap();
     assert_eq!(rb_done.status, GitOpStatus::Succeeded);
     assert_eq!(fs::read_to_string(repo.join("shared.txt")).unwrap(), "rebased-side-change\n");

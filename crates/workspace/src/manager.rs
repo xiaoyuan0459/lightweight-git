@@ -2,6 +2,8 @@ mod cache;
 mod guarded;
 mod ops;
 mod plans;
+mod reviews;
+pub use reviews::ReviewProvider;
 mod shelf;
 mod types;
 
@@ -12,9 +14,12 @@ use crate::error::{WorkspaceError, WorkspaceResult};
 use crate::scheduler::{ReadScheduler, RepoWriteLockMap, TaskKind, TaskPriority, TaskRegistry};
 use crate::watcher::{RepoWatcherManager, StaleCallback, MAX_EXTRA_LIVE_WATCHES};
 use cache::{ActiveLogState, DiffCache, LogSessionPool};
+use chrono::Utc;
+use git_core::config::{read_repo_credential_config, set_repo_use_http_path, test_remote_auth, unset_repo_use_http_path};
 use git_core::diff::MAX_DIFF_BYTES;
+use git_core::github::{inspect_fork_workflow, sync_branch_with_upstream, ForkWorkflowStatus};
 use git_core::identity::{clone_repository, detect_ongoing_op, init_repository, resolve_identity, RepoIdentity};
-use git_core::process::{require_trusted, safe_join_repo_path};
+use git_core::process::{normalize_cred_path, require_trusted, safe_join_repo_path, validate_credential_field, StoredCredential};
 use git_core::status::read_status_with_options;
 use git_core::{CancelToken, GitError, GitResult, GitRunner};
 use guarded::stale;
@@ -25,8 +30,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use storage::{
-    AppSettings, ChangelistRecord, CommitMessageHistoryEntry, DraftRecord, OperationLogRecord, RepositoryRecord, ShelfSummary,
-    ShelvedUntrackedFile, Storage, ViewStateRecord,
+    AccountProfileRecord, AppSettings, ChangelistRecord, CommitMessageHistoryEntry, DraftRecord, OperationLogRecord, RepositoryRecord,
+    ShelfSummary, ShelvedUntrackedFile, Storage, ViewStateRecord,
 };
 use uuid::Uuid;
 
@@ -57,6 +62,7 @@ pub struct WorkspaceManager {
     diff_cache: Arc<Mutex<DiffCache>>,
     plans: Mutex<HashMap<String, PlanEntry>>,
     watch_change_lock: Mutex<()>,
+    credential_binding_lock: Mutex<()>,
 }
 
 macro_rules! delegate_storage {
@@ -90,6 +96,7 @@ impl WorkspaceManager {
             diff_cache,
             plans: Mutex::new(HashMap::new()),
             watch_change_lock: Mutex::new(()),
+            credential_binding_lock: Mutex::new(()),
         })
     }
 
@@ -97,23 +104,505 @@ impl WorkspaceManager {
         self.view_gen.load(Ordering::SeqCst)
     }
 
-    /// Stores credentials for the current session; optionally hands them to the system Git credential helper.
-    pub fn set_git_credentials(&self, host: &str, protocol: &str, username: &str, password: &str, remember: bool) -> WorkspaceResult<()> {
-        let credential = git_core::process::StoredCredential {
-            protocol: protocol.trim().to_ascii_lowercase(),
-            host: host.trim().to_ascii_lowercase(),
-            username: username.to_string(),
+    fn normalize_auth_kind(raw: Option<&str>) -> String {
+        match raw.map(str::trim).unwrap_or("fine_grained_pat") {
+            "classic_pat" => "classic_pat".into(),
+            "password" => "password".into(),
+            "ssh" => "ssh".into(),
+            _ => "fine_grained_pat".into(),
+        }
+    }
+
+    fn normalize_cred_protocol(raw: Option<&str>) -> String {
+        match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+            Some("http") => "http".into(),
+            Some("ssh") => "ssh".into(),
+            _ => "https".into(),
+        }
+    }
+
+    fn profile_view(&self, rec: AccountProfileRecord) -> AccountProfileView {
+        let has_session_secret = self.runner.has_account_credential(&rec.id);
+        AccountProfileView {
+            id: rec.id,
+            label: rec.label,
+            protocol: rec.protocol,
+            host: rec.host,
+            username: rec.username,
+            path_scope: rec.path_scope,
+            auth_kind: rec.auth_kind,
+            stored_in_os_manager: rec.stored_in_os_manager,
+            has_session_secret,
+            created_at: rec.created_at,
+            updated_at: rec.updated_at,
+        }
+    }
+
+    fn refresh_bound_repos_for_account(&self, profile: &AccountProfileRecord, cred: &StoredCredential) {
+        let _binding = lock_or_recover(&self.credential_binding_lock);
+        let Ok(bindings) = self.storage.list_repo_account_bindings() else {
+            return;
+        };
+        for b in bindings.into_iter().filter(|b| b.account_id == profile.id) {
+            if let Ok((identity, untrusted)) = self.identity_and_trust(&b.worktree_id) {
+                let repo_path = read_repo_credential_config(&self.runner, &identity, untrusted)
+                    .ok()
+                    .and_then(|c| c.repo_path);
+                let mut scoped = cred.clone();
+                scoped.path = profile.path_scope.clone().or(repo_path);
+                self.runner.set_repo_credential(&identity.worktree_root, scoped);
+            }
+        }
+    }
+
+    fn hydrate_repo_credential(&self, worktree_id: &str, identity: &RepoIdentity, untrusted: bool) {
+        let _binding = lock_or_recover(&self.credential_binding_lock);
+        if self.runner.repo_credential(&identity.worktree_root).is_some() {
+            return;
+        }
+        let Ok(Some(account_id)) = self.storage.get_repo_account_binding(worktree_id) else {
+            return;
+        };
+        let Ok(Some(profile)) = self.storage.get_account_profile(&account_id) else {
+            return;
+        };
+        let repo_path = read_repo_credential_config(&self.runner, identity, untrusted)
+            .ok()
+            .and_then(|c| c.repo_path);
+        let effective_path = profile.path_scope.clone().or(repo_path);
+
+        let resolved = self.runner.account_credential(&account_id).or_else(|| {
+            if untrusted || !profile.stored_in_os_manager {
+                return None;
+            }
+            let filled = self
+                .runner
+                .fill_credential(
+                    Some(&identity.worktree_root),
+                    &profile.protocol,
+                    &profile.host,
+                    profile.path_scope.as_deref(),
+                    Some(&profile.username),
+                )
+                .ok()
+                .flatten()?;
+            self.runner.set_account_credential(&account_id, filled.clone());
+            Some(filled)
+        });
+        if let Some(mut cred) = resolved {
+            cred.path = effective_path;
+            self.runner.set_repo_credential(&identity.worktree_root, cred);
+        }
+    }
+
+    /// Stores credentials for the current session; optionally saves to the OS credential helper and profile store.
+    #[expect(clippy::too_many_arguments, reason = "IPC credential prompt entry point")]
+    pub fn set_git_credentials(
+        &self,
+        host: &str,
+        protocol: &str,
+        username: &str,
+        password: &str,
+        remember: bool,
+        worktree_id: Option<&str>,
+        repo_path: Option<&str>,
+        save_profile: bool,
+        profile_label: Option<&str>,
+        auth_kind: Option<&str>,
+    ) -> WorkspaceResult<()> {
+        let clean_host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+        let clean_proto = Self::normalize_cred_protocol(Some(protocol));
+        let clean_user = username.trim().to_string();
+        let clean_path = normalize_cred_path(repo_path);
+        validate_credential_field(&clean_host, "主机")?;
+        validate_credential_field(&clean_proto, "协议")?;
+        validate_credential_field(&clean_user, "用户名")?;
+        validate_credential_field(password, "密码或访问令牌")?;
+        if let Some(ref p) = clean_path {
+            validate_credential_field(p, "仓库路径")?;
+        }
+
+        let credential = StoredCredential {
+            protocol: clean_proto.clone(),
+            host: clean_host.clone(),
+            path: clean_path.clone(),
+            username: clean_user.clone(),
             password: password.to_string(),
         };
+
+        let target_root = worktree_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|wt| self.identity_and_trust(wt).ok().map(|(id, _)| (wt.to_string(), id.worktree_root)));
+
         if remember {
-            self.runner.remember_credential(&credential)?;
+            let cwd_ref = target_root.as_ref().map(|(_, root)| root.as_path());
+            self.runner.remember_credential(cwd_ref, &credential)?;
         }
-        self.runner.set_credential(credential);
+
+        if let Some((_, ref root)) = target_root {
+            self.runner.set_repo_credential(root, credential.clone());
+        } else {
+            self.runner.set_credential(credential.clone());
+        }
+
+        if save_profile {
+            let existing_id = self
+                .storage
+                .list_account_profiles()?
+                .into_iter()
+                .find(|p| {
+                    p.protocol.eq_ignore_ascii_case(&clean_proto)
+                        && p.host.eq_ignore_ascii_case(&clean_host)
+                        && p.username == clean_user
+                        && p.path_scope == clean_path
+                })
+                .map(|p| p.id);
+            let label = profile_label
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| format!("{clean_user}@{clean_host}"));
+            let now = Utc::now().timestamp();
+            let existing_rec = existing_id
+                .as_deref()
+                .and_then(|id| self.storage.get_account_profile(id).ok().flatten());
+            let record = AccountProfileRecord {
+                id: existing_id.unwrap_or_else(|| Uuid::new_v4().to_string()),
+                label,
+                protocol: clean_proto,
+                host: clean_host,
+                username: clean_user,
+                path_scope: clean_path,
+                auth_kind: Self::normalize_auth_kind(auth_kind),
+                stored_in_os_manager: remember || existing_rec.as_ref().is_some_and(|e| e.stored_in_os_manager),
+                created_at: existing_rec.as_ref().map_or(now, |e| e.created_at),
+                updated_at: now,
+            };
+            self.runner.set_account_credential(&record.id, credential.clone());
+            self.storage.upsert_account_profile(&record)?;
+            if let Some((ref wt, _)) = target_root {
+                self.storage.set_repo_account_binding(wt, Some(&record.id))?;
+            }
+            self.refresh_bound_repos_for_account(&record, &credential);
+        }
         Ok(())
     }
 
     pub fn clear_git_credentials(&self) {
         self.runner.clear_credential();
+    }
+
+    pub fn list_account_profiles(&self) -> WorkspaceResult<Vec<AccountProfileView>> {
+        let rows = self.storage.list_account_profiles()?;
+        Ok(rows.into_iter().map(|r| self.profile_view(r)).collect())
+    }
+
+    pub fn save_account_profile(&self, input: SaveAccountProfileInput) -> WorkspaceResult<AccountProfileView> {
+        let label = input.label.trim().to_string();
+        let host = input.host.trim().trim_end_matches('.').to_ascii_lowercase();
+        let username = input.username.trim().to_string();
+        let protocol = Self::normalize_cred_protocol(input.protocol.as_deref());
+        let path_scope = normalize_cred_path(input.path_scope.as_deref());
+        let auth_kind = Self::normalize_auth_kind(input.auth_kind.as_deref());
+
+        if label.is_empty() {
+            return Err(WorkspaceError::Validation {
+                message: "账户标签不能为空".into(),
+            });
+        }
+        if host.is_empty() || host.chars().any(char::is_whitespace) || host.contains('/') {
+            return Err(WorkspaceError::Validation {
+                message: "请输入有效的远端主机名（例如 github.com）".into(),
+            });
+        }
+        if username.is_empty() {
+            return Err(WorkspaceError::Validation {
+                message: "用户名不能为空".into(),
+            });
+        }
+        validate_credential_field(&label, "账户标签")?;
+        validate_credential_field(&host, "主机")?;
+        validate_credential_field(&username, "用户名")?;
+        if let Some(ref p) = path_scope {
+            validate_credential_field(p, "路径作用域")?;
+        }
+
+        let profile_id = input
+            .id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        let existing = self.storage.get_account_profile(&profile_id)?;
+        let now = Utc::now().timestamp();
+        let secret_opt = input.secret.as_deref().filter(|s| !s.is_empty());
+
+        let bind_wt = input
+            .bind_worktree_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let cwd_opt = bind_wt
+            .as_deref()
+            .and_then(|wt| self.identity_and_trust(wt).ok().map(|(id, _)| id.worktree_root));
+
+        let mut stored_in_os_manager = existing.as_ref().is_some_and(|e| e.stored_in_os_manager);
+        if input.remember_in_os_manager == Some(false) {
+            stored_in_os_manager = false;
+        }
+
+        if let Some(secret) = secret_opt {
+            validate_credential_field(secret, "访问令牌或密码")?;
+            let cred = StoredCredential {
+                protocol: protocol.clone(),
+                host: host.clone(),
+                path: path_scope.clone(),
+                username: username.clone(),
+                password: secret.to_string(),
+            };
+            if input.remember_in_os_manager == Some(true) {
+                self.runner.remember_credential(cwd_opt.as_deref(), &cred)?;
+                stored_in_os_manager = true;
+            }
+            self.runner.set_account_credential(&profile_id, cred);
+        } else if let Some(mut cached) = self.runner.account_credential(&profile_id) {
+            cached.protocol = protocol.clone();
+            cached.host = host.clone();
+            cached.path = path_scope.clone();
+            cached.username = username.clone();
+            self.runner.set_account_credential(&profile_id, cached);
+        }
+
+        let record = AccountProfileRecord {
+            id: profile_id,
+            label,
+            protocol,
+            host,
+            username,
+            path_scope,
+            auth_kind,
+            stored_in_os_manager,
+            created_at: existing.as_ref().map_or(now, |e| e.created_at),
+            updated_at: now,
+        };
+        self.storage.upsert_account_profile(&record)?;
+
+        if let Some(cred) = self.runner.account_credential(&record.id) {
+            self.refresh_bound_repos_for_account(&record, &cred);
+        }
+        if let Some(wt) = bind_wt {
+            self.switch_repo_account(&wt, Some(&record.id))?;
+        }
+        Ok(self.profile_view(record))
+    }
+
+    pub fn delete_account_profile(&self, account_id: &str, purge_os_credential: bool) -> WorkspaceResult<()> {
+        let Some(profile) = self.storage.get_account_profile(account_id)? else {
+            return Ok(());
+        };
+        let bindings = self.storage.list_repo_account_bindings()?;
+        self.runner.clear_account_credential(account_id);
+        for b in bindings.into_iter().filter(|b| b.account_id == account_id) {
+            if let Ok((id, _)) = self.identity_and_trust(&b.worktree_id) {
+                self.runner.clear_repo_credential(&id.worktree_root);
+            }
+        }
+        if purge_os_credential {
+            let proto = if profile.protocol == "http" { "http" } else { "https" };
+            self.runner
+                .reject_credential(None, proto, &profile.host, profile.path_scope.as_deref(), Some(&profile.username))?;
+        }
+        self.storage.delete_account_profile(account_id)?;
+        Ok(())
+    }
+
+    pub fn get_repo_credential_state(&self, worktree_id: &str) -> WorkspaceResult<RepoCredentialState> {
+        let (identity, untrusted) = self.identity_and_trust(worktree_id)?;
+        let config = read_repo_credential_config(&self.runner, &identity, untrusted)?;
+        let bound_account_id = self.storage.get_repo_account_binding(worktree_id)?;
+        let bound_profile = match bound_account_id.as_deref() {
+            Some(aid) => self.storage.get_account_profile(aid)?,
+            None => None,
+        };
+        let active_cred = self.runner.repo_credential(&identity.worktree_root);
+        Ok(RepoCredentialState {
+            config,
+            bound_account_id: bound_profile.as_ref().map(|p| p.id.clone()),
+            bound_account_label: bound_profile.as_ref().map(|p| p.label.clone()),
+            bound_username: bound_profile.as_ref().map(|p| p.username.clone()),
+            has_active_session_credential: active_cred.is_some(),
+            active_session_username: active_cred.map(|c| c.username),
+        })
+    }
+
+    pub fn switch_repo_account(&self, worktree_id: &str, account_id: Option<&str>) -> WorkspaceResult<RepoCredentialState> {
+        let _binding = lock_or_recover(&self.credential_binding_lock);
+        let (identity, untrusted) = self.identity_and_trust(worktree_id)?;
+        match account_id.map(str::trim).filter(|s| !s.is_empty()) {
+            None => {
+                self.storage.set_repo_account_binding(worktree_id, None)?;
+                self.runner.clear_repo_credential(&identity.worktree_root);
+                let _ = self
+                    .storage
+                    .append_operation_log(&identity.repo_id, worktree_id, "switch_account", "ok", "已切回系统默认凭据");
+            }
+            Some(aid) => {
+                let profile = self.storage.get_account_profile(aid)?.ok_or_else(|| WorkspaceError::Validation {
+                    message: format!("未找到账户配置：{aid}"),
+                })?;
+                self.storage.set_repo_account_binding(worktree_id, Some(aid))?;
+                let repo_path = read_repo_credential_config(&self.runner, &identity, untrusted)
+                    .ok()
+                    .and_then(|c| c.repo_path);
+                let effective_path = profile.path_scope.clone().or(repo_path);
+
+                let resolved = self.runner.account_credential(aid).or_else(|| {
+                    if untrusted || !profile.stored_in_os_manager {
+                        return None;
+                    }
+                    let filled = self
+                        .runner
+                        .fill_credential(
+                            Some(&identity.worktree_root),
+                            &profile.protocol,
+                            &profile.host,
+                            profile.path_scope.as_deref(),
+                            Some(&profile.username),
+                        )
+                        .ok()
+                        .flatten()?;
+                    self.runner.set_account_credential(aid, filled.clone());
+                    Some(filled)
+                });
+                if let Some(mut cred) = resolved {
+                    cred.path = effective_path;
+                    self.runner.set_repo_credential(&identity.worktree_root, cred);
+                } else {
+                    // Never allow a previously selected account's token to leak into the new account binding.
+                    self.runner.clear_repo_credential(&identity.worktree_root);
+                }
+                let _ = self.storage.append_operation_log(
+                    &identity.repo_id,
+                    worktree_id,
+                    "switch_account",
+                    "ok",
+                    &format!("{} ({}@{})", profile.label, profile.username, profile.host),
+                );
+            }
+        }
+        self.get_repo_credential_state(worktree_id)
+    }
+
+    pub fn set_repo_use_http_path(&self, worktree_id: &str, enabled: Option<bool>) -> WorkspaceResult<RepoCredentialState> {
+        let (identity, untrusted) = self.identity_and_trust(worktree_id)?;
+        let cfg = read_repo_credential_config(&self.runner, &identity, untrusted)?;
+        let proto = if cfg.protocol == "http" { "http" } else { "https" };
+        match enabled {
+            Some(val) => {
+                set_repo_use_http_path(&self.runner, &identity, proto, &cfg.host, val, !untrusted)?;
+                let _ = self.storage.append_operation_log(
+                    &identity.repo_id,
+                    worktree_id,
+                    "credential_config",
+                    "ok",
+                    &format!("credential.{proto}://{}.useHttpPath = {val}", cfg.host),
+                );
+            }
+            None => {
+                unset_repo_use_http_path(&self.runner, &identity, proto, &cfg.host, !untrusted)?;
+                let _ = self.storage.append_operation_log(
+                    &identity.repo_id,
+                    worktree_id,
+                    "credential_config",
+                    "ok",
+                    &format!("unset credential.{proto}://{}.useHttpPath", cfg.host),
+                );
+            }
+        }
+        self.get_repo_credential_state(worktree_id)
+    }
+
+    pub fn purge_repo_os_credentials(
+        &self,
+        worktree_id: &str,
+        username: Option<&str>,
+        include_host_level: bool,
+    ) -> WorkspaceResult<String> {
+        let (identity, untrusted) = self.identity_and_trust(worktree_id)?;
+        require_trusted(!untrusted)?;
+        let cfg = read_repo_credential_config(&self.runner, &identity, false)?;
+        let proto = if cfg.protocol == "http" { "http" } else { "https" };
+        let clean_user = username.map(str::trim).filter(|s| !s.is_empty());
+
+        let _binding = lock_or_recover(&self.credential_binding_lock);
+        let active = self.runner.repo_credential(&identity.worktree_root);
+        let bound = self
+            .storage
+            .get_repo_account_binding(worktree_id)?
+            .map(|id| self.storage.get_account_profile(&id))
+            .transpose()?
+            .flatten();
+        if clean_user.is_none_or(|user| bound.as_ref().is_some_and(|b| b.username == user)) {
+            self.storage.set_repo_account_binding(worktree_id, None)?;
+        }
+        if clean_user.is_none_or(|user| active.as_ref().is_some_and(|c| c.username == user)) {
+            self.runner.clear_repo_credential(&identity.worktree_root);
+        }
+        self.runner.reject_credential(
+            Some(&identity.worktree_root),
+            proto,
+            &cfg.host,
+            cfg.repo_path.as_deref(),
+            clean_user,
+        )?;
+        if include_host_level && cfg.repo_path.is_some() {
+            self.runner
+                .reject_credential(Some(&identity.worktree_root), proto, &cfg.host, None, clean_user)?;
+        }
+        let target_desc = match (&cfg.repo_path, include_host_level) {
+            (Some(p), false) => format!("{proto}://{}/{p}", cfg.host),
+            _ => format!("{proto}://{}", cfg.host),
+        };
+        let _ = self
+            .storage
+            .append_operation_log(&identity.repo_id, worktree_id, "purge_credentials", "ok", &target_desc);
+        Ok(format!("已清除 {target_desc} 的会话及系统凭据缓存"))
+    }
+
+    pub async fn test_repo_remote_auth(&self, worktree_id: &str) -> WorkspaceResult<String> {
+        self.run_read(
+            worktree_id,
+            TaskPriority::Active,
+            None,
+            "Test remote auth",
+            move |r, id, untrusted, cancel| test_remote_auth(&r, &id, None, !untrusted, Some(&cancel)),
+        )
+        .await
+    }
+
+    pub async fn get_fork_workflow_status(&self, worktree_id: &str) -> WorkspaceResult<ForkWorkflowStatus> {
+        self.run_read(
+            worktree_id,
+            TaskPriority::Active,
+            None,
+            "Inspect Fork workflow",
+            move |r, id, untrusted, cancel| inspect_fork_workflow(&r, &id, untrusted, Some(&cancel)),
+        )
+        .await
+    }
+
+    pub async fn sync_with_upstream(&self, worktree_id: &str, mode: String) -> WorkspaceResult<String> {
+        self.run_write(
+            worktree_id,
+            true,
+            Some(("sync_upstream", |summary: &String| summary.clone())),
+            "Sync with upstream",
+            move |r, id, trusted| sync_branch_with_upstream(&r, &id, &mode, trusted, None),
+        )
+        .await
     }
 
     async fn run_read<T, F>(
@@ -268,6 +757,7 @@ impl WorkspaceManager {
         }
         self.storage.remove_repository(worktree_id)?;
         if let Some(id) = removed_id {
+            self.runner.clear_repo_credential(&id.worktree_root);
             if !self
                 .storage
                 .list_repositories()
@@ -370,6 +860,7 @@ impl WorkspaceManager {
     pub fn focus_repo(&self, worktree_id: &str) -> WorkspaceResult<FocusRepoResult> {
         let rec = self.get_repo_record(worktree_id)?;
         let identity = self.fast_cached_identity(&rec)?;
+        self.hydrate_repo_credential(worktree_id, &identity, !rec.trusted);
         let new_gen = self.view_gen.fetch_add(1, Ordering::SeqCst) + 1;
         self.tasks.cancel_all_active_reads();
         lock_or_recover(&self.active_log).clear();

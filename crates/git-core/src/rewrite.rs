@@ -29,6 +29,7 @@ pub struct ResetPreview {
     pub current_head: Option<String>,
     pub branch_name: String,
     pub commits_to_move: Vec<CommitRow>,
+    pub total_commits: usize,
     pub dirty_file_count: usize,
     pub untracked_file_count: usize,
 }
@@ -110,6 +111,30 @@ pub(crate) fn cleanup_rebase_msg_queue(id: &RepoIdentity) {
     let _ = std::fs::remove_dir_all(id.git_dir.join(REBASE_QUEUE_DIR));
 }
 
+pub fn reset_page(r: &GitRunner, id: &RepoIdentity, target: &str, head: &str, offset: usize) -> GitResult<Vec<CommitRow>> {
+    let range = format!(
+        "{}..{}",
+        validate_oid_arg(target, "Reset target")?,
+        validate_oid_arg(head, "Reset source")?
+    );
+    let out = r.run_read(
+        &id.worktree_root,
+        &[
+            "log",
+            "-n",
+            "200",
+            &format!("--skip={offset}"),
+            "--decorate=full",
+            "-z",
+            LOG_ROW_FORMAT,
+            &range,
+        ],
+        false,
+        None,
+    )?;
+    Ok(parse_commit_rows_z(&out.stdout))
+}
+
 pub fn preview_reset(r: &GitRunner, id: &RepoIdentity, target_rev: &str) -> GitResult<ResetPreview> {
     let resolved = rev_parse_verify(r, id, target_rev, "Reset target revision")?;
     let target_subject = r
@@ -118,25 +143,13 @@ pub fn preview_reset(r: &GitRunner, id: &RepoIdentity, target_rev: &str) -> GitR
         .trim()
         .to_string();
     let status = read_status(r, id, false, None)?;
-    let commits_to_move = match status.branch_oid.as_deref() {
-        Some(h) if h != resolved => parse_commit_rows_z(
-            &r.run_read(
-                &id.worktree_root,
-                &[
-                    "log",
-                    "-n",
-                    "200",
-                    "--decorate=full",
-                    "-z",
-                    LOG_ROW_FORMAT,
-                    &format!("{resolved}..{h}"),
-                ],
-                false,
-                None,
-            )?
-            .stdout,
-        ),
-        _ => Vec::new(),
+    let (commits_to_move, total_commits) = match status.branch_oid.as_deref() {
+        Some(h) if h != resolved => {
+            let rows = reset_page(r, id, &resolved, h, 0)?;
+            let count = crate::log::count_commits(r, id, &format!("{resolved}..{h}"))?;
+            (rows, count)
+        }
+        _ => (Vec::new(), 0),
     };
     Ok(ResetPreview {
         plan_id: String::new(),
@@ -146,6 +159,7 @@ pub fn preview_reset(r: &GitRunner, id: &RepoIdentity, target_rev: &str) -> GitR
         current_head: status.branch_oid,
         branch_name: status.branch_head,
         commits_to_move,
+        total_commits,
         dirty_file_count: status.entries.iter().filter(|e| !e.is_untracked && !e.is_ignored).count(),
         untracked_file_count: status.entries.iter().filter(|e| e.is_untracked).count(),
     })

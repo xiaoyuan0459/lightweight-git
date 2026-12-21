@@ -166,6 +166,67 @@ pub struct BatchAuthChallenge {
     pub host: String,
     pub protocol: String,
     pub method: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountProfileView {
+    pub id: String,
+    pub label: String,
+    pub protocol: String,
+    pub host: String,
+    pub username: String,
+    pub path_scope: Option<String>,
+    pub auth_kind: String,
+    pub stored_in_os_manager: bool,
+    pub has_session_secret: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveAccountProfileInput {
+    pub id: Option<String>,
+    pub label: String,
+    pub protocol: Option<String>,
+    pub host: String,
+    pub username: String,
+    pub path_scope: Option<String>,
+    pub auth_kind: Option<String>,
+    pub secret: Option<String>,
+    pub remember_in_os_manager: Option<bool>,
+    pub bind_worktree_id: Option<String>,
+}
+
+impl std::fmt::Debug for SaveAccountProfileInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SaveAccountProfileInput")
+            .field("id", &self.id)
+            .field("label", &self.label)
+            .field("protocol", &self.protocol)
+            .field("host", &self.host)
+            .field("username", &self.username)
+            .field("path_scope", &self.path_scope)
+            .field("auth_kind", &self.auth_kind)
+            .field("secret", &self.secret.as_ref().map(|_| "<redacted>"))
+            .field("remember_in_os_manager", &self.remember_in_os_manager)
+            .field("bind_worktree_id", &self.bind_worktree_id)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoCredentialState {
+    pub config: git_core::config::RepoCredentialConfig,
+    pub bound_account_id: Option<String>,
+    pub bound_account_label: Option<String>,
+    pub bound_username: Option<String>,
+    pub has_active_session_credential: bool,
+    pub active_session_username: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

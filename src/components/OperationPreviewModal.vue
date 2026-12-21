@@ -3,9 +3,9 @@ import { computed, ref, watch } from "vue";
 import { api, pickFolder } from "../api/tauri";
 import type { BatchCommitTarget, BatchStatus, ResetMode } from "../api/types";
 import {
-  confirmAndExecutePlan, extractMessage, focusRepository, handleGitOpResult, openBatchFetchPreview,
+  confirmAndExecutePlan, extractMessage, focusRepository, handleGitOpResult,
   openBatchWritePreview, openCommitPreview, openPushPreview, persistDraftNow, refreshActiveRepo,
-  state, switchCommitMode,
+  retryFailedBatch, state, switchCommitMode, t,
 } from "../stores/appStore";
 import Icons from "./Icons.vue";
 import UiDialog from "./ui/UiDialog.vue";
@@ -15,8 +15,6 @@ const newBranchName = ref(""), newBranchCheckout = ref(true), renameNewName = re
 const targetDir = ref(""), cloneUrl = ref(""), remoteName = ref(""), remoteUrl = ref("");
 const batchBranchName = ref(""), batchCreateIfMissing = ref(true), batchCommitSharedMsg = ref("");
 const batchPerRepoMessages = ref<Record<string, string>>({});
-const lastBatchCheckoutParams = ref({ branchName: "", createIfMissing: true });
-const lastBatchCommitItems = ref<BatchCommitTarget[]>([]);
 const stashMessage = ref(""), stashIncludeUntracked = ref(true), stashSelectedOnly = ref(true);
 const shelfName = ref(""), tagName = ref(""), tagMessage = ref(""), deleteBranchForce = ref(false);
 const resetMode = ref<ResetMode>("mixed"), rewordText = ref(""), localModalError = ref<string | null>(null);
@@ -116,8 +114,10 @@ const executePendingPush = () => runModalAction(async () => {
     targetCommitOid: null,
   };
   const plan = await api.planRaw(request);
-  if (!pendingPushIsCurrent(p) || plan.pushPreview?.headOid !== preview.headOid) {
-    throw new Error("本地分支 HEAD 已变化，请重新打开推送预览后再推送");
+  if (!pendingPushIsCurrent(p) || plan.pushPreview?.headOid !== preview.headOid ||
+      plan.pushPreview.remoteBranch !== preview.remoteBranch || plan.pushPreview.expectedRemoteOid !== preview.expectedRemoteOid ||
+      plan.pushPreview.endpointId !== preview.endpointId) {
+    throw new Error("推送来源或目标已变化，请重新打开推送预览后再推送");
   }
   state.modal.plan = plan;
   state.modal.planRequest = request;
@@ -129,15 +129,40 @@ const retryPendingPushPreview = () => runModalAction(async () => {
   await openPushPreview();
 });
 
-function retryFailedBatch() {
-  const ids = (state.modal.batchOutcomes ?? []).filter((o) => o.canRetry).map((o) => o.worktreeId);
-  if (ids.length === 0) return;
-  const k = state.modal.plan?.kind;
-  if (k === "batchCheckout") void openBatchWritePreview("checkout", ids, lastBatchCheckoutParams.value);
-  else if (k === "batchCommit") { const s = new Set(ids); void openBatchWritePreview("commit", ids, { items: lastBatchCommitItems.value.filter((i) => s.has(i.worktreeId)) }); }
-  else if (k === "batchPush") void openBatchWritePreview("push", ids, {});
-  else void openBatchFetchPreview(ids);
+const loadingResetPage = ref(false);
+const loadMoreReset = () => runModalAction(async () => {
+  const preview = state.modal.resetPreview;
+  const wt = state.activeWorktreeId;
+  if (!wt || !preview || loadingResetPage.value) return;
+  loadingResetPage.value = true;
+  try {
+    const page = await api.readResetPage(wt, preview.planId, preview.commitsToMove.length);
+    if (state.modal.resetPreview !== preview || state.activeWorktreeId !== wt) return;
+    if (page.length === 0) throw new Error("重置范围已变化，请重新预览");
+    preview.commitsToMove.push(...page);
+  } finally { loadingResetPage.value = false; }
+});
+
+const incompleteBatch = computed(() => state.modal.plan?.kind === "batchCommit" &&
+  state.modal.plan.batchPreflight.some(item => item.status === "ready" && item.totalFiles !== item.previewFiles?.length));
+const pendingPushLoading = ref(false);
+const updatingPush = ref(false);
+async function toggleForce(enabled: boolean) {
+  if (updatingPush.value || state.modal.executing) return;
+  const modal = state.modal;
+  updatingPush.value = true;
+  try {
+    await openPushPreview(modal.plan?.pushPreview?.targetCommitOid ?? null, enabled);
+    if (state.modal === modal) modal.errorText = state.bannerError || "推送预览已失效，请关闭后重新预览。";
+  }
+  finally { updatingPush.value = false; }
 }
+const confirmPendingPush = async () => {
+  if (pendingPushLoading.value) return;
+  pendingPushLoading.value = true;
+  try { await executePendingPush(); }
+  finally { pendingPushLoading.value = false; }
+};
 
 async function submitBatchWritePreview() {
   const ids = state.modal.batchTargetIds ?? [];
@@ -145,12 +170,10 @@ async function submitBatchWritePreview() {
   if (state.modal.batchWriteMode === "checkout") {
     const branchName = batchBranchName.value.trim();
     if (!branchName) return;
-    lastBatchCheckoutParams.value = { branchName, createIfMissing: batchCreateIfMissing.value };
-    await openBatchWritePreview("checkout", ids, lastBatchCheckoutParams.value);
+    await openBatchWritePreview("checkout", ids, { branchName, createIfMissing: batchCreateIfMissing.value });
   } else if (state.modal.batchWriteMode === "commit") {
     const items: BatchCommitTarget[] = ids.map((id) => ({ worktreeId: id, mode: effectiveRepoMode(id), message: (batchPerRepoMessages.value[id] ?? batchCommitSharedMsg.value).trim() }));
     if (items.some((i) => !i.message)) { localModalError.value = "请为每个选中的仓库填写提交说明"; return; }
-    lastBatchCommitItems.value = items;
     await openBatchWritePreview("commit", ids, { items });
   }
 }
@@ -182,6 +205,7 @@ const pickTargetFolder = async () => { const p = await pickFolder("选择目标�
 
 <template>
   <UiDialog :title="modalTitle" :width="560" @close="closeModal">
+    <div v-if="state.modal.reviewNote" class="warn-box" role="status">{{ state.modal.reviewNote }}</div>
     <div v-if="localModalError" class="err-box">{{ localModalError }}</div>
 
         <template v-if="state.modal.kind === 'operationPreview' && state.modal.plan">
@@ -202,12 +226,15 @@ const pickTargetFolder = async () => { const p = await pickFolder("选择目标�
           </template>
           <template v-else-if="state.modal.plan.pushPreview">
             <div>远端：<span class="mono">{{ state.modal.plan.pushPreview.remote }}</span> · 分支：<span class="mono">{{ state.modal.plan.pushPreview.localBranch }} → {{ state.modal.plan.pushPreview.remoteBranch }}</span></div>
+            <div class="mono">推送至 {{ (state.modal.plan.pushPreview.targetCommitOid ?? state.modal.plan.pushPreview.headOid).slice(0, 12) }} · 共 {{ state.modal.plan.pushPreview.outgoingCount }} 条
+              <span v-if="state.modal.plan.pushPreview.outgoingCount > state.modal.plan.pushPreview.outgoingCommits.length">（仅列出最近 {{ state.modal.plan.pushPreview.outgoingCommits.length }} 条）</span>
+            </div>
             <div v-if="state.modal.plan.pushPreview.expectedRemoteOid" class="muted mono">
               当前跟踪远端提交：{{ state.modal.plan.pushPreview.expectedRemoteOid.slice(0, 7) }}
               <template v-if="state.modal.plan.pushPreview.targetCommitOid"> · 本次推送上限：{{ state.modal.plan.pushPreview.targetCommitOid.slice(0, 7) }}</template>
             </div>
             <label v-if="state.modal.plan.pushPreview.canForceWithLease" class="inline-check">
-              <input type="checkbox" :checked="state.modal.plan.warnings.some((w) => w.includes('--force-with-lease'))" @change="openPushPreview(state.modal.plan.pushPreview?.targetCommitOid ?? null, ($event.target as HTMLInputElement).checked)" />
+              <input type="checkbox" :disabled="state.modal.executing || updatingPush" :checked="Boolean(state.modal.planRequest?.forceWithLease)" @change="toggleForce(($event.target as HTMLInputElement).checked)" />
               <span class="note-row">
                 <span>受保护强制推送 (--force-with-lease)</span>
                 <UiTooltip text="远端分支被他人推进时拒绝覆盖，避免丢失远端提交" side="top">
@@ -246,6 +273,7 @@ const pickTargetFolder = async () => { const p = await pickFolder("选择目标�
           <template v-if="state.modal.pushPending.preview">
             <div>目标：<span class="mono">{{ state.modal.pushPending.preview.remote }} / {{ state.modal.pushPending.preview.remoteBranch }}</span></div>
             <label class="inline-check"><input v-model="state.modal.pushPending.setUpstream" type="checkbox" /><span>设置上游跟踪分支</span></label>
+            <div>待推送共 {{ state.modal.pushPending.preview.outgoingCount }} 条，显示 {{ state.modal.pushPending.preview.outgoingCommits.length }} 条</div>
             <div class="preview-list"><div v-for="c in state.modal.pushPending.preview.outgoingCommits" :key="c" class="preview-row mono">{{ c }}</div></div>
           </template>
         </template>
@@ -253,7 +281,8 @@ const pickTargetFolder = async () => { const p = await pickFolder("选择目标�
         <template v-else-if="state.modal.kind === 'batchFetch' && state.modal.plan">
           <div v-for="(w, i) in state.modal.plan.warnings" :key="i" class="warn-box">{{ w }}</div>
           <div class="preview-list">
-            <div v-for="item in state.modal.plan.batchPreflight" :key="item.worktreeId" class="preview-row batch-pf-row">
+            <div v-if="incompleteBatch" class="err-box">文件清单不完整，请重新生成批量预览。</div>
+            <div v-for="item in state.modal.batchRows ?? state.modal.plan.batchPreflight" :key="item.worktreeId" class="preview-row batch-pf-row">
               <div class="between-row">
                 <div><strong>{{ item.displayName }}</strong><span class="mono muted"> ({{ item.branch }})</span></div>
                 <div class="muted">
@@ -261,9 +290,9 @@ const pickTargetFolder = async () => { const p = await pickFolder("选择目标�
                   <template v-else>{{ item.status === "ready" ? (item.remote ? `就绪 (${item.remote})` : "就绪") : `已跳过: ${item.reason ?? ""}` }}</template>
                 </div>
               </div>
-              <div v-if="item.previewFiles && item.previewFiles.length > 0" class="muted mono batch-files">
-                {{ item.previewFiles.join(", ") }}
-                <template v-if="(item.totalFiles ?? item.previewFiles.length) > item.previewFiles.length"> … 共 {{ item.totalFiles }} 个文件</template>
+              <div v-if="item.previewFiles?.length" class="batch-files">
+                <span class="muted">提交范围 · 共 {{ item.totalFiles }} 个文件</span>
+                <div v-for="path in item.previewFiles" :key="path" class="mono batch-path">{{ path }}</div>
               </div>
             </div>
           </div>
@@ -411,10 +440,11 @@ const pickTargetFolder = async () => { const p = await pickFolder("选择目标�
             </label>
           </div>
           <div v-if="resetMode === 'hard' && state.modal.resetPreview.dirtyFileCount > 0" class="warn-box">警告：当前工作区有 {{ state.modal.resetPreview.dirtyFileCount }} 个已跟踪变更，将被硬重置 (Hard Reset) 永久覆盖！</div>
-          <div class="muted">将从当前分支历史移除以下 {{ state.modal.resetPreview.commitsToMove.length }} 条提交引用：</div>
+          <div class="muted">当前分支将移出 {{ state.modal.resetPreview.totalCommits }} 条提交，已显示 {{ state.modal.resetPreview.commitsToMove.length }} 条</div>
           <div class="preview-list">
             <div v-for="c in state.modal.resetPreview.commitsToMove" :key="c.oid" class="preview-row"><span class="mono">{{ c.shortOid }}</span><span>{{ c.subject }}</span></div>
-            <div v-if="state.modal.resetPreview.commitsToMove.length === 0" class="muted" style="padding:8px">目标即为当前位置或跨分支指针移动</div>
+            <button v-if="state.modal.resetPreview.commitsToMove.length < state.modal.resetPreview.totalCommits" class="btn" :disabled="loadingResetPage" @click="loadMoreReset">{{ loadingResetPage ? "正在加载…" : "加载更多提交" }}</button>
+            <div v-if="state.modal.resetPreview.totalCommits === 0" class="muted" style="padding:8px">目标即为当前位置或跨分支指针移动</div>
           </div>
         </template>
 
@@ -444,14 +474,14 @@ const pickTargetFolder = async () => { const p = await pickFolder("选择目标�
       <template v-if="!['watchLimit', 'recovery'].includes(state.modal.kind)" #footer>
         <button class="btn" @click="closeModal">{{ state.modal.kind === "pushPending" ? "暂不推送" : ["batchFetch", "shelfPreview", "remotes"].includes(state.modal.kind) ? "关闭" : "取消" }}</button>
 
-        <button v-if="state.modal.kind === 'operationPreview' && state.modal.plan" class="btn btn-primary" :disabled="!state.modal.plan.trusted || Boolean(state.modal.errorText)" @click="confirmAndExecutePlan(state.modal.plan.planId)">{{ state.modal.plan.andPush ? "执行提交并继续推送" : "确认执行" }}</button>
+        <button v-if="state.modal.kind === 'operationPreview' && state.modal.plan" class="btn btn-primary" :disabled="updatingPush || state.modal.executing || !state.modal.plan.trusted || Boolean(state.modal.errorText)" @click="confirmAndExecutePlan(state.modal.plan.planId)">{{ state.modal.plan.kind === "commit" ? (state.modal.plan.andPush ? t("commit.action.confirmAndPush") : t("commit.action.confirm")) : "确认执行" }}</button>
         <template v-else-if="state.modal.kind === 'pushPending'">
-          <button v-if="state.modal.pushPending?.preview" class="btn btn-primary" @click="executePendingPush">立即推送</button>
+          <button v-if="state.modal.pushPending?.preview" class="btn btn-primary" :disabled="pendingPushLoading || state.modal.executing" @click="confirmPendingPush">立即推送</button>
           <button v-else class="btn btn-primary" @click="retryPendingPushPreview">仅重试推送</button>
         </template>
         <template v-else-if="state.modal.kind === 'batchFetch' && state.modal.plan">
-          <button v-if="state.modal.batchOutcomes?.some((o) => o.canRetry)" class="btn" :disabled="state.modal.batchRunning" @click="retryFailedBatch">仅重试失败项</button>
-          <button v-if="(state.modal.batchOutcomes?.length ?? 0) === 0" class="btn btn-primary" :disabled="state.modal.batchRunning || !state.modal.plan.batchPreflight.some((i) => i.status === 'ready')" @click="confirmAndExecutePlan(state.modal.plan.planId)">{{ state.modal.batchRunning ? "执行中..." : batchConfirmLabel }}</button>
+          <button v-if="state.modal.batchExecuted && state.modal.batchOutcomes?.some((o) => o.canRetry && o.status === 'failed')" class="btn" :disabled="state.modal.batchRunning" @click="retryFailedBatch">仅重试失败项</button>
+          <button v-if="!state.modal.batchExecuted" class="btn btn-primary" :disabled="state.modal.batchRunning || incompleteBatch || !state.modal.plan.batchPreflight.some((i) => i.status === 'ready')" @click="confirmAndExecutePlan(state.modal.plan.planId)">{{ state.modal.batchRunning ? "执行中..." : batchConfirmLabel }}</button>
         </template>
         <button v-else-if="state.modal.kind === 'batchWrite'" class="btn btn-primary" :disabled="state.modal.batchWriteMode === 'checkout' && !batchBranchName.trim()" @click="submitBatchWritePreview">下一步：预检并预览</button>
         <button v-else-if="state.modal.kind === 'newBranch'" class="btn btn-primary" :disabled="!newBranchName.trim()" @click="submitActiveOp(async (wt) => { await persistDraftNow(); await api.createBranch(wt, newBranchName.trim(), state.modal.branchStartPoint ?? null, newBranchCheckout); newBranchName = ''; })">创建</button>
@@ -486,5 +516,6 @@ const pickTargetFolder = async () => { const p = await pickFolder("选择目标�
 .between-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .preview-patch { max-height: 280px; overflow: auto; margin: 0; padding: 8px; background: var(--bg-canvas); border: 1px solid var(--border-subtle); border-radius: 4px; font-size: 11.5px; white-space: pre; }
 .batch-pf-row { flex-direction: column; align-items: stretch; gap: 4px; }
-.batch-files { font-size: 11.5px; white-space: normal; word-break: break-all; }
+.batch-files { font-size: 12px; min-width: 0; }
+.batch-path { white-space: pre-wrap; overflow-wrap: anywhere; padding: 2px 0; }
 </style>

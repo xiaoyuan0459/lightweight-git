@@ -15,7 +15,7 @@ const previewItem = computed<RepoOverviewItem | null>(
   () => state.repositories.find((r) => r.record.worktreeId === previewWorktreeId.value) ?? state.repositories[0] ?? null,
 );
 const selectedBatchIds = computed(() =>
-  Object.entries(state.batchSelectedIds).filter(([, checked]) => checked).map(([id]) => id),
+  state.repositories.map(r => r.record.worktreeId).filter(id => state.batchSelectedIds[id]),
 );
 
 const AVATAR_PALETTE = [
@@ -53,15 +53,26 @@ async function refreshSnapshot(item: RepoOverviewItem) {
   } catch (err) { setError(err); }
 }
 
+const detailReads = new Map<string, symbol>();
 async function toggleExpandOverview(item: RepoOverviewItem) {
   const id = item.record.worktreeId;
   if (state.expandedOverviewIds[id]) {
     state.expandedOverviewIds[id] = false;
+    detailReads.delete(id);
     delete state.expandedOverviewDetails[id];
     return;
   }
   state.expandedOverviewIds[id] = true;
-  try { state.expandedOverviewDetails[id] = await api.readSnapshotDetail(id); } catch (err) { setError(err); }
+  const token = Symbol(id);
+  detailReads.set(id, token);
+  try {
+    const result = await api.readSnapshotDetail(id);
+    if (detailReads.get(id) === token && state.expandedOverviewIds[id]) state.expandedOverviewDetails[id] = result;
+  } catch (err) {
+    if (detailReads.get(id) === token) { state.expandedOverviewIds[id] = false; setError(err); }
+  } finally {
+    if (detailReads.get(id) === token) detailReads.delete(id);
+  }
 }
 
 async function relocateMissingRepo(item: RepoOverviewItem) {
@@ -85,18 +96,28 @@ async function batchLocalRefresh() {
   batchRefreshing.value = true;
   let cursor = 0;
   let done = 0;
+  const failed: string[] = [];
   batchRefreshProgress.value = `刷新中 0/${targets.length}...`;
   try {
     const worker = async () => {
       while (cursor < targets.length) {
         const id = targets[cursor++];
-        try { await api.refreshSnapshot(id, false); } catch { /* surfaced in snapshot status */ }
+        try {
+          const snapshot = await api.refreshSnapshot(id, false);
+          if (!snapshot.available) failed.push(id);
+        } catch { failed.push(id); }
         done += 1;
         batchRefreshProgress.value = `刷新中 ${done}/${targets.length}...`;
       }
     };
     await Promise.all([worker(), worker()]);
+    if (failed.length) {
+      state.batchSelectedIds = Object.fromEntries(failed.map(id => [id, true]));
+      state.bannerError = `本地刷新失败 ${failed.length}/${targets.length}，已选中失败仓库，可单独重试`;
+    } else state.bannerNotice = `已刷新 ${done} 个仓库`;
     state.repositories = await api.listRepositories();
+  } catch (err) {
+    setError(err);
   } finally {
     batchRefreshing.value = false;
     batchRefreshProgress.value = "";

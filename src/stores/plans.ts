@@ -1,7 +1,7 @@
 import { markRaw } from "vue";
 import { api } from "../api/tauri";
 import { isAuthRequired, promptForGitAuth } from "../api/authPrompt";
-import type { BatchCommitTarget, PathSelection, RebaseAction } from "../api/types";
+import type { BatchItemOutcome, BatchCommitTarget, PathSelection, RebaseAction } from "../api/types";
 import { effectiveCommitMode, extractMessage, setError, state, type ModalState } from "./state";
 import { clearDraftDirty, markDraftDirty, persistCurrentViewState, persistDraftNow, refreshActiveRepo } from "./workspace";
 
@@ -40,10 +40,12 @@ async function openGuardedModal(build: (wtId: string) => Promise<ModalState | nu
   const wtId = state.activeWorktreeId;
   if (!wtId) return;
   const seq = ++modalSeq;
+  const origin = state.modal, gen = state.viewGen;
+  const current = () => seq === modalSeq && state.activeWorktreeId === wtId && gen === state.viewGen && origin === state.modal;
   try {
     const next = await build(wtId);
-    if (next && seq === modalSeq && state.activeWorktreeId === wtId) state.modal = next;
-  } catch (err) { if (seq === modalSeq) setError(err); }
+    if (next && current()) state.modal = next;
+  } catch (err) { if (current()) setError(err); }
 }
 
 export const openCommitPreview = (andPush: boolean) => {
@@ -128,7 +130,40 @@ export async function openBatchWritePreview(mode: "checkout" | "commit" | "push"
   } catch (err) { setError(err); }
 }
 
+function mergeReceipts(previous: BatchItemOutcome[], items: BatchItemOutcome[]) {
+  const receipts = new Map(previous.map(item => [item.worktreeId, item]));
+  for (const item of items) receipts.set(item.worktreeId, item);
+  return Array.from(receipts.values());
+}
+
+export async function retryFailedBatch() {
+  const modal = state.modal;
+  const request = modal.planRequest;
+  if (modal.kind !== "batchFetch" || !request || !modal.plan || modal.batchRunning || !modal.batchExecuted) return;
+  const failed = new Set(modal.batchOutcomes?.filter(o => o.status === "failed" && o.canRetry).map(o => o.worktreeId));
+  if (!failed.size) return;
+  const retry = Array.isArray(request.items)
+    ? { ...request, items: request.items.filter((item: BatchCommitTarget) => failed.has(item.worktreeId)) }
+    : { ...request, worktreeIds: [...failed] };
+  modal.batchRunning = true;
+  try {
+    const fresh = await api.planRaw(retry);
+    if (state.modal !== modal) return;
+    const rows = new Map((modal.batchRows ?? modal.plan.batchPreflight).map(row => [row.worktreeId, row]));
+    for (const item of fresh.batchPreflight) rows.set(item.worktreeId, item);
+    const planned = new Set(fresh.batchPreflight.map(row => row.worktreeId));
+    state.modal = {
+      ...modal, plan: fresh, planRequest: retry, batchRows: [...rows.values()],
+      batchRunning: false, batchExecuted: false,
+      batchOutcomes: modal.batchOutcomes?.filter(o => !planned.has(o.worktreeId)),
+      reviewNote: "仅重新预检失败的仓库。请核对本轮目标，其他仓库保留原结果。",
+    };
+  } catch (err) { if (state.modal === modal) setError(err); }
+  finally { modal.batchRunning = false; }
+}
+
 export async function confirmAndExecutePlan(planId: string) {
+  if (state.modal.executing || state.modal.batchExecuted || (state.modal.plan && state.modal.plan.planId !== planId)) return;
   const execution = ++executionSeq;
   const isLatest = () => execution === executionSeq;
   const originModal = state.modal;
@@ -137,18 +172,18 @@ export async function confirmAndExecutePlan(planId: string) {
   const branch = state.status?.branchHead ?? null;
   const sameView = () => state.activeWorktreeId === worktreeId && state.viewGen === viewGen
     && (state.status?.branchHead ?? null) === branch;
-  const sameModal = () => isLatest() && sameView() && state.modal === originModal;
+  const sameModal = () => isLatest() && state.modal === originModal && (originModal.kind === "batchFetch" || sameView());
+  const previous = originModal.batchOutcomes ?? [];
+  originModal.executing = true;
   state.activeTaskId = null;
   state.activeTaskLabel = "正在执行操作...";
-  let activePlanId = planId;
-  let authRounds = 0;
 
-  const reportPlanError = (err: unknown, codeOverride?: string | null) => {
+  const reportPlanError = (err: unknown) => {
     if (!isLatest() || !sameView()) return;
     if (sameModal() && state.modal.kind === "batchFetch") state.modal.batchRunning = false;
     if (sameModal() && state.modal.kind === "operationPreview") {
       state.modal.errorText = extractMessage(err);
-      state.modal.errorCode = codeOverride ?? (err && typeof err === "object" && "code" in err ? String((err as { code?: string }).code ?? "") : null);
+      state.modal.errorCode = err && typeof err === "object" && "code" in err ? String((err as { code?: string }).code ?? "") : null;
     } else if (sameModal() && state.modal.kind === "pushPending" && state.modal.pushPending) {
       state.modal.pushPending.pushError = extractMessage(err);
     } else {
@@ -157,111 +192,92 @@ export async function confirmAndExecutePlan(planId: string) {
   };
 
   try {
-    for (;;) {
-      try {
-        if (state.modal.kind === "batchFetch") state.modal.batchRunning = true;
-        const res = await api.executePlan(activePlanId, (evt) => {
-          if (!isLatest()) return;
-          state.activeTaskId = evt.taskId;
-          if (sameModal() && state.modal.kind === "batchFetch" && evt.batchItems.length > 0) state.modal.batchOutcomes = evt.batchItems;
-        });
-        if (!isLatest()) return;
-        if (res.commitOutcome) {
-          if (!sameModal() || !worktreeId) {
-            state.bannerNotice = `原工作区的本地提交 ${res.commitOutcome.shortHead} 已完成；未推送`;
-            return;
-          }
-          Object.assign(state, { commitMessage: "", amendMode: false, savedNonAmendDraft: null, checkedFiles: {}, checkedHunks: {}, checkedLines: {} });
-          clearDraftDirty();
-          await persistCurrentViewState();
-          if (sameModal()) await refreshActiveRepo();
-          if (!sameModal()) return;
-          if (res.stage === "commit_done_ready_push" && res.pushPendingAfterCommit) {
-            state.modal = { kind: "pushPending", pushPending: { worktreeId, viewGen, branch, preview: res.pushPendingAfterCommit, newCommitOid: res.commitOutcome.shortHead, setUpstream: !res.pushPendingAfterCommit.hasUpstream, pushError: null } };
-          } else if (res.stage === "commit_done_push_failed") {
-            const msg = res.error ?? "推送准备失败，请检查远端配置后单独重试推送";
-            state.bannerNotice = `本地提交 ${res.commitOutcome.shortHead} 已完成（不会重复提交）`;
-            state.bannerError = msg;
-            state.modal = { kind: "pushPending", pushPending: { worktreeId, viewGen, branch, preview: null, newCommitOid: res.commitOutcome.shortHead, setUpstream: true, pushError: msg } };
-          } else { state.bannerNotice = `已提交 ${res.commitOutcome.shortHead}`; state.modal = { kind: "none" }; }
-          return;
-        }
-        if (res.pushOutcome || res.updateOutcome) {
-          if (!sameView()) return;
-          state.bannerNotice = res.pushOutcome?.summary ?? res.updateOutcome?.summary ?? "";
-          if (sameModal()) { state.modal = { kind: "none" }; await refreshActiveRepo(); }
-          return;
-        }
-        if (sameModal() && state.modal.kind === "batchFetch") {
-          state.modal.batchRunning = false; state.modal.batchOutcomes = res.batchItems;
-          const authItem = res.batchItems.find((it) => it.auth);
-          if (authItem?.auth && authRounds < 3 && originModal.planRequest) {
-            authRounds += 1;
-            try {
-              await promptForGitAuth({ code: "AUTH_REQUIRED", message: authItem.message, auth: authItem.auth }, authRounds - 1);
-            } catch {
-              return;
-            }
-            if (!isLatest() || !sameModal()) return;
-            const failedIds = res.batchItems
-              .filter((it) => it.canRetry && (it.status === "failed" || it.status === "unknown"))
-              .map((it) => it.worktreeId);
-            const baseRequest = originModal.planRequest;
-            const retryRequest = Array.isArray(baseRequest.worktreeIds)
-              ? { ...baseRequest, worktreeIds: failedIds }
-              : baseRequest;
-            try {
-              const fresh = await api.planRaw(retryRequest);
-              if (!isLatest() || !sameModal()) return;
-              state.modal.plan = fresh;
-              state.modal.planRequest = retryRequest;
-              state.activeTaskId = null;
-              state.activeTaskLabel = "正在执行操作...";
-              activePlanId = fresh.planId;
-              continue;
-            } catch (planErr) {
-              reportPlanError(planErr);
-              return;
-            }
-          }
-          for (const it of res.batchItems) if (it.status === "succeeded") {
-            await api.refreshSnapshot(it.worktreeId, false);
-            if (!isLatest()) return;
-            if (it.worktreeId === state.activeWorktreeId) await refreshActiveRepo();
-          }
-          const repos = await api.listRepositories();
-          if (isLatest()) state.repositories = repos;
-        }
+    if (state.modal.kind === "batchFetch") state.modal.batchRunning = true;
+    const res = await api.executePlan(planId, (evt) => {
+      if (!isLatest() || !originModal.executing) return;
+      state.activeTaskId = evt.taskId;
+      if (sameModal() && !originModal.batchExecuted && state.modal.kind === "batchFetch" && evt.batchItems.length > 0) {
+        state.modal.batchOutcomes = mergeReceipts(previous, evt.batchItems);
+      }
+    });
+    if (!isLatest()) return;
+    if (res.commitOutcome) {
+      if (!sameModal() || !worktreeId) {
+        state.bannerNotice = `原工作区的本地提交 ${res.commitOutcome.shortHead} 已完成；未推送`;
         return;
+      }
+      Object.assign(state, { commitMessage: "", amendMode: false, savedNonAmendDraft: null, checkedFiles: {}, checkedHunks: {}, checkedLines: {} });
+      clearDraftDirty();
+      await persistCurrentViewState();
+      if (sameModal()) await refreshActiveRepo();
+      if (!sameModal()) return;
+      if (res.stage === "commit_done_ready_push" && res.pushPendingAfterCommit) {
+        state.modal = { kind: "pushPending", pushPending: { worktreeId, viewGen, branch, preview: res.pushPendingAfterCommit, newCommitOid: res.commitOutcome.shortHead, setUpstream: !res.pushPendingAfterCommit.hasUpstream, pushError: null } };
+      } else if (res.stage === "commit_done_push_failed") {
+        const msg = res.error ?? "推送准备失败，请检查远端配置后单独重试推送";
+        state.bannerNotice = `本地提交 ${res.commitOutcome.shortHead} 已完成（不会重复提交）`;
+        state.bannerError = msg;
+        state.modal = { kind: "pushPending", pushPending: { worktreeId, viewGen, branch, preview: null, newCommitOid: res.commitOutcome.shortHead, setUpstream: true, pushError: msg } };
+      } else { state.bannerNotice = `已提交 ${res.commitOutcome.shortHead}`; state.modal = { kind: "none" }; }
+      return;
+    }
+    if (res.pushOutcome || res.updateOutcome) {
+      if (!sameView()) return;
+      state.bannerNotice = res.pushOutcome?.summary ?? res.updateOutcome?.summary ?? "";
+      if (sameModal()) { state.modal = { kind: "none" }; await refreshActiveRepo(); }
+      return;
+    }
+    if (!sameModal() || originModal.kind !== "batchFetch") return;
+    originModal.batchExecuted = true;
+    originModal.batchOutcomes = mergeReceipts(previous, res.batchItems);
+    const challenge = res.batchItems.find(item => item.status === "failed" && item.auth);
+    if (challenge?.auth) {
+      try {
+        await promptForGitAuth(
+          { code: "AUTH_REQUIRED", message: challenge.message, auth: challenge.auth }, 0,
+          { worktreeId: challenge.worktreeId, repoPath: challenge.auth.repoPath },
+        );
+        originModal.reviewNote = "已更新登录信息。请选择仅重试失败项并重新确认。结果未知的仓库需单独核对。";
+      } catch { /* Keep every receipt when login is cancelled. */ }
+    }
+    for (const item of res.batchItems) {
+      if (!isLatest()) return;
+      if (item.status !== "succeeded") continue;
+      try {
+        await api.refreshSnapshot(item.worktreeId, false);
+        if (item.worktreeId === state.activeWorktreeId && isLatest()) await refreshActiveRepo();
       } catch (err) {
-        if (isAuthRequired(err) && authRounds < 3 && originModal.planRequest && sameModal()) {
-          authRounds += 1;
-          try {
-            await promptForGitAuth(err, authRounds - 1);
-          } catch (cancelErr) {
-            reportPlanError(cancelErr, "AUTH_REQUIRED");
-            return;
-          }
-          if (!isLatest() || !sameModal()) return;
-          try {
-            const fresh = await api.planRaw(originModal.planRequest);
-            if (!isLatest() || !sameModal()) return;
-            state.modal.plan = fresh;
-            state.activeTaskId = null;
-            state.activeTaskLabel = "正在执行操作...";
-            activePlanId = fresh.planId;
-            continue;
-          } catch (planErr) {
-            reportPlanError(planErr);
-            return;
-          }
-        }
-        throw err;
+        if (sameModal()) originModal.reviewNote = "操作已完成，刷新仓库快照失败：" + extractMessage(err);
       }
     }
+    const repos = await api.listRepositories();
+    if (isLatest()) state.repositories = repos;
   } catch (err) {
-    reportPlanError(err);
+    const request = originModal.planRequest;
+    if (!isAuthRequired(err) || !request || !sameModal()) {
+      reportPlanError(err);
+      return;
+    }
+    try {
+      await promptForGitAuth(err, 0, { worktreeId, repoPath: err.auth?.repoPath });
+      if (!sameModal()) return;
+      // Credentials can change while the branch, endpoint or lease moves. Never execute a replacement plan here.
+      const fresh = await api.planRaw(request);
+      if (!sameModal()) return;
+      const original = originModal.plan?.pushPreview;
+      if (original && original.endpointId !== fresh.pushPreview?.endpointId) {
+        throw new Error("认证期间推送地址发生变化，请核对远端配置后重新预览。");
+      }
+      state.modal = {
+        kind: "operationPreview", plan: fresh, planRequest: request,
+        reviewNote: "登录后已重新生成预览，尚未执行。请再次核对来源、目标及远端提交。",
+      };
+    } catch (error) {
+      reportPlanError(error);
+    }
   } finally {
+    originModal.executing = false;
+    originModal.batchRunning = false;
     if (isLatest()) { state.activeTaskId = null; state.activeTaskLabel = null; }
   }
 }

@@ -80,6 +80,32 @@ impl WorkspaceManager {
         Ok(preview)
     }
 
+    pub async fn read_reset_page(&self, wt: &str, plan_id: &str, offset: usize) -> WorkspaceResult<Vec<git_core::log::CommitRow>> {
+        let (head, target) = {
+            let plans = lock_or_recover(&self.plans);
+            let entry = plans
+                .get(plan_id)
+                .filter(|entry| entry.created_at.elapsed() < PLAN_TTL)
+                .ok_or_else(|| WorkspaceError::PlanNotFound { plan_id: plan_id.into() })?;
+            let StoredPlan::Rewrite {
+                snapshot,
+                action: Rewrite::Reset(target),
+            } = &entry.plan
+            else {
+                return Err(stale("重置预览无效").into());
+            };
+            if snapshot.state.worktree_id != wt {
+                return Err(stale("工作树已改变").into());
+            }
+            (snapshot.state.head_oid.clone().ok_or_else(|| stale("无 HEAD"))?, target.clone())
+        };
+        self.run_read(wt, TaskPriority::Active, None, "Reset preview page", move |r, id, u, _| {
+            require_trusted(!u)?;
+            git_core::rewrite::reset_page(&r, &id, &target, &head, offset)
+        })
+        .await
+    }
+
     pub async fn reset_to_commit(&self, wt: &str, plan_id: String, mode: ResetMode) -> WorkspaceResult<String> {
         let StoredPlan::Rewrite {
             snapshot,
@@ -166,7 +192,6 @@ impl WorkspaceManager {
 
 pub(super) struct PushPlan {
     pub(super) preview: PushPreview,
-    endpoint: Vec<u8>,
     set_upstream: bool,
     force: bool,
 }
@@ -174,19 +199,12 @@ impl PushPlan {
     pub(super) fn force_label(&self) -> bool {
         self.force
     }
-    pub(super) fn new(r: &GitRunner, id: &RepoIdentity, preview: PushPreview, set_upstream: bool, force: bool) -> GitResult<Self> {
-        let endpoint = remote_urls(r, id, &preview.remote, true)?;
-        if endpoint.split(|b| *b == b'\n').filter(|part| !part.is_empty()).count() != 1 {
-            return Err(GitError::Validation {
-                message: "远端包含多个推送地址，请先选择唯一推送目标".into(),
-            });
-        }
-        Ok(Self {
+    pub(super) fn new(preview: PushPreview, set_upstream: bool, force: bool) -> Self {
+        Self {
             preview,
-            endpoint,
             set_upstream,
             force,
-        })
+        }
     }
 
     pub(super) fn send(self, r: &GitRunner, id: &RepoIdentity, trusted: bool) -> GitResult<PushOutcome> {
@@ -199,7 +217,7 @@ impl PushPlan {
             || current.remote_branch != p.remote_branch
             || current.expected_remote_oid != p.expected_remote_oid
             || current.has_upstream != p.has_upstream
-            || remote_urls(r, id, &p.remote, true)? != self.endpoint
+            || current.endpoint_id != p.endpoint_id
         {
             return Err(stale("推送源、远端地址或目标分支已变化"));
         }
@@ -226,14 +244,4 @@ impl PushPlan {
         }
         Ok(result)
     }
-}
-
-pub(super) fn remote_urls(r: &GitRunner, id: &RepoIdentity, remote: &str, push: bool) -> GitResult<Vec<u8>> {
-    let name = git_core::process::validate_ref_arg(remote, "Remote name")?;
-    let mut args = vec!["remote", "get-url", "--all"];
-    if push {
-        args.push("--push");
-    }
-    args.push(name);
-    Ok(r.run_read(&id.worktree_root, &args, true, None)?.stdout)
 }

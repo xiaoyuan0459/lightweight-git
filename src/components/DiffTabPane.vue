@@ -171,12 +171,16 @@ function toggleLineCheckbox(hunk: DiffHunk, lineIdx: number | null) {
 const totalSelectedStageLines = computed(() => Object.values(stageLineSelection.value).reduce((s, a) => s + a.length, 0));
 
 async function runDiffMutation(fn: () => Promise<void>) {
+  const gen = state.viewGen, tab = props.tab;
   try {
     await fn();
+    if (gen !== state.viewGen) return;
     stageLineSelection.value = {};
     await refreshActiveRepo();
-    await openDiffTab(props.tab.title, props.tab.target, props.tab.source);
-  } catch (err) { setError(err); }
+    if (gen === state.viewGen && state.activeCenterTabId === tab.id && state.centerTabs.includes(tab)) {
+      await openDiffTab(tab.title, tab.target, tab.source);
+    }
+  } catch (err) { if (gen === state.viewGen) setError(err); }
 }
 
 function applyStageLinesSelection(hunkId?: string) {

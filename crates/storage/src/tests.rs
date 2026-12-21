@@ -91,6 +91,19 @@ fn message_history_operation_logs_and_relocation_work() {
     let logs = storage.list_operation_logs(Some("wt-old"), 10).unwrap();
     assert_eq!(logs.len(), 1);
     assert!(!logs[0].summary.contains("pw"));
+    let private = "person@example.invalid /private/work/project refs/heads/customer-request";
+    storage
+        .append_operation_log("repo-old", "wt-old", "checkout_branch", "ok", private)
+        .unwrap();
+    let stored: String = storage
+        .lock_conn()
+        .query_row(
+            "SELECT summary FROM operation_logs WHERE worktree_id = ?1 ORDER BY id DESC LIMIT 1",
+            ["wt-old"],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(stored.is_empty(), "operation history must not persist free-form text");
 
     // Relocate repository moves drafts and history cleanly
     storage
@@ -252,4 +265,81 @@ fn migrates_legacy_shelves_table_without_index_patch_and_roundtrips_layered_shel
     assert_eq!(layered.index_patch.as_deref(), Some("staged"));
     let reloaded = storage.get_shelf("wt-legacy", &layered.id).unwrap().unwrap();
     assert_eq!(reloaded.index_patch.as_deref(), Some("staged"));
+}
+
+#[test]
+fn account_profiles_and_repo_bindings_crud_and_cascade_cleanly() {
+    use super::AccountProfileRecord;
+
+    let dir = TempDir::new().unwrap();
+    let storage = Storage::open(&dir.path().join("accounts.sqlite3")).unwrap();
+    storage.upsert_repository("wt-a", "repo-a", "/tmp/a", "repo-a", true).unwrap();
+    storage.upsert_repository("wt-b", "repo-b", "/tmp/b", "repo-b", true).unwrap();
+
+    let p1 = AccountProfileRecord {
+        id: "acc-work".into(),
+        label: "Work Account".into(),
+        protocol: "https".into(),
+        host: "github.com".into(),
+        username: "alice-work".into(),
+        path_scope: Some("acme/repo-a.git".into()),
+        auth_kind: "fine_grained_pat".into(),
+        stored_in_os_manager: true,
+        created_at: 100,
+        updated_at: 100,
+    };
+    let p2 = AccountProfileRecord {
+        id: "acc-personal".into(),
+        label: "Personal Account".into(),
+        protocol: "https".into(),
+        host: "github.com".into(),
+        username: "alice-home".into(),
+        path_scope: None,
+        auth_kind: "fine_grained_pat".into(),
+        stored_in_os_manager: false,
+        created_at: 101,
+        updated_at: 200,
+    };
+
+    storage.upsert_account_profile(&p1).unwrap();
+    storage.upsert_account_profile(&p2).unwrap();
+    let profiles = storage.list_account_profiles().unwrap();
+    assert_eq!(profiles.len(), 2);
+    assert_eq!(profiles[0].id, "acc-personal");
+
+    storage.set_repo_account_binding("wt-a", Some("acc-work")).unwrap();
+    storage.set_repo_account_binding("wt-b", Some("acc-personal")).unwrap();
+    assert_eq!(storage.get_repo_account_binding("wt-a").unwrap().as_deref(), Some("acc-work"));
+    assert_eq!(storage.get_repo_account_binding("wt-b").unwrap().as_deref(), Some("acc-personal"));
+    assert_eq!(storage.list_repo_account_bindings().unwrap().len(), 2);
+
+    // Deleting an account cascades its repo binding.
+    storage.delete_account_profile("acc-work").unwrap();
+    assert!(storage.get_account_profile("acc-work").unwrap().is_none());
+    assert!(storage.get_repo_account_binding("wt-a").unwrap().is_none());
+
+    // Removing a repository cascades its repo binding.
+    storage.remove_repository("wt-b").unwrap();
+    assert!(storage.get_repo_account_binding("wt-b").unwrap().is_none());
+}
+
+#[test]
+fn app_settings_defaults_locale_for_legacy_json_and_persists_updates() {
+    use super::AppSettings;
+
+    let legacy: AppSettings = serde_json::from_str(
+        r#"{"theme":"dark","defaultCommitMode":"checkbox","singleClickPreview":false,"logPageSize":200,"showTagNames":true}"#,
+    )
+    .unwrap();
+    assert_eq!(legacy.locale, "zh-CN");
+
+    let dir = TempDir::new().unwrap();
+    let storage = Storage::open(&dir.path().join("settings.sqlite3")).unwrap();
+    let mut cfg = AppSettings::default();
+    assert_eq!(cfg.locale, "zh-CN");
+    cfg.locale = "en-US".into();
+    storage.save_settings(&cfg).unwrap();
+
+    let reloaded = storage.load_settings().unwrap();
+    assert_eq!(reloaded.locale, "en-US");
 }

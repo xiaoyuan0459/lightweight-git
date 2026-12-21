@@ -11,7 +11,7 @@ import {
   handleGitOpResult, loadCommitMessageHistory, openBlameTab, openCombinedDiffTab, openCommitPreview,
   openConflictTab, openDiffTab, openFileHistoryTab, persistDraftNow, quickShelveSilently,
   quickStashSilently, refreshActiveRepo, schedulePersistDraft, setError, state, switchCommitMode,
-  toggleAmend,
+  t, toggleAmend,
 } from "../stores/appStore";
 import { reformatCommitMessage } from "../utils/commitFormat";
 import { buildCompactFileTree, collectFolderKeys, flattenFileTree, type FlatTreeRow } from "../utils/fileTree";
@@ -321,26 +321,26 @@ function onMessageKeyDown(event: KeyboardEvent) {
     <div class="island-header">
       <div class="subtabs">
         <button class="subtab-pill" :class="{ active: state.leftSubTab === 'changes' }" @click="state.leftSubTab = 'changes'">
-          <span>提交</span>
+          <span>{{ t("commit.noun") }}</span>
         </button>
         <button class="subtab-pill" :class="{ active: state.leftSubTab === 'shelf' }" @click="state.leftSubTab = 'shelf'">
-          <span>搁置</span>
+          <span>{{ t("commit.shelfTab") }}</span>
           <span v-if="state.shelves.length > 0" class="subtab-count">{{ state.shelves.length }}</span>
         </button>
         <button class="subtab-pill" :class="{ active: state.leftSubTab === 'stash' }" @click="state.leftSubTab = 'stash'">
-          <span>储藏</span>
+          <span>{{ t("commit.stashTab") }}</span>
           <span v-if="state.stashes.length > 0" class="subtab-count">{{ state.stashes.length }}</span>
         </button>
       </div>
 
       <div class="header-right">
-        <UiTooltip text="点击切换提交模式（勾选模式 / Git 暂存区模式）" side="bottom">
+        <UiTooltip :text="t('commit.modeTooltip')" side="bottom">
           <button
             class="mode-chip"
-            aria-label="切换提交模式"
+            :aria-label="t('commit.modeAria')"
             @click="switchCommitMode(effectiveCommitMode === 'checkbox' ? 'stage' : 'checkbox', 'workspace')"
           >
-            {{ effectiveCommitMode === "checkbox" ? "勾选" : "暂存" }}
+            {{ effectiveCommitMode === "checkbox" ? t("commit.modeCheckboxShort") : t("commit.modeStageShort") }}
           </button>
         </UiTooltip>
         <UiTooltip
@@ -600,15 +600,15 @@ function onMessageKeyDown(event: KeyboardEvent) {
         <div class="amend-row">
           <label class="inline-check">
             <input type="checkbox" :checked="state.amendMode" :disabled="Boolean(state.status?.unborn)" @change="toggleAmend(($event.target as HTMLInputElement).checked)" />
-            <span class="amend-label">修补 (Amend)</span>
+            <span class="amend-label">{{ t("commit.amend") }}</span>
           </label>
-          <UiTooltip text="双击上方文件可逐块或逐行选择；Ctrl+Enter 打开提交预览" side="top">
-            <span class="info-dot" tabindex="0" aria-label="提交说明输入提示"><Icons name="info" :size="13" /></span>
+          <UiTooltip :text="t('commit.composerTip')" side="top">
+            <span class="info-dot" tabindex="0" :aria-label="t('commit.composerTipAria')"><Icons name="info" :size="13" /></span>
           </UiTooltip>
           <div class="row-gap">
-            <UiPopover v-model:open="historyMenuOpen" side="top" align="end" :width="270" tooltip="历史提交说明" tooltip-side="top">
+            <UiPopover v-model:open="historyMenuOpen" side="top" align="end" :width="270" :tooltip="t('commit.history')" tooltip-side="top">
               <template #trigger>
-                <button class="icon-btn sm" aria-label="历史提交说明">
+                <button class="icon-btn sm" :aria-label="t('commit.history')">
                   <Icons name="history" :size="14" />
                 </button>
               </template>
@@ -621,11 +621,11 @@ function onMessageKeyDown(event: KeyboardEvent) {
                 >
                   {{ item.message }}
                 </button>
-                <div v-if="state.commitMessageHistory.length === 0" class="muted empty-hist">暂无历史提交说明</div>
+                <div v-if="state.commitMessageHistory.length === 0" class="muted empty-hist">{{ t("commit.historyEmpty") }}</div>
               </div>
             </UiPopover>
-            <UiTooltip text="格式化提交说明" side="top">
-              <button class="icon-btn sm" :disabled="!state.commitMessage.trim()" aria-label="格式化提交说明" @click="state.commitMessage = reformatCommitMessage(state.commitMessage); persistDraftNow()">
+            <UiTooltip :text="t('commit.reformat')" side="top">
+              <button class="icon-btn sm" :disabled="!state.commitMessage.trim()" :aria-label="t('commit.reformat')" @click="state.commitMessage = reformatCommitMessage(state.commitMessage); persistDraftNow()">
                 <Icons name="reformat" :size="14" />
               </button>
             </UiTooltip>
@@ -636,7 +636,7 @@ function onMessageKeyDown(event: KeyboardEvent) {
           ref="messageInputRef"
           v-model="state.commitMessage"
           class="commit-textarea"
-          placeholder="输入提交说明…"
+          :placeholder="t('commit.placeholder')"
           @input="schedulePersistDraft"
           @compositionstart="isComposing = true"
           @compositionend="isComposing = false"
@@ -646,10 +646,10 @@ function onMessageKeyDown(event: KeyboardEvent) {
         <div v-if="validationReason" class="validation-hint">{{ validationReason }}</div>
 
         <div class="commit-actions">
-          <button class="btn btn-primary" :disabled="Boolean(validationReason)" @click="openCommitPreview(false)">提交</button>
-          <button class="btn" :disabled="Boolean(validationReason)" @click="openCommitPreview(true)">提交并推送…</button>
-          <UiTooltip text="提交与 Git 设置" side="top">
-            <button class="icon-btn sm commit-settings-btn" aria-label="提交与 Git 设置" @click="state.modal = { kind: 'settings' }">
+          <button class="btn btn-primary" :disabled="Boolean(validationReason)" @click="openCommitPreview(false)">{{ t("commit.action.openPreview") }}</button>
+          <button class="btn" :disabled="Boolean(validationReason)" @click="openCommitPreview(true)">{{ t("commit.action.submitAndPush") }}</button>
+          <UiTooltip :text="t('commit.settings')" side="top">
+            <button class="icon-btn sm commit-settings-btn" :aria-label="t('commit.settings')" @click="state.modal = { kind: 'settings' }">
               <Icons name="settings" :size="14" />
             </button>
           </UiTooltip>

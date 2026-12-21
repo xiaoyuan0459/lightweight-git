@@ -101,6 +101,11 @@ jobs:
       - name: Build Tauri installers
         run: pnpm tauri build
 
+      - name: Verify Windows installation directory selection
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/check-windows-installers.ps1
+
       - name: Stage release assets
         run: node scripts/stage-release-assets.mjs --platform ${{ matrix.platform }} --arch ${{ matrix.arch }}
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { loadOperationLogs, state } from "../stores/appStore";
+import { loadOperationLogs, state, t } from "../stores/appStore";
 import Icons from "./Icons.vue";
 
 const formatTs = (ts: number) => (ts ? new Date(ts * 1000).toLocaleTimeString() : "");
@@ -11,9 +11,10 @@ const formatTs = (ts: number) => (ts ? new Date(ts * 1000).toLocaleTimeString() 
       <div class="head-title">
         <Icons name="console" :size="14" style="flex-shrink: 0" />
         <span class="strong" style="white-space: nowrap">操作日志控制台</span>
-        <span class="muted subtitle-cut">已脱敏，不含正文或凭据</span>
+        <span class="muted subtitle-cut">{{ t("feedback.history") }}</span>
       </div>
       <div class="console-actions">
+        <button class="mini-action" @click="state.modal = { kind: 'feedback' }">{{ t("feedback.title") }}</button>
         <button class="icon-btn sm" title="刷新日志" @click="loadOperationLogs"><Icons name="refresh" :size="13" /></button>
         <button class="icon-btn sm" title="关闭控制台" @click="state.consoleOpen = false"><Icons name="close" :size="13" /></button>
       </div>

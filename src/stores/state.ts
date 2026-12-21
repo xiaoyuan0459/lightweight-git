@@ -1,7 +1,7 @@
 import { computed, reactive } from "vue";
 import { hasTauriRuntime } from "../api/tauri";
 import type {
-  AppSettings, BatchItemOutcome, BlameLine, BlobPreview, BranchInfo, ChangelistRecord, CommitDetail,
+  AppLocale, AppSettings, BatchItemOutcome, BlameLine, BlobPreview, BranchInfo, ChangelistRecord, CommitDetail,
   CommitMessageHistoryEntry, CommitMode, CommitRow, ConflictSides, DiagnosticsSnapshot, DiffResult, DiffTarget,
   FileChangeEntry, InteractiveRebasePlan, LogFilter, OperationLogRecord, OperationPlanSummary, PushPreview,
   RebaseAction, RecoveryDiagnosis, RecoveryRecord, RemoteInfo, RepoCapabilities, RepoIdentity, RepoOverviewItem,
@@ -40,11 +40,15 @@ export interface ModalState {
     | "deleteBranch" | "checkoutRemote" | "remotes" | "stashSave" | "shelve" | "shelfPreview"
     | "createTag" | "confirmRevert" | "resetPreview" | "interactiveRebase" | "rewordCommit"
     | "worktrees" | "confirmClearStash" | "applyPatch" | "importPatchShelf" | "changelistModal"
-    | "renameShelf";
+    | "renameShelf" | "githubPr" | "feedback";
   plan?: OperationPlanSummary | null;
   planRequest?: Record<string, unknown> | null;
   pushPending?: { worktreeId: string; viewGen: number; branch: string | null; preview: PushPreview | null; newCommitOid: string; setUpstream: boolean; pushError?: string | null } | null;
   batchOutcomes?: BatchItemOutcome[];
+  batchRows?: OperationPlanSummary["batchPreflight"];
+  batchExecuted?: boolean;
+  executing?: boolean;
+  reviewNote?: string;
   batchRunning?: boolean;
   batchWriteMode?: "checkout" | "commit" | "push";
   batchTargetIds?: string[];
@@ -67,6 +71,8 @@ export interface ModalState {
   changelistName?: string;
   targetShelfId?: string;
   targetShelfName?: string;
+  settingsSection?: "git" | "log" | "signing" | "accounts" | "appearance" | "shortcuts" | "storage";
+  prTab?: "list" | "create";
   errorText?: string | null;
   errorCode?: string | null;
 }
@@ -98,7 +104,7 @@ export const state = reactive({
     theme: "dark", defaultCommitMode: "checkbox", singleClickPreview: false, logPageSize: 200,
     showTagNames: true, compactRefs: false, alignRefLabels: false, preferCommitDate: false,
     detailLayout: "right", highlightCherryPicked: false, syntaxHighlighting: true,
-    showWhitespace: false, externalDiffTool: "", keybindings: {},
+    showWhitespace: false, externalDiffTool: "", keybindings: {}, locale: "zh-CN" as AppLocale,
   } as AppSettings,
   paneLeftPct: 20, paneRightPct: 23, leftPaneOpen: true, rightPaneOpen: true, branchesSidebarOpen: false,
   includeIgnored: false, commitMessageHistory: [] as CommitMessageHistoryEntry[],

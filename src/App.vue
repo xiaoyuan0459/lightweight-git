@@ -10,6 +10,7 @@ import FileIcon from "./components/FileIcon.vue";
 import GitAuthModal from "./components/GitAuthModal.vue";
 import Icons from "./components/Icons.vue";
 import StatusBar from "./components/StatusBar.vue";
+import ToastHost from "./components/ToastHost.vue";
 import TopToolbar from "./components/TopToolbar.vue";
 import UiTooltip from "./components/ui/UiTooltip.vue";
 import { useShortcuts } from "./composables/useShortcuts";
@@ -27,6 +28,8 @@ const CommitHistoryTabPane = defineAsyncComponent(() => import("./components/Com
 const ConflictEditorPane = defineAsyncComponent(() => import("./components/ConflictEditorPane.vue"));
 const ConsoleDrawer = defineAsyncComponent(() => import("./components/ConsoleDrawer.vue"));
 const DiffTabPane = defineAsyncComponent(() => import("./components/DiffTabPane.vue"));
+const FeedbackModal = defineAsyncComponent(() => import("./components/FeedbackModal.vue"));
+const GitHubPrModal = defineAsyncComponent(() => import("./components/GitHubPrModal.vue"));
 const InteractiveRebaseModal = defineAsyncComponent(() => import("./components/InteractiveRebaseModal.vue"));
 const MultiRepoOverview = defineAsyncComponent(() => import("./components/MultiRepoOverview.vue"));
 const OperationPreviewModal = defineAsyncComponent(() => import("./components/OperationPreviewModal.vue"));
@@ -51,7 +54,7 @@ const showLeftColumn = computed(() => !collapseLeft.value && state.leftPaneOpen)
 const showRightColumn = computed(() => !collapseRight.value && state.rightPaneOpen);
 
 const showOperationModal = computed(() =>
-  state.modal.kind !== "none" && !["settings", "interactiveRebase", "worktrees"].includes(state.modal.kind),
+  state.modal.kind !== "none" && !["settings", "interactiveRebase", "worktrees", "githubPr", "feedback"].includes(state.modal.kind),
 );
 
 watch([collapseLeft, collapseRight], ([lc, rc]) => {
@@ -422,7 +425,10 @@ function openMoreTools() {
       <InteractiveRebaseModal v-if="state.modal.kind === 'interactiveRebase'" />
       <WorktreesModal v-if="state.modal.kind === 'worktrees'" />
       <SettingsModal v-if="state.modal.kind === 'settings'" />
+      <GitHubPrModal v-if="state.modal.kind === 'githubPr'" />
+      <FeedbackModal v-if="state.modal.kind === 'feedback'" />
       <GitAuthModal />
+      <ToastHost />
     </div>
   </TooltipProvider>
 </template>

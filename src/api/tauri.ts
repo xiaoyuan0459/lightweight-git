@@ -29,7 +29,8 @@ const cmd = async <R>(name: string, args?: Record<string, unknown>): Promise<R> 
     } catch (err) {
       if (name !== "execute_plan" && isAuthRequired(err) && attempt < MAX_AUTH_ATTEMPTS) {
         attempt += 1;
-        await promptForGitAuth(err, attempt - 1);
+        const worktreeId = args && typeof args.worktreeId === "string" ? args.worktreeId : null;
+        await promptForGitAuth(err, attempt - 1, worktreeId ? { worktreeId } : undefined);
         continue;
       }
       throw err;
@@ -39,6 +40,10 @@ const cmd = async <R>(name: string, args?: Record<string, unknown>): Promise<R> 
 const plan = (request: Record<string, unknown>) => cmd<T.OperationPlanSummary>("plan_operation", { request });
 
 export const api = {
+  feedbackReport: (through?: number) => invoke<T.FeedbackReport>("feedback_report", { through: through ?? null }),
+  saveFeedbackLog: (through: number) => invoke<string>("save_feedback_log", { through }),
+  openFeedbackFolder: () => invoke<void>("open_feedback_folder"),
+  recordUiFault: (kind: "vue" | "script" | "promise") => invoke<void>("record_ui_fault", { kind }),
   openWorkspace: () => cmd<T.OpenWorkspaceResult>("open_workspace"),
   listRepositories: () => cmd<T.RepoOverviewItem[]>("list_repositories"),
   addRepository: (path: string, trusted = false) => cmd<T.RepositoryRecord>("add_repository", { path, trusted }),
@@ -118,8 +123,8 @@ export const api = {
   skipOngoingOp: (worktreeId: string) => cmd<T.GitOpResult>("skip_ongoing_op", { worktreeId }),
   abortOngoingOp: (worktreeId: string) => cmd<T.GitOpResult>("abort_ongoing_op", { worktreeId }),
   readConflictSides: (worktreeId: string, path: string) => cmd<T.ConflictSides>("read_conflict_sides", { worktreeId, path }),
-  resolveConflict: (worktreeId: string, path: string, resolution: T.ConflictResolution) =>
-    cmd<void>("resolve_conflict", { worktreeId, path, resolution }),
+  resolveConflict: (worktreeId: string, path: string, resolution: T.ConflictResolution, version: string) =>
+    cmd<void>("resolve_conflict", { worktreeId, path, resolution, version }),
 
   listStashes: (worktreeId: string) => cmd<T.StashEntry[]>("list_stashes", { worktreeId }),
   stashSave: (worktreeId: string, message: string, includeUntracked: boolean, paths: string[]) =>
@@ -167,6 +172,8 @@ export const api = {
     cmd<T.DiffResult[]>("read_combined_diffs", { worktreeId, targets, viewGen }),
 
   previewReset: (worktreeId: string, targetOid: string) => cmd<T.ResetPreview>("preview_reset", { worktreeId, targetOid }),
+  readResetPage: (worktreeId: string, planId: string, offset: number) =>
+    cmd<T.CommitRow[]>("read_reset_page", { worktreeId, planId, offset }),
   resetToCommit: (worktreeId: string, planId: string, mode: T.ResetMode) => cmd<string>("reset_to_commit", { worktreeId, planId, mode }),
   uncommitHead: (worktreeId: string) => cmd<T.UncommitOutcome>("uncommit_head", { worktreeId }),
   planInteractiveRebase: (worktreeId: string, baseOid: string) => cmd<T.InteractiveRebasePlan>("plan_interactive_rebase", { worktreeId, baseOid }),
@@ -203,6 +210,29 @@ export const api = {
   launchExternalDiff: (worktreeId: string, relPath: string) => cmd<void>("launch_external_diff", { worktreeId, relPath }),
   openExternalUrl: (url: string) => cmd<void>("open_external_url", { url }),
   revealInFileManager: (worktreeId: string, relPath: string) => cmd<void>("reveal_in_file_manager", { worktreeId, relPath }),
+
+  listAccountProfiles: () => cmd<T.AccountProfileView[]>("list_account_profiles"),
+  saveAccountProfile: (input: T.SaveAccountProfileInput) => cmd<T.AccountProfileView>("save_account_profile", { input }),
+  deleteAccountProfile: (accountId: string, purgeOsCredential = false) =>
+    cmd<void>("delete_account_profile", { accountId, purgeOsCredential }),
+  getRepoCredentialState: (worktreeId: string) => cmd<T.RepoCredentialState>("get_repo_credential_state", { worktreeId }),
+  switchRepoAccount: (worktreeId: string, accountId: string | null) =>
+    cmd<T.RepoCredentialState>("switch_repo_account", { worktreeId, accountId }),
+  setRepoUseHttpPath: (worktreeId: string, enabled: boolean | null) =>
+    cmd<T.RepoCredentialState>("set_repo_use_http_path", { worktreeId, enabled }),
+  purgeRepoOsCredentials: (worktreeId: string, username: string | null = null, includeHostLevel = false) =>
+    cmd<string>("purge_repo_os_credentials", { worktreeId, username, includeHostLevel }),
+  testRepoRemoteAuth: (worktreeId: string) => cmd<string>("test_repo_remote_auth", { worktreeId }),
+  getForkWorkflowStatus: (worktreeId: string) => cmd<T.ForkWorkflowStatus>("get_fork_workflow_status", { worktreeId }),
+  syncWithUpstream: (worktreeId: string, mode: "ff" | "rebase") => cmd<string>("sync_with_upstream", { worktreeId, mode }),
+  listGitHubPullRequests: (worktreeId: string, stateFilter: T.ReviewFilter = "open", page = 1) =>
+    cmd<T.PullRequestListResult>("list_github_pull_requests", { worktreeId, stateFilter, page }),
+  listGitLabMergeRequests: (worktreeId: string, stateFilter: T.ReviewFilter = "open", page = 1) =>
+    cmd<T.PullRequestListResult>("list_gitlab_merge_requests", { worktreeId, stateFilter, page }),
+  createGitHubPullRequest: (worktreeId: string, project: string, input: T.CreatePullRequestInput) =>
+    cmd<T.CreatedPullRequest>("create_github_pull_request", { worktreeId, project, input }),
+  createGitLabMergeRequest: (worktreeId: string, project: string, input: T.CreatePullRequestInput) =>
+    cmd<T.CreatedPullRequest>("create_gitlab_merge_request", { worktreeId, project, input }),
 
   planCommit: (p: { worktreeId: string; mode: T.CommitMode; selections: T.PathSelection[]; message: string; amend: boolean; andPush: boolean }) =>
     plan({ kind: "commit", ...p }),

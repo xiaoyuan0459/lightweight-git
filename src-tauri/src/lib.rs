@@ -1,4 +1,5 @@
 mod commands;
+mod feedback;
 
 use commands::AppState;
 use git_core::GitRunner;
@@ -66,7 +67,7 @@ pub fn run() {
             }
 
             let is_light = workspace.get_settings().map(|s| s.theme == "light").unwrap_or(false);
-            app.manage(AppState { workspace });
+            app.manage(AppState::new(workspace, &data_dir));
 
             let bg_color = if is_light {
                 tauri::window::Color(0xE9, 0xEA, 0xEE, 0xFF)
@@ -107,6 +108,10 @@ pub fn run() {
 
 fn command_handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
+        feedback::feedback_report,
+        feedback::save_feedback_log,
+        commands::open_feedback_folder,
+        feedback::record_ui_fault,
         commands::open_workspace,
         commands::list_repositories,
         commands::add_repository,
@@ -138,6 +143,20 @@ fn command_handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> boo
         commands::fetch_single_repo,
         commands::set_git_credentials,
         commands::clear_git_credentials,
+        commands::list_account_profiles,
+        commands::save_account_profile,
+        commands::delete_account_profile,
+        commands::get_repo_credential_state,
+        commands::switch_repo_account,
+        commands::set_repo_use_http_path,
+        commands::purge_repo_os_credentials,
+        commands::test_repo_remote_auth,
+        commands::get_fork_workflow_status,
+        commands::sync_with_upstream,
+        commands::list_github_pull_requests,
+        commands::create_github_pull_request,
+        commands::list_gitlab_merge_requests,
+        commands::create_gitlab_merge_request,
         commands::resolve_revision,
         commands::compare_revisions,
         commands::stage_paths,
@@ -181,6 +200,7 @@ fn command_handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> boo
         commands::read_file_history,
         commands::read_file_blame,
         commands::preview_reset,
+        commands::read_reset_page,
         commands::reset_to_commit,
         commands::uncommit_head,
         commands::plan_interactive_rebase,

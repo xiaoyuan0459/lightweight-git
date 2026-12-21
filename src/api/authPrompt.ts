@@ -1,10 +1,19 @@
 import { reactive } from "vue";
 import { invoke } from "@tauri-apps/api/core";
+import { t } from "../i18n/index.ts";
+import { localizeError } from "../i18n/errorMessages.ts";
+import type { AuthKind } from "./types";
 
 export interface GitAuthChallenge {
   host: string;
   protocol: string;
   method: string;
+  repoPath?: string | null;
+}
+
+export interface AuthPromptContext {
+  worktreeId?: string | null;
+  repoPath?: string | null;
 }
 
 export interface AuthRequiredError {
@@ -23,6 +32,7 @@ export function authChallengeOf(err: AuthRequiredError): GitAuthChallenge {
     host: auth?.host?.trim() || "remote",
     protocol: auth?.protocol?.trim() || "https",
     method: auth?.method?.trim() || "https",
+    repoPath: auth?.repoPath?.trim() || null,
   };
 }
 
@@ -39,10 +49,15 @@ export const authPrompt = reactive({
   host: "",
   protocol: "https",
   method: "https",
+  repoPath: null as string | null,
+  worktreeId: null as string | null,
   message: "",
   error: null as string | null,
   username: "",
   remember: false,
+  saveProfile: false,
+  profileLabel: "",
+  authKind: "fine_grained_pat" as AuthKind,
   busy: false,
 });
 
@@ -50,7 +65,7 @@ export const authPrompt = reactive({
  * Opens the Git login dialog and resolves once the user has supplied credentials (or chosen to
  * retry an SSH connection). Rejects with the original error when the user cancels.
  */
-export function promptForGitAuth(err: AuthRequiredError, attempt = 0): Promise<void> {
+export function promptForGitAuth(err: AuthRequiredError, attempt = 0, context?: AuthPromptContext): Promise<void> {
   if (pending) {
     const previous = pending;
     pending = null;
@@ -61,12 +76,17 @@ export function promptForGitAuth(err: AuthRequiredError, attempt = 0): Promise<v
   authPrompt.host = challenge.host;
   authPrompt.protocol = challenge.protocol;
   authPrompt.method = challenge.method;
+  authPrompt.repoPath = challenge.repoPath ?? context?.repoPath ?? null;
+  authPrompt.worktreeId = context?.worktreeId ?? (attempt > 0 ? authPrompt.worktreeId : null);
   authPrompt.message = err.message ?? "";
-  authPrompt.error = attempt > 0 ? "认证未通过，请检查用户名、密码或访问令牌后重试。" : null;
+  authPrompt.error = attempt > 0 ? t("auth.retryError") : null;
   authPrompt.busy = false;
   if (attempt === 0) {
     authPrompt.username = "";
     authPrompt.remember = false;
+    authPrompt.saveProfile = false;
+    authPrompt.profileLabel = "";
+    authPrompt.authKind = "fine_grained_pat";
   }
   return new Promise<void>((resolve, reject) => {
     pending = { resolve, reject, original: err };
@@ -80,11 +100,11 @@ export async function submitGitAuth(password: string): Promise<void> {
   const username = authPrompt.username.trim();
   if (!isSsh) {
     if (!username) {
-      authPrompt.error = "请输入用户名。";
+      authPrompt.error = t("auth.errMissingUser");
       return;
     }
     if (!password) {
-      authPrompt.error = "请输入密码或访问令牌。";
+      authPrompt.error = t("auth.errMissingPassword");
       return;
     }
   }
@@ -92,13 +112,21 @@ export async function submitGitAuth(password: string): Promise<void> {
   authPrompt.error = null;
   try {
     if (!isSsh) {
-      await invoke("set_git_credentials", {
+      const payload: Record<string, unknown> = {
         host: authPrompt.host,
         protocol: authPrompt.protocol,
         username,
         password,
         remember: authPrompt.remember,
-      });
+      };
+      if (authPrompt.worktreeId) payload.worktreeId = authPrompt.worktreeId;
+      if (authPrompt.repoPath) payload.repoPath = authPrompt.repoPath;
+      if (authPrompt.saveProfile) {
+        payload.saveProfile = true;
+        payload.profileLabel = authPrompt.profileLabel.trim() || `${username}@${authPrompt.host}`;
+        payload.authKind = authPrompt.authKind;
+      }
+      await invoke("set_git_credentials", payload);
     }
     pending = null;
     authPrompt.open = false;
@@ -106,7 +134,7 @@ export async function submitGitAuth(password: string): Promise<void> {
     current.resolve();
   } catch (err) {
     authPrompt.busy = false;
-    authPrompt.error = err instanceof Error ? err.message : String(err);
+    authPrompt.error = localizeError(err);
   }
 }
 

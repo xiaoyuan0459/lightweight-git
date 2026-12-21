@@ -1,4 +1,5 @@
 use crate::error::{redact_secrets, GitError, GitResult};
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -91,21 +92,65 @@ impl GitOutput {
     }
 }
 
-const CREDENTIAL_HELPER: &str = r#"!f() { proto=""; host=""; while IFS= read -r line; do case "$line" in protocol=*) proto="${line#protocol=}";; host=*) host="${line#host=}";; "") break;; esac; done; if [ "$host" = "$REBASED_GIT_CRED_HOST" ] && { [ -z "$REBASED_GIT_CRED_PROTOCOL" ] || [ "$proto" = "$REBASED_GIT_CRED_PROTOCOL" ]; }; then printf 'username=%s\npassword=%s\n' "$REBASED_GIT_CRED_USERNAME" "$REBASED_GIT_CRED_PASSWORD"; fi; }; f"#;
+const CREDENTIAL_HELPER: &str = r#"!f() { proto=""; host=""; path=""; while IFS= read -r line; do case "$line" in protocol=*) proto="${line#protocol=}";; host=*) host="${line#host=}";; path=*) path="${line#path=}";; "") break;; esac; done; path="${path#/}"; path="${path%.git}"; want="${REBASED_GIT_CRED_PATH#/}"; want="${want%.git}"; if [ "$host" = "$REBASED_GIT_CRED_HOST" ] && { [ -z "$REBASED_GIT_CRED_PROTOCOL" ] || [ "$proto" = "$REBASED_GIT_CRED_PROTOCOL" ]; } && { [ -z "$want" ] || [ "$path" = "$want" ]; }; then printf 'username=%s\npassword=%s\n' "$REBASED_GIT_CRED_USERNAME" "$REBASED_GIT_CRED_PASSWORD"; fi; }; f"#;
 
-#[derive(Clone, Debug)]
+pub fn validate_credential_field(val: &str, label: &str) -> GitResult<()> {
+    if val.contains('\n') || val.contains('\r') || val.contains('\0') {
+        return Err(GitError::Validation {
+            message: format!("{label} 不能包含换行符或空字符"),
+        });
+    }
+    Ok(())
+}
+
+pub fn normalize_cred_path(raw: Option<&str>) -> Option<String> {
+    raw.map(|s| s.trim().trim_matches('/'))
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+#[derive(Clone)]
 pub struct StoredCredential {
     pub protocol: String,
     pub host: String,
+    pub path: Option<String>,
     pub username: String,
     pub password: String,
+}
+
+impl std::fmt::Debug for StoredCredential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoredCredential")
+            .field("protocol", &self.protocol)
+            .field("host", &self.host)
+            .field("path", &self.path)
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .finish()
+    }
+}
+
+struct CredentialRequest<'a> {
+    action: &'a str,
+    protocol: &'a str,
+    host: &'a str,
+    path: Option<&'a str>,
+    username: Option<&'a str>,
+    password: Option<&'a str>,
+}
+
+#[derive(Default, Debug)]
+struct CredentialStore {
+    by_repo: HashMap<String, StoredCredential>,
+    by_account: HashMap<String, StoredCredential>,
+    fallback: Option<StoredCredential>,
 }
 
 #[derive(Clone, Debug)]
 pub struct GitRunner {
     git_bin: String,
     env_config: GitEnvConfig,
-    credential: Arc<Mutex<Option<StoredCredential>>>,
+    credentials: Arc<Mutex<CredentialStore>>,
 }
 
 impl Default for GitRunner {
@@ -119,40 +164,146 @@ impl GitRunner {
         Self {
             git_bin: "git".into(),
             env_config: GitEnvConfig::default(),
-            credential: Arc::new(Mutex::new(None)),
+            credentials: Arc::new(Mutex::new(CredentialStore::default())),
         }
     }
     pub fn with_env(env_config: GitEnvConfig) -> Self {
         Self {
             git_bin: "git".into(),
             env_config,
-            credential: Arc::new(Mutex::new(None)),
+            credentials: Arc::new(Mutex::new(CredentialStore::default())),
         }
     }
 
     pub fn set_credential(&self, credential: StoredCredential) {
-        *self.credential.lock().unwrap_or_else(|e| e.into_inner()) = Some(credential);
+        self.credentials.lock().unwrap_or_else(|e| e.into_inner()).fallback = Some(credential);
+    }
+
+    pub fn set_repo_credential(&self, repo_root: &Path, credential: StoredCredential) {
+        let key = normalize_path_key(repo_root);
+        self.credentials
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .by_repo
+            .insert(key, credential);
+    }
+
+    pub fn clear_repo_credential(&self, repo_root: &Path) {
+        let key = normalize_path_key(repo_root);
+        self.credentials.lock().unwrap_or_else(|e| e.into_inner()).by_repo.remove(&key);
+    }
+
+    pub fn repo_credential(&self, repo_root: &Path) -> Option<StoredCredential> {
+        let key = normalize_path_key(repo_root);
+        self.credentials
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .by_repo
+            .get(&key)
+            .cloned()
+    }
+
+    pub fn set_account_credential(&self, account_id: &str, credential: StoredCredential) {
+        self.credentials
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .by_account
+            .insert(account_id.to_string(), credential);
+    }
+
+    pub fn account_credential(&self, account_id: &str) -> Option<StoredCredential> {
+        self.credentials
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .by_account
+            .get(account_id)
+            .cloned()
+    }
+
+    pub fn has_account_credential(&self, account_id: &str) -> bool {
+        self.credentials
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .by_account
+            .contains_key(account_id)
+    }
+
+    pub fn clear_account_credential(&self, account_id: &str) {
+        let mut guard = self.credentials.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(removed) = guard.by_account.remove(account_id) {
+            guard.by_repo.retain(|_, c| {
+                !(c.protocol == removed.protocol && c.host == removed.host && c.username == removed.username && c.path == removed.path)
+            });
+        }
     }
 
     pub fn clear_credential(&self) {
-        *self.credential.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let mut guard = self.credentials.lock().unwrap_or_else(|e| e.into_inner());
+        guard.by_repo.clear();
+        guard.by_account.clear();
+        guard.fallback = None;
     }
 
     pub fn stored_credential(&self) -> Option<StoredCredential> {
-        self.credential.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.credentials.lock().unwrap_or_else(|e| e.into_inner()).fallback.clone()
     }
 
-    /// Hands the credential to the user's configured Git credential helper (`store` action).
-    pub fn remember_credential(&self, credential: &StoredCredential) -> GitResult<()> {
+    fn resolve_credential(&self, cwd: Option<&Path>) -> Option<StoredCredential> {
+        let guard = self.credentials.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(dir) = cwd {
+            let key = normalize_path_key(dir);
+            // A clone has no worktree yet. Its temporary login must not leak into existing repos.
+            return guard.by_repo.get(&key).cloned();
+        }
+        guard.fallback.clone()
+    }
+
+    fn run_credential_action(&self, cwd: Option<&Path>, req: CredentialRequest<'_>) -> GitResult<GitOutput> {
+        let CredentialRequest {
+            action,
+            protocol,
+            host,
+            path,
+            username,
+            password,
+        } = req;
+        validate_credential_field(protocol, "协议")?;
+        validate_credential_field(host, "主机")?;
+        let norm_path = normalize_cred_path(path);
+        if let Some(ref p) = norm_path {
+            validate_credential_field(p, "仓库路径")?;
+        }
+        if let Some(u) = username {
+            validate_credential_field(u, "用户名")?;
+        }
+        if let Some(pw) = password {
+            validate_credential_field(pw, "密码或访问令牌")?;
+        }
+
         let mut cmd = Command::new(&self.git_bin);
-        cmd.args(["credential", "approve"])
+        if let Some(dir) = cwd {
+            cmd.current_dir(dir);
+        }
+        for name in &self.env_config.remove_env {
+            cmd.env_remove(name);
+        }
+        for (key, value) in &self.env_config.extra_env {
+            cmd.env(key, value);
+        }
+        if norm_path.is_some() {
+            cmd.arg("-c").arg(format!("credential.{protocol}://{host}.useHttpPath=true"));
+        }
+        cmd.args(["credential", action])
             .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GCM_INTERACTIVE", "never")
+            .env("GIT_ASKPASS", "")
             .env("LC_ALL", "C.UTF-8")
             .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         #[cfg(windows)]
         cmd.creation_flags(CREATE_NO_WINDOW);
+
         let mut child = cmd.spawn().map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 GitError::GitNotFound
@@ -161,13 +312,127 @@ impl GitRunner {
             }
         })?;
         if let Some(mut stdin) = child.stdin.take() {
-            let payload = format!(
-                "protocol={}\nhost={}\nusername={}\npassword={}\n\n",
-                credential.protocol, credential.host, credential.username, credential.password
-            );
+            let mut payload = format!("protocol={protocol}\nhost={host}\n");
+            if let Some(ref p) = norm_path {
+                payload.push_str(&format!("path={p}\n"));
+            }
+            if let Some(u) = username.filter(|s| !s.is_empty()) {
+                payload.push_str(&format!("username={u}\n"));
+            }
+            if let Some(pw) = password {
+                payload.push_str(&format!("password={pw}\n"));
+            }
+            payload.push('\n');
             let _ = stdin.write_all(payload.as_bytes());
         }
-        let _ = child.wait();
+        let out = child.wait_with_output()?;
+        let output = GitOutput {
+            stdout: out.stdout,
+            stderr: out.stderr,
+            exit_code: out.status.code(),
+        };
+        if !out.status.success() {
+            let msg = redact_secrets(output.stderr_lossy().trim());
+            return Err(GitError::CommandFailed {
+                command: format!("credential {action}"),
+                exit_code: output.exit_code,
+                message: if msg.is_empty() {
+                    redact_secrets(output.stdout_lossy().trim())
+                } else {
+                    msg
+                },
+            });
+        }
+        Ok(output)
+    }
+
+    /// Hands the credential to the user's configured Git credential helper (`approve` action).
+    pub fn remember_credential(&self, cwd: Option<&Path>, credential: &StoredCredential) -> GitResult<()> {
+        self.run_credential_action(
+            cwd,
+            CredentialRequest {
+                action: "approve",
+                protocol: &credential.protocol,
+                host: &credential.host,
+                path: credential.path.as_deref(),
+                username: Some(&credential.username),
+                password: Some(&credential.password),
+            },
+        )?;
+        Ok(())
+    }
+
+    /// Queries the user's configured Git credential helper non-interactively (`fill` action).
+    pub fn fill_credential(
+        &self,
+        cwd: Option<&Path>,
+        protocol: &str,
+        host: &str,
+        path: Option<&str>,
+        username: Option<&str>,
+    ) -> GitResult<Option<StoredCredential>> {
+        let req = CredentialRequest {
+            action: "fill",
+            protocol,
+            host,
+            path,
+            username,
+            password: None,
+        };
+        let out = match self.run_credential_action(cwd, req) {
+            Ok(o) => o,
+            Err(GitError::CommandFailed { .. }) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let mut parsed_proto = protocol.to_string();
+        let mut parsed_host = host.to_string();
+        let mut parsed_path = normalize_cred_path(path);
+        let mut parsed_user = String::new();
+        let mut parsed_pass = String::new();
+        for line in out.stdout_lossy().lines() {
+            if let Some((k, v)) = line.split_once('=') {
+                match k {
+                    "protocol" if !v.is_empty() => parsed_proto = v.to_string(),
+                    "host" if !v.is_empty() => parsed_host = v.to_string(),
+                    "path" => parsed_path = normalize_cred_path(Some(v)),
+                    "username" => parsed_user = v.to_string(),
+                    "password" => parsed_pass = v.to_string(),
+                    _ => {}
+                }
+            }
+        }
+        if parsed_user.is_empty() || parsed_pass.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(StoredCredential {
+            protocol: parsed_proto,
+            host: parsed_host,
+            path: parsed_path,
+            username: parsed_user,
+            password: parsed_pass,
+        }))
+    }
+
+    /// Removes matching credentials from the user's configured Git credential helper (`reject` action).
+    pub fn reject_credential(
+        &self,
+        cwd: Option<&Path>,
+        protocol: &str,
+        host: &str,
+        path: Option<&str>,
+        username: Option<&str>,
+    ) -> GitResult<()> {
+        self.run_credential_action(
+            cwd,
+            CredentialRequest {
+                action: "reject",
+                protocol,
+                host,
+                path,
+                username,
+                password: None,
+            },
+        )?;
         Ok(())
     }
 
@@ -200,20 +465,30 @@ impl GitRunner {
         if args.contains(&"--") {
             cmd.env("GIT_LITERAL_PATHSPECS", "1");
         }
-        if let Some(cred) = self.stored_credential() {
-            // Reset configured helpers for this invocation so the credential supplied through the
-            // in-app login dialog is used for the matching host, then expose it via a shell helper.
-            cmd.arg("-c")
-                .arg("credential.helper=")
-                .arg("-c")
-                .arg(CREDENTIAL_HELPER)
-                .env("REBASED_GIT_CRED_PROTOCOL", &cred.protocol)
-                .env("REBASED_GIT_CRED_HOST", &cred.host)
-                .env("REBASED_GIT_CRED_USERNAME", &cred.username)
-                .env("REBASED_GIT_CRED_PASSWORD", &cred.password);
+        let has_untrusted_helper_reset = args.contains(&"credential.helper=");
+        if is_network_git_command(args) && !has_untrusted_helper_reset {
+            if let Some(cred) = self.resolve_credential(cwd) {
+                // Reset configured helpers for this invocation so only the active scoped credential
+                // is supplied for matching network operations.
+                cmd.arg("-c").arg("credential.helper=");
+                if let Some(ref cred_path) = cred.path {
+                    if !cred_path.is_empty() {
+                        cmd.arg("-c")
+                            .arg(format!("credential.{}://{}.useHttpPath=true", cred.protocol, cred.host))
+                            .env("REBASED_GIT_CRED_PATH", cred_path);
+                    }
+                }
+                cmd.arg("-c")
+                    .arg(format!("credential.helper={CREDENTIAL_HELPER}"))
+                    .env("REBASED_GIT_CRED_PROTOCOL", &cred.protocol)
+                    .env("REBASED_GIT_CRED_HOST", &cred.host)
+                    .env("REBASED_GIT_CRED_USERNAME", &cred.username)
+                    .env("REBASED_GIT_CRED_PASSWORD", &cred.password);
+            }
         }
         cmd.args(args)
             .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GCM_INTERACTIVE", "never")
             .env("GIT_EDITOR", "true")
             .env("LC_ALL", "C.UTF-8");
         for k in &self.env_config.remove_env {
@@ -433,10 +708,40 @@ impl GitRunner {
     }
 }
 
+pub fn is_network_git_command(args: &[&str]) -> bool {
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i];
+        if arg == "--" {
+            i += 1;
+            break;
+        }
+        if matches!(arg, "-c" | "-C" | "--git-dir" | "--work-tree" | "--namespace") {
+            i += 2;
+            continue;
+        }
+        if arg.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        break;
+    }
+    let Some(&sub) = args.get(i) else {
+        return false;
+    };
+    match sub {
+        "fetch" | "push" | "pull" | "clone" | "ls-remote" => true,
+        "lfs" => matches!(args.get(i + 1).copied(), Some("pull" | "fetch" | "push")),
+        "remote" => matches!(args.get(i + 1).copied(), Some("update")),
+        _ => false,
+    }
+}
+
 struct AuthFailure {
     host: String,
     protocol: String,
     method: &'static str,
+    repo_path: Option<String>,
     message: String,
 }
 
@@ -446,6 +751,7 @@ impl AuthFailure {
             host: self.host,
             protocol: self.protocol,
             method: self.method.into(),
+            repo_path: self.repo_path,
             message: self.message,
         }
     }
@@ -470,7 +776,7 @@ fn detect_auth_failure(stderr: &str) -> Option<AuthFailure> {
     if !ssh_failure && !http_failure {
         return None;
     }
-    let (detected_protocol, host) = extract_remote_host(stderr);
+    let (detected_protocol, host, repo_path) = extract_remote_target(stderr);
     let method = if ssh_failure { "ssh" } else { "https" };
     let protocol = if method == "ssh" { "ssh".to_string() } else { detected_protocol };
     let message = if method == "ssh" {
@@ -482,19 +788,23 @@ fn detect_auth_failure(stderr: &str) -> Option<AuthFailure> {
         host,
         protocol,
         method,
+        repo_path,
         message,
     })
 }
 
-fn extract_remote_host(text: &str) -> (String, String) {
+fn extract_remote_target(text: &str) -> (String, String, Option<String>) {
     let lower = text.to_ascii_lowercase();
     for scheme in ["https://", "http://", "ssh://"] {
         if let Some(idx) = lower.find(scheme) {
             let rest = &text[idx + scheme.len()..];
-            let authority = rest
-                .split(|c: char| matches!(c, '/' | '\'' | '"' | ')' | '>' | ']') || c.is_whitespace())
+            let full_token = rest
+                .split(|c: char| matches!(c, '\'' | '"' | ')' | '>' | ']') || c.is_whitespace())
                 .next()
                 .unwrap_or("");
+            let (authority, raw_path) = full_token
+                .split_once('/')
+                .map_or((full_token, None), |(a, p)| (a, normalize_cred_path(Some(p))));
             let host_port = authority.rsplit('@').next().unwrap_or(authority);
             let host = host_port
                 .split(':')
@@ -504,7 +814,7 @@ fn extract_remote_host(text: &str) -> (String, String) {
                 .trim_end_matches('.')
                 .to_ascii_lowercase();
             if !host.is_empty() {
-                return (scheme.trim_end_matches("://").to_string(), host);
+                return (scheme.trim_end_matches("://").to_string(), host, raw_path);
             }
         }
     }
@@ -518,10 +828,22 @@ fn extract_remote_host(text: &str) -> (String, String) {
             .trim()
             .to_ascii_lowercase();
         if host.contains('.') && !host.contains('@') {
-            return ("ssh".into(), host);
+            let mut repo_path = None;
+            let after_host = &rest[host.len()..];
+            if let Some(after_colon) = after_host.strip_prefix(':') {
+                if !after_colon.starts_with(char::is_whitespace) {
+                    let candidate = after_colon
+                        .split(|c: char| matches!(c, '\'' | '"' | ')' | '>' | ']') || c.is_whitespace())
+                        .next()
+                        .unwrap_or("")
+                        .trim_end_matches(':');
+                    repo_path = normalize_cred_path(Some(candidate));
+                }
+            }
+            return ("ssh".into(), host, repo_path);
         }
     }
-    ("https".into(), "remote".into())
+    ("https".into(), "remote".into(), None)
 }
 
 pub fn normalize_path_key(path: &Path) -> String {
@@ -687,12 +1009,14 @@ mod tests {
         .expect("auth failed");
         assert_eq!(err.host, "gitlab.com");
         assert_eq!(err.method, "https");
+        assert_eq!(err.repo_path.as_deref(), Some("team/app.git"));
 
         let err = detect_auth_failure(
             "fatal: unable to access 'https://alice:***@example.com/org/repo.git/': The requested URL returned error: 401",
         )
         .expect("401 challenge");
         assert_eq!(err.host, "example.com");
+        assert_eq!(err.repo_path.as_deref(), Some("org/repo.git"));
     }
 
     #[test]
@@ -701,6 +1025,7 @@ mod tests {
             .expect("ssh challenge");
         assert_eq!(err.host, "github.com");
         assert_eq!(err.method, "ssh");
+        assert_eq!(err.repo_path, None);
         assert!(err.message.contains("SSH"));
     }
 
@@ -719,13 +1044,16 @@ mod tests {
         runner.set_credential(StoredCredential {
             protocol: "https".into(),
             host: "github.com".into(),
+            path: None,
             username: "alice".into(),
             password: "secret".into(),
         });
         let cmd = runner.build_command(None, &["fetch", "origin"]);
         let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         assert!(args.iter().any(|a| a == "credential.helper="));
-        assert!(args.iter().any(|a| a.contains("REBASED_GIT_CRED_HOST")));
+        assert!(args
+            .iter()
+            .any(|a| a.starts_with("credential.helper=!f()") && a.contains("REBASED_GIT_CRED_HOST")));
         assert_eq!(args.last().map(String::as_str), Some("origin"));
         let envs: Vec<(String, String)> = cmd
             .get_envs()
@@ -735,10 +1063,72 @@ mod tests {
         assert!(envs.iter().any(|(k, v)| k == "REBASED_GIT_CRED_USERNAME" && v == "alice"));
         assert!(envs.iter().any(|(k, v)| k == "REBASED_GIT_CRED_PASSWORD" && v == "secret"));
 
+        // Local commands and untrusted reads must never receive credentials.
+        assert!(!runner
+            .build_command(None, &["status", "--porcelain"])
+            .get_args()
+            .any(|a| a == "credential.helper="));
+        assert!(!runner
+            .build_command(None, &["credential.helper=", "fetch", "origin"])
+            .get_args()
+            .any(|a| a.to_string_lossy().contains("REBASED_GIT_CRED_HOST")));
+
         runner.clear_credential();
         assert!(!runner
             .build_command(None, &["fetch", "origin"])
             .get_args()
             .any(|a| a == "credential.helper="));
+    }
+
+    #[test]
+    fn redacts_stored_credential_debug_and_isolates_repos() {
+        let cred_a = StoredCredential {
+            protocol: "https".into(),
+            host: "github.com".into(),
+            path: Some("org/repo-a.git".into()),
+            username: "alice".into(),
+            password: "super-secret-token".into(),
+        };
+        let dbg = format!("{cred_a:?}");
+        assert!(!dbg.contains("super-secret-token"));
+        assert!(dbg.contains("<redacted>"));
+
+        let cred_b = StoredCredential {
+            protocol: "https".into(),
+            host: "github.com".into(),
+            path: Some("org/repo-b.git".into()),
+            username: "bob".into(),
+            password: "bob-secret-token".into(),
+        };
+        let runner = GitRunner::new();
+        let dir_a = Path::new("/tmp/repo-a");
+        let dir_b = Path::new("/tmp/repo-b");
+        runner.set_repo_credential(dir_a, cred_a);
+        runner.set_repo_credential(dir_b, cred_b);
+
+        let cmd_a = runner.build_command(Some(dir_a), &["push", "origin", "main"]);
+        let args_a: Vec<String> = cmd_a.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert!(args_a.iter().any(|a| a == "credential.https://github.com.useHttpPath=true"));
+        let envs_a: Vec<(String, String)> = cmd_a
+            .get_envs()
+            .filter_map(|(k, v)| v.map(|v| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())))
+            .collect();
+        assert!(envs_a.iter().any(|(k, v)| k == "REBASED_GIT_CRED_USERNAME" && v == "alice"));
+        assert!(envs_a.iter().any(|(k, v)| k == "REBASED_GIT_CRED_PATH" && v == "org/repo-a.git"));
+
+        let cmd_b = runner.build_command(Some(dir_b), &["fetch", "origin"]);
+        let envs_b: Vec<(String, String)> = cmd_b
+            .get_envs()
+            .filter_map(|(k, v)| v.map(|v| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())))
+            .collect();
+        assert!(envs_b.iter().any(|(k, v)| k == "REBASED_GIT_CRED_USERNAME" && v == "bob"));
+
+        assert!(is_network_git_command(&["--no-optional-locks", "fetch", "origin"]));
+        assert!(is_network_git_command(&["lfs", "pull"]));
+        assert!(!is_network_git_command(&["lfs", "version"]));
+        assert!(!is_network_git_command(&["stash", "push"]));
+
+        assert!(validate_credential_field("ok-user", "user").is_ok());
+        assert!(validate_credential_field("bad\npassword=x", "user").is_err());
     }
 }

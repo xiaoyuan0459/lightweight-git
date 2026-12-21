@@ -2,13 +2,16 @@ import { markRaw } from "vue";
 import { api, pickFolder } from "../api/tauri";
 import type { CommitMode, GitOpResult, ViewStateRecord } from "../api/types";
 import {
-  appendCappedCommits, computeStatusSignature, MAX_LOADED_LOG_COMMITS,
+  appendCappedCommits, computeStatusSignature, MAX_LOADED_LOG_COMMITS, LOG_ROW_HEIGHT,
   resolveDraftOnStatusRefresh, resolveInitialRepoId, shouldFlushDraftBeforeBranchChange,
 } from "../utils/workspaceState";
 import { applyTheme, isStaleError, setError, state } from "./state";
+import { normalizeLocale, setLocale } from "../i18n/index";
+import { accountsState, loadAccountProfiles, loadRepoCredentialState } from "./accounts";
 import { openConflictTab } from "./tabs";
 
-let focusSeq = 0, logSeq = 0, detailSeq = 0, compareSeq = 0;
+let focusSeq = 0, logSeq = 0, detailSeq = 0, compareSeq = 0, statusSeq = 0;
+let focusQueue = Promise.resolve();
 let unlistenStale: (() => void) | null = null;
 let draftTimer: ReturnType<typeof setTimeout> | null = null;
 let activeDraftBranch: string | null = null;
@@ -27,12 +30,22 @@ export async function handleGitOpResult(res: GitOpResult) {
 }
 
 export async function initializeWorkspace() {
-  if (!state.tauriAvailable) { applyTheme(state.settings.theme); return; }
+  if (!state.tauriAvailable) {
+    applyTheme(state.settings.theme);
+    setLocale(state.settings.locale);
+    return;
+  }
   state.loadingWorkspace = true;
   try {
     const res = await api.openWorkspace();
-    Object.assign(state, { repositories: res.repositories, settings: res.settings, diagnostics: res.diagnostics });
+    const normalizedLocale = normalizeLocale(res.settings?.locale);
+    Object.assign(state, {
+      repositories: res.repositories,
+      settings: { ...res.settings, locale: normalizedLocale },
+      diagnostics: res.diagnostics,
+    });
     applyTheme(state.settings.theme);
+    setLocale(normalizedLocale);
     unlistenStale?.();
     unlistenStale = await api.onRepoSummaryStale(({ worktreeId }) => {
       if (worktreeId === state.activeWorktreeId) state.staleActiveSummary = true;
@@ -61,8 +74,12 @@ export async function focusRepository(worktreeId: string) {
   state.staleActiveSummary = false;
   try {
     await persistCurrentViewState();
-    const res = await api.focusRepo(worktreeId);
     if (seq !== focusSeq) return;
+    // Keep the backend focus in the same order as user selections.
+    const focus = focusQueue.then(() => seq === focusSeq ? api.focusRepo(worktreeId) : null);
+    focusQueue = focus.then(() => {}, () => {});
+    const res = await focus;
+    if (!res || seq !== focusSeq) return;
     const vs = res.viewState;
     const restoredFiles: Record<string, boolean> = {};
     const restoredHunks: Record<string, string[]> = {};
@@ -70,16 +87,17 @@ export async function focusRepository(worktreeId: string) {
       if (hunks.length === 0) restoredFiles[p] = true; else restoredHunks[p] = hunks;
     }
     if (vs.commitModeOverride) state.commitModeOverrides[worktreeId] = vs.commitModeOverride;
-    const savedScrollTop = vs.logScrollTop ?? 0;
     activeDraftBranch = res.draft?.branchName ?? res.record.snapshot?.branchHead ?? null;
     draftDirty = false;
     Object.assign(state, {
       activeWorktreeId: worktreeId, activeIdentity: res.identity, viewGen: res.viewGen, viewMode: "single",
       centerTabs: [], activeCenterTabId: "log", logCommits: [], logQueryId: null, logHasMore: false, logCapped: false,
-      commitDetail: null, status: null, expandedUntrackedDirs: {}, comparison: null, selectedCommitOids: [],
+      commitDetail: null, commitDetailLoading: false, status: null, expandedUntrackedDirs: {}, comparison: null, selectedCommitOids: [],
+      selectedChangePath: null, selectedChangeSection: "changes", branches: [], stashes: [], shelves: [], tags: [], changelists: [],
+      modal: { kind: "none" }, operationLogs: [],
       newCommitsAvailable: false, commitMessageHistory: [], cherryPickedOids: {}, repoCapabilities: null, worktrees: [],
-      logFilter: { text: vs.filterText ?? null, branch: vs.filterBranch ?? null, author: vs.filterAuthor ?? null, path: vs.filterPath ?? null, since: null, until: null, matchCase: vs.filterMatchCase ?? false, useRegex: vs.filterUseRegex ?? false },
-      selectedCommitOid: vs.selectedCommitOid ?? null, logScrollTop: savedScrollTop,
+      logFilter: { text: vs.filterText ?? null, branch: vs.filterBranch ?? null, author: vs.filterAuthor ?? null, path: vs.filterPath ?? null, since: vs.filterSince ?? null, until: vs.filterUntil ?? null, matchCase: vs.filterMatchCase ?? false, useRegex: vs.filterUseRegex ?? false },
+      selectedCommitOid: vs.selectedCommitOid ?? null, selectedParentIndex: vs.selectedParentIndex ?? 0, logScrollTop: vs.logScrollTop ?? 0,
       paneLeftPct: vs.paneLeftPct ?? 20, paneRightPct: vs.paneRightPct ?? 23,
       checkedFiles: restoredFiles, checkedHunks: restoredHunks, checkedLines: vs.checkedLines ? structuredClone(vs.checkedLines) : {},
       commitMessage: res.draft?.message ?? "", amendMode: res.draft?.amend ?? false, savedNonAmendDraft: null,
@@ -90,30 +108,20 @@ export async function focusRepository(worktreeId: string) {
       state.modal = { kind: "recovery", recoveries: checked };
     }
     const gen = state.viewGen;
-    await Promise.all([refreshActiveStatusAndBranches(gen), reloadLog(gen), loadOperationLogs()]);
+    await Promise.all([refreshActiveStatusAndBranches(gen), reloadLog(gen, vs), loadOperationLogs()]);
     if (seq !== focusSeq) return;
-    while (
-      seq === focusSeq &&
-      state.viewGen === gen &&
-      state.logHasMore &&
-      !state.logCapped &&
-      savedScrollTop > 0 &&
-      state.logCommits.length * 26 < savedScrollTop + 600
-    ) {
-      const prevLen = state.logCommits.length;
-      await loadMoreLog();
-      if (state.logCommits.length <= prevLen) break;
-    }
-    if (savedScrollTop > 0 && seq === focusSeq && state.viewGen === gen) {
-      state.logScrollTop = savedScrollTop;
-      state.logScrollRestoreTick += 1;
-    }
     const hasChecks = Object.keys(restoredFiles).length > 0 || Object.keys(restoredHunks).length > 0 || Object.keys(state.checkedLines).length > 0;
     if (vs.checkedFingerprint && hasChecks && state.status && computeStatusSignature(state.status) !== vs.checkedFingerprint) {
       state.bannerNotice = "工作区文件自上次查看后已变化，请复核勾选范围";
     }
-    state.repositories = await api.listRepositories();
-    state.diagnostics = await api.getDiagnostics();
+    const [repos, diagnostics] = await Promise.all([api.listRepositories(), api.getDiagnostics()]);
+    if (seq !== focusSeq || gen !== state.viewGen) return;
+    state.repositories = repos;
+    state.diagnostics = diagnostics;
+    if (seq === focusSeq && state.tauriAvailable) {
+      void loadRepoCredentialState(worktreeId);
+      if (!accountsState.profilesLoaded) void loadAccountProfiles();
+    }
   } catch (err) { if (seq === focusSeq) setError(err); }
 }
 
@@ -126,25 +134,29 @@ export async function refreshActiveRepo() {
   const newHead = state.status?.branchOid ?? null;
   if (state.logScrollTop > 80 && prevHead && newHead && prevHead !== newHead) state.newCommitsAvailable = true;
   else await reloadLog(gen);
-  await loadOperationLogs();
-  state.repositories = await api.listRepositories();
-  state.diagnostics = await api.getDiagnostics();
+  if (state.viewGen !== gen) return;
+  const [repos, diagnostics] = await Promise.all([api.listRepositories(), api.getDiagnostics(), loadOperationLogs()]);
+  if (state.viewGen !== gen) return;
+  state.repositories = repos;
+  state.diagnostics = diagnostics;
 }
 
 export async function refreshActiveStatusAndBranches(expectedGen: number) {
   const wtId = state.activeWorktreeId;
   if (!wtId) return;
+  const read = ++statusSeq;
+  const current = () => read === statusSeq && state.viewGen === expectedGen && state.activeWorktreeId === wtId;
   const [status, branches, stashes, shelves, changelists, tags] = await Promise.all([
     api.readStatus(wtId, expectedGen, state.includeIgnored), api.listBranches(wtId), api.listStashes(wtId),
     api.listShelves(wtId), api.listChangelists(wtId), api.listTags(wtId),
   ]);
-  if (state.viewGen !== expectedGen || state.activeWorktreeId !== wtId) return;
+  if (!current()) return;
   const prevBranch = activeDraftBranch ?? state.status?.branchHead ?? null;
   if (shouldFlushDraftBeforeBranchChange(prevBranch, status.branchHead, draftDirty)) {
     if (draftTimer) { clearTimeout(draftTimer); draftTimer = null; }
     draftDirty = false;
     try { await api.saveDraft(wtId, prevBranch!, state.commitMessage, state.amendMode); } catch { /* best-effort */ }
-    if (state.viewGen !== expectedGen || state.activeWorktreeId !== wtId) return;
+    if (!current()) return;
   }
   activeDraftBranch = status.branchHead;
   Object.assign(state, {
@@ -152,7 +164,7 @@ export async function refreshActiveStatusAndBranches(expectedGen: number) {
     shelves: markRaw(shelves), changelists, tags: markRaw(tags), lastRefreshLabel: new Date().toLocaleTimeString(), staleActiveSummary: false,
   });
   const draft = await api.loadDraft(wtId, status.branchHead);
-  if (state.viewGen === expectedGen && state.activeWorktreeId === wtId && activeDraftBranch === status.branchHead) {
+  if (current() && activeDraftBranch === status.branchHead) {
     const resolved = resolveDraftOnStatusRefresh({
       prevBranch,
       nextBranch: status.branchHead,
@@ -168,7 +180,7 @@ export async function refreshActiveStatusAndBranches(expectedGen: number) {
     if (resolved.clearSavedNonAmend) state.savedNonAmendDraft = null;
     draftDirty = resolved.nextDraftDirty;
   }
-  void api.inspectRepoCapabilities(wtId).then((caps) => { if (state.viewGen === expectedGen && state.activeWorktreeId === wtId) state.repoCapabilities = markRaw(caps); }).catch(() => {});
+  void api.inspectRepoCapabilities(wtId).then((caps) => { if (current()) state.repoCapabilities = markRaw(caps); }).catch(() => {});
   if (state.settings.highlightCherryPicked) void refreshCherryPickedHighlights();
 }
 
@@ -180,20 +192,46 @@ export async function expandUntrackedDirectory(dirPrefix: string) {
   if (state.viewGen === gen && state.activeWorktreeId === wtId) state.expandedUntrackedDirs[dirPrefix] = markRaw(files);
 }
 
-export async function reloadLog(expectedGen = state.viewGen) {
+export async function reloadLog(expectedGen = state.viewGen, restore?: ViewStateRecord) {
   const wtId = state.activeWorktreeId;
   if (!wtId) return;
   const seq = ++logSeq;
+  const previousSelection = detailSeq;
+  const targetOid = restore?.selectedCommitOid ?? state.selectedCommitOid;
+  const parent = restore?.selectedParentIndex ?? state.selectedParentIndex;
+  const targetRow = restore?.selectedCommitRow ?? state.logCommits.findIndex(c => c.oid === targetOid);
+  const scroll = restore?.logScrollTop ?? state.logScrollTop;
+  const visibleRows = scroll > 0 ? Math.ceil((scroll + 600) / LOG_ROW_HEIGHT) : 0;
+  const current = () => seq === logSeq && expectedGen === state.viewGen && state.activeWorktreeId === wtId;
   state.logLoading = true;
   try {
-    const chunk = await api.readLog(wtId, state.logFilter, expectedGen, state.settings.logPageSize);
-    if (seq !== logSeq || chunk.viewGen !== state.viewGen || state.activeWorktreeId !== wtId) return;
-    const page = appendCappedCommits([], chunk.commits, chunk.hasMore, MAX_LOADED_LOG_COMMITS);
-    Object.assign(state, { logCommits: markRaw(page.commits), logQueryId: chunk.queryId, logHasMore: page.hasMore, logCapped: page.capped, logTotalEmitted: chunk.totalEmitted });
-    if (chunk.commits.length > 0) await selectCommit((chunk.commits.find((c) => c.oid === state.selectedCommitOid) ?? chunk.commits[0]).oid, 0);
-    else { state.selectedCommitOid = null; state.commitDetail = null; }
-  } catch (err) { if (seq === logSeq && !isStaleError(err)) setError(err); }
-  finally { if (seq === logSeq && state.viewGen === expectedGen) state.logLoading = false; }
+    let chunk = await api.readLog(wtId, state.logFilter, expectedGen, state.settings.logPageSize);
+    if (!current() || chunk.viewGen !== expectedGen) return;
+    const queryId = chunk.queryId;
+    let page = appendCappedCommits([], chunk.commits, chunk.hasMore, MAX_LOADED_LOG_COMMITS);
+    while (page.hasMore && page.commits.length < Math.max(visibleRows, targetRow + 1)) {
+      chunk = await api.readLogNextPage(queryId, expectedGen, state.settings.logPageSize);
+      if (!current() || chunk.viewGen !== expectedGen || chunk.queryId !== queryId) return;
+      if (!chunk.commits.length) break;
+      page = appendCappedCommits(page.commits, chunk.commits, chunk.hasMore);
+    }
+    Object.assign(state, { logCommits: markRaw(page.commits), logQueryId: queryId, logHasMore: page.hasMore, logCapped: page.capped, logTotalEmitted: chunk.totalEmitted });
+    if (previousSelection !== detailSeq) return;
+    if (scroll > 0) {
+      state.logScrollTop = Math.min(scroll, Math.max(0, page.commits.length - 1) * LOG_ROW_HEIGHT);
+      state.logScrollRestoreTick += 1;
+    }
+    const saved = page.commits.find(c => c.oid === targetOid);
+    if (saved) await selectCommit(saved.oid, parent >= 0 && parent < saved.parents.length ? parent : 0);
+    else if (page.commits.length) {
+      if (targetOid && restore) state.bannerNotice = "上次选中的提交不在当前历史范围内，已定位到首条提交";
+      await selectCommit(page.commits[0].oid);
+    } else {
+      state.selectedCommitOid = null; state.selectedCommitOids = []; state.commitDetail = null;
+      state.comparison = null; state.selectedParentIndex = 0;
+    }
+  } catch (err) { if (current() && !isStaleError(err)) setError(err); }
+  finally { if (current()) state.logLoading = false; }
 }
 
 export async function loadMoreLog() {
@@ -219,6 +257,7 @@ export async function selectCommit(oid: string, parentIndex = 0, multiToggle = f
   const wtId = state.activeWorktreeId;
   if (!wtId) return;
   const gen = state.viewGen;
+  ++compareSeq;
   if (multiToggle) {
     const set = new Set(state.selectedCommitOids);
     if (set.has(oid)) set.delete(oid);
@@ -249,11 +288,19 @@ export async function compareSelectedCommits(baseRev: string, targetRev: string)
 
 export async function loadCommitMessageHistory() {
   if (!state.activeWorktreeId) return;
-  try { state.commitMessageHistory = await api.listCommitMessageHistory(state.activeWorktreeId); } catch { /* non-fatal */ }
+  const gen = state.viewGen;
+  try {
+    const history = await api.listCommitMessageHistory(state.activeWorktreeId);
+    if (gen === state.viewGen) state.commitMessageHistory = history;
+  } catch { /* non-fatal */ }
 }
 
 export async function loadOperationLogs() {
-  try { state.operationLogs = await api.listOperationLogs(state.activeWorktreeId ?? undefined, 100); } catch { /* non-fatal */ }
+  const wt = state.activeWorktreeId, gen = state.viewGen;
+  try {
+    const rows = await api.listOperationLogs(wt ?? undefined, 100);
+    if (wt === state.activeWorktreeId && gen === state.viewGen) state.operationLogs = rows;
+  } catch { /* non-fatal */ }
 }
 
 export async function switchCommitMode(mode: CommitMode, scope: "workspace" | "global") {
@@ -306,7 +353,10 @@ export async function persistCurrentViewState() {
   const checkedPaths: Record<string, string[]> = {};
   for (const [p, on] of Object.entries(state.checkedFiles)) if (on) checkedPaths[p] = [];
   for (const [p, h] of Object.entries(state.checkedHunks)) if (h.length > 0) checkedPaths[p] = h;
+  const row = state.logCommits.findIndex(c => c.oid === state.selectedCommitOid);
   const vs: ViewStateRecord = {
+    selectedParentIndex: state.selectedParentIndex, selectedCommitRow: row >= 0 ? row : null,
+    filterSince: state.logFilter.since, filterUntil: state.logFilter.until,
     activeTab: state.activeCenterTabId, selectedCommitOid: state.selectedCommitOid, logScrollTop: state.logScrollTop,
     filterText: state.logFilter.text, filterBranch: state.logFilter.branch, filterAuthor: state.logFilter.author,
     filterPath: state.logFilter.path, filterMatchCase: state.logFilter.matchCase, filterUseRegex: Boolean(state.logFilter.useRegex),

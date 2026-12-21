@@ -28,7 +28,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-`cargo test --workspace` 包含基于真实 Git 仓库的桌面 IPC 端到端测试（23 个场景），运行前需要 Node.js 与已安装的前端依赖。
+`cargo test --workspace` 包含基于临时 Git 仓库的桌面 IPC 端到端测试，运行前需要 Node.js 与已安装的前端依赖。Node 直接导入客户端 API，这条导入链中的相对路径需包含 `.ts` 扩展名。IPC 测试替换了 WebView 传输层，界面交互仍需单独验收。
 
 涉及多仓库内存表现时，可另外运行 [20 仓内存基准](docs/m0-windows-baseline.md)：
 

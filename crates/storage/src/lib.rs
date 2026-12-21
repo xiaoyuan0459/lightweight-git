@@ -64,6 +64,12 @@ pub struct RepositoryRecord {
 pub struct ViewStateRecord {
     pub active_tab: Option<String>,
     pub selected_commit_oid: Option<String>,
+    #[serde(default)]
+    pub selected_parent_index: usize,
+    #[serde(default)]
+    pub selected_commit_row: Option<usize>,
+    pub filter_since: Option<String>,
+    pub filter_until: Option<String>,
     pub log_scroll_top: f64,
     pub filter_text: Option<String>,
     pub filter_branch: Option<String>,
@@ -97,6 +103,9 @@ fn default_detail_layout() -> String {
 fn default_true() -> bool {
     true
 }
+fn default_locale() -> String {
+    "zh-CN".into()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -124,6 +133,8 @@ pub struct AppSettings {
     pub external_diff_tool: String,
     #[serde(default)]
     pub keybindings: BTreeMap<String, String>,
+    #[serde(default = "default_locale")]
+    pub locale: String,
 }
 
 impl Default for AppSettings {
@@ -143,6 +154,7 @@ impl Default for AppSettings {
             show_whitespace: false,
             external_diff_tool: String::new(),
             keybindings: BTreeMap::new(),
+            locale: default_locale(),
         }
     }
 }
@@ -210,6 +222,29 @@ pub struct OperationLogRecord {
     pub status: String,
     pub summary: String,
     pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountProfileRecord {
+    pub id: String,
+    pub label: String,
+    pub protocol: String,
+    pub host: String,
+    pub username: String,
+    pub path_scope: Option<String>,
+    pub auth_kind: String,
+    pub stored_in_os_manager: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoAccountBindingRecord {
+    pub worktree_id: String,
+    pub account_id: String,
+    pub updated_at: i64,
 }
 
 pub struct Storage {
@@ -454,13 +489,20 @@ impl Storage {
         Ok(())
     }
 
-    pub fn append_operation_log(&self, repo_id: &str, wt: &str, action: &str, status: &str, summary: &str) -> StorageResult<()> {
-        let safe = git_core::redact_secrets(summary);
+    pub fn append_operation_log(
+        &self,
+        repo_id: &str,
+        wt: &str,
+        action: &'static str,
+        status: &'static str,
+        _summary: &str,
+    ) -> StorageResult<()> {
+        // Free-form summaries may contain paths, branch names, account labels or transport errors.
         let conn = self.lock_conn();
         conn.prepare_cached(
-            "INSERT INTO operation_logs (repo_id, worktree_id, action, status, summary, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO operation_logs (repo_id, worktree_id, action, status, summary, created_at) VALUES (?1, ?2, ?3, ?4, '', ?5)",
         )?
-        .execute(params![repo_id, wt, action, status, safe, Utc::now().timestamp()])?;
+        .execute(params![repo_id, wt, action, status, Utc::now().timestamp()])?;
         let last_id = conn.last_insert_rowid();
         if last_id > MAX_OPERATION_LOGS && last_id % 100 == 0 {
             let _ = conn.execute(
@@ -472,8 +514,8 @@ impl Storage {
     }
 
     pub fn list_operation_logs(&self, wt: Option<&str>, limit: usize) -> StorageResult<Vec<OperationLogRecord>> {
-        query_vec(&self.lock_conn(), "SELECT id, repo_id, worktree_id, action, status, summary, created_at FROM operation_logs WHERE (?1 IS NULL OR worktree_id = ?1) ORDER BY id DESC LIMIT ?2", params![wt, limit.clamp(1, 500) as i64], |r| {
-            Ok(OperationLogRecord { id: r.get(0)?, repo_id: r.get(1)?, worktree_id: r.get(2)?, action: r.get(3)?, status: r.get(4)?, summary: r.get(5)?, created_at: r.get(6)? })
+        query_vec(&self.lock_conn(), "SELECT id, repo_id, worktree_id, action, status, created_at FROM operation_logs WHERE (?1 IS NULL OR worktree_id = ?1) ORDER BY id DESC LIMIT ?2", params![wt, limit.clamp(1, 500) as i64], |r| {
+            Ok(OperationLogRecord { id: r.get(0)?, repo_id: r.get(1)?, worktree_id: r.get(2)?, action: r.get(3)?, status: r.get(4)?, summary: String::new(), created_at: r.get(5)? })
         })
     }
 
@@ -723,6 +765,117 @@ impl Storage {
     pub fn save_settings(&self, settings: &AppSettings) -> StorageResult<()> {
         self.exec_cached("INSERT INTO app_settings (key, value_json) VALUES ('settings', ?1) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json", params![serde_json::to_string(settings)?])
     }
+
+    pub fn list_account_profiles(&self) -> StorageResult<Vec<AccountProfileRecord>> {
+        query_vec(
+            &self.lock_conn(),
+            "SELECT id, label, protocol, host, username, path_scope, auth_kind, stored_in_os_manager, created_at, updated_at FROM account_profiles ORDER BY updated_at DESC, label ASC",
+            [],
+            |r| {
+                Ok(AccountProfileRecord {
+                    id: r.get(0)?,
+                    label: r.get(1)?,
+                    protocol: r.get(2)?,
+                    host: r.get(3)?,
+                    username: r.get(4)?,
+                    path_scope: r.get(5)?,
+                    auth_kind: r.get(6)?,
+                    stored_in_os_manager: r.get::<_, i64>(7)? != 0,
+                    created_at: r.get(8)?,
+                    updated_at: r.get(9)?,
+                })
+            },
+        )
+    }
+
+    pub fn get_account_profile(&self, id: &str) -> StorageResult<Option<AccountProfileRecord>> {
+        query_opt(
+            &self.lock_conn(),
+            "SELECT id, label, protocol, host, username, path_scope, auth_kind, stored_in_os_manager, created_at, updated_at FROM account_profiles WHERE id = ?1",
+            params![id],
+            |r| {
+                Ok(AccountProfileRecord {
+                    id: r.get(0)?,
+                    label: r.get(1)?,
+                    protocol: r.get(2)?,
+                    host: r.get(3)?,
+                    username: r.get(4)?,
+                    path_scope: r.get(5)?,
+                    auth_kind: r.get(6)?,
+                    stored_in_os_manager: r.get::<_, i64>(7)? != 0,
+                    created_at: r.get(8)?,
+                    updated_at: r.get(9)?,
+                })
+            },
+        )
+    }
+
+    pub fn upsert_account_profile(&self, rec: &AccountProfileRecord) -> StorageResult<()> {
+        self.exec_cached(
+            "INSERT INTO account_profiles (id, label, protocol, host, username, path_scope, auth_kind, stored_in_os_manager, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT(id) DO UPDATE SET
+               label = excluded.label,
+               protocol = excluded.protocol,
+               host = excluded.host,
+               username = excluded.username,
+               path_scope = excluded.path_scope,
+               auth_kind = excluded.auth_kind,
+               stored_in_os_manager = excluded.stored_in_os_manager,
+               updated_at = excluded.updated_at",
+            params![
+                rec.id,
+                rec.label,
+                rec.protocol,
+                rec.host,
+                rec.username,
+                rec.path_scope,
+                rec.auth_kind,
+                i64::from(rec.stored_in_os_manager),
+                rec.created_at,
+                rec.updated_at,
+            ],
+        )
+    }
+
+    pub fn delete_account_profile(&self, id: &str) -> StorageResult<()> {
+        self.exec_cached("DELETE FROM account_profiles WHERE id = ?1", params![id])
+    }
+
+    pub fn get_repo_account_binding(&self, wt: &str) -> StorageResult<Option<String>> {
+        query_opt(
+            &self.lock_conn(),
+            "SELECT account_id FROM repo_account_bindings WHERE worktree_id = ?1",
+            params![wt],
+            |r| r.get(0),
+        )
+    }
+
+    pub fn list_repo_account_bindings(&self) -> StorageResult<Vec<RepoAccountBindingRecord>> {
+        query_vec(
+            &self.lock_conn(),
+            "SELECT worktree_id, account_id, updated_at FROM repo_account_bindings ORDER BY updated_at DESC",
+            [],
+            |r| {
+                Ok(RepoAccountBindingRecord {
+                    worktree_id: r.get(0)?,
+                    account_id: r.get(1)?,
+                    updated_at: r.get(2)?,
+                })
+            },
+        )
+    }
+
+    pub fn set_repo_account_binding(&self, wt: &str, account_id: Option<&str>) -> StorageResult<()> {
+        match account_id {
+            Some(aid) => self.exec_cached(
+                "INSERT INTO repo_account_bindings (worktree_id, account_id, updated_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(worktree_id) DO UPDATE SET account_id = excluded.account_id, updated_at = excluded.updated_at",
+                params![wt, aid, Utc::now().timestamp()],
+            ),
+            None => self.exec_cached("DELETE FROM repo_account_bindings WHERE worktree_id = ?1", params![wt]),
+        }
+    }
 }
 
 pub fn snapshot_from_status(
@@ -776,6 +929,8 @@ fn migrate(conn: &Connection) -> StorageResult<()> {
          CREATE TABLE IF NOT EXISTS shelves (id TEXT PRIMARY KEY, worktree_id TEXT NOT NULL, name TEXT NOT NULL, patch_text TEXT NOT NULL, untracked_json TEXT NOT NULL, file_paths_json TEXT NOT NULL, created_at INTEGER NOT NULL);
          CREATE TABLE IF NOT EXISTS changelists (id TEXT PRIMARY KEY, worktree_id TEXT NOT NULL, name TEXT NOT NULL, is_default INTEGER NOT NULL DEFAULT 0, files_json TEXT NOT NULL, updated_at INTEGER NOT NULL);
          CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value_json TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS account_profiles (id TEXT PRIMARY KEY, label TEXT NOT NULL, protocol TEXT NOT NULL DEFAULT 'https', host TEXT NOT NULL, username TEXT NOT NULL, path_scope TEXT, auth_kind TEXT NOT NULL DEFAULT 'fine_grained_pat', stored_in_os_manager INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS repo_account_bindings (worktree_id TEXT PRIMARY KEY, account_id TEXT NOT NULL, updated_at INTEGER NOT NULL, FOREIGN KEY (worktree_id) REFERENCES repositories(worktree_id) ON DELETE CASCADE ON UPDATE CASCADE, FOREIGN KEY (account_id) REFERENCES account_profiles(id) ON DELETE CASCADE);
          CREATE INDEX IF NOT EXISTS idx_recovery_wt_status ON recovery_records(worktree_id, status);
          CREATE INDEX IF NOT EXISTS idx_oplogs_wt_id ON operation_logs(worktree_id, id DESC);
          CREATE INDEX IF NOT EXISTS idx_msg_hist_wt_id ON commit_message_history(worktree_id, id DESC);

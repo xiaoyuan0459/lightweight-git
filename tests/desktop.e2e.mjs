@@ -312,19 +312,18 @@ await scenario("BatchCheckout rejects worktree dirtied after preflight snapshot"
   assert.equal(read("b"),"unsaved edit\n");
 });
 
-await scenario("BatchCommit preflight populates previewFiles and totalFiles", async ({id,git,write}) => {
+await scenario("BatchCommit discloses every path, including paths beyond the first twenty", async ({id,git,write}) => {
   write("b","changed in batch\n");
-  write("extra.txt","new batch file\n");
+  for(let i=0;i<21;i++) write(`extra-${i}.txt`,"new batch file\n");
   const plan = await api.planBatchCommit([{worktreeId:id,mode:"checkbox",message:"batch msg"}]);
   assert.equal(plan.batchPreflight.length,1);
   assert.equal(plan.batchPreflight[0].status,"ready");
-  assert.equal(plan.batchPreflight[0].totalFiles,2);
-  assert.ok(plan.batchPreflight[0].previewFiles.includes("b"));
-  assert.ok(plan.batchPreflight[0].previewFiles.includes("extra.txt"));
+  assert.equal(plan.batchPreflight[0].totalFiles,22);
 
   const done = await execute(plan);
   assert.equal(done.batchItems[0].status,"succeeded");
   assert.equal(git("log","-1","--format=%s"),"batch msg");
+  assert.deepEqual([...plan.batchPreflight[0].previewFiles].sort(),git("diff","--name-only","HEAD^","HEAD").split("\n").sort());
 });
 
 await scenario("interactive rebase supports reorder, reword, squash, and drop", async ({dir,id,git,write,read,head}) => {
@@ -357,6 +356,72 @@ await scenario("interactive rebase supports reorder, reword, squash, and drop", 
   assert.deepEqual(git("log","--format=%s",`${base}..HEAD`).split("\n"),["combined c1+c3","c2"]);
 });
 
+await scenario("mutable diffs are current even before watcher invalidation and untrusted previews do not write", async ({id,gen,git,write,commit})=>{
+  write("b","before\n");
+  const target={kind:"worktreeVsHead",path:"b"};
+  const first=await api.readDiff(id,target,gen);
+  write("b","after!\n");
+  const next=await api.readDiff(id,target,gen);
+  assert.notEqual(first.result.hunks[0].id,next.result.hunks[0].id);
+  await api.trustRepository(id,false);
+  const objects=git("count-objects","-v");
+  await assert.rejects(commit([whole("b")]),{code:"UNTRUSTED_REPO"});
+  assert.equal(git("count-objects","-v"),objects);
+});
+
+await scenario("reset counts every commit and exposes remaining history by plan", async ({dir,id,git,head}) => {
+  const base=head();
+  const stream=Array.from({length:310},(_,i)=>
+    `commit refs/heads/main\ncommitter Tester <test@example.invalid> ${1700000000+i} +0000\ndata 4\ntest\n`+
+    (i===0?`from ${base}\n`:"")+"\n").join("");
+  execFileSync("git",["fast-import","--quiet"],{cwd:dir,input:stream});
+  const plan=await api.previewReset(id,base);
+  const expected=git("rev-list",base+"..HEAD").split("\n");
+  assert.equal(expected.length,310);
+  assert.equal(plan.totalCommits,expected.length);
+  const page=await api.readResetPage(id,plan.planId,plan.commitsToMove.length);
+  assert.deepEqual([...plan.commitsToMove,...page].map(c=>c.oid),expected);
+  await assert.rejects(api.readResetPage(id,"unknown",0),{code:"PLAN_NOT_FOUND"});
+  const bare = dir + "-remote.git";
+  git("init","--bare",bare);
+  git("remote","add","origin",pathToFileURL(bare).href);
+  const push=await api.planPush({worktreeId:id,remote:"origin",localBranch:"main",setUpstream:true});
+  assert.equal(push.pushPreview.outgoingCount,311);
+  assert.equal(push.pushPreview.outgoingCommits.length,20);
+  git("remote","set-url","--push","origin",pathToFileURL(dir+"-different.git").href);
+  await assert.rejects(execute(push),{code:"STALE_PLAN"});
+});
+
+await scenario("external resolution invalidates both taking a side and manual save", async ({id,git,write,read}) => {
+  git("switch","-c","side");
+  write("b","side\n"); git("commit","-am","side change");
+  git("switch","main");
+  write("b","main\n"); git("commit","-am","main change");
+  assert.equal((await api.mergeRef(id,"side")).status,"conflict");
+  const old=await api.readConflictSides(id,"b");
+  write("b","resolved externally\n");git("add","b");
+  for(const action of [{kind:"acceptOurs"},{kind:"acceptTheirs"},{kind:"saveContent",content:"stale"}]){
+    await assert.rejects(api.resolveConflict(id,"b",action,old.version),{code:"STALE_PLAN"});
+    assert.equal(read("b"),"resolved externally\n");
+    assert.equal(git("show",":b"),"resolved externally");
+  }
+});
+
+await scenario("modify/delete requires a current conflict before accepting deletion",async ({id,git,write,read,dir})=>{
+  git("switch","-c","side");git("rm","b");git("commit","-m","side removed b");
+  git("switch","main");write("b","main\n");git("commit","-am","main change");
+  assert.equal((await api.mergeRef(id,"side")).status,"conflict");
+  const old=await api.readConflictSides(id,"b");
+  assert.equal(old.theirsContent,null);
+  write("b","local edit\n");
+  await assert.rejects(api.resolveConflict(id,"b",{kind:"acceptTheirs"},old.version),{code:"STALE_PLAN"});
+  assert.equal(read("b"),"local edit\n");
+  const current=await api.readConflictSides(id,"b");
+  await api.resolveConflict(id,"b",{kind:"acceptTheirs"},current.version);
+  assert.equal(fs.existsSync(path.join(dir,"b")),false);
+  assert.equal(git("diff","--cached","--name-status"),"D\tb");
+});
+
 await scenario("three-way merge conflict resolves cleanly and second conflict aborts", async ({id,git,write,read}) => {
   git("checkout","-b","side");
   write("b","from-side\n");
@@ -375,7 +440,7 @@ await scenario("three-way merge conflict resolves cleanly and second conflict ab
   assert.equal(sides.oursContent?.trim(),"from-main");
   assert.equal(sides.theirsContent?.trim(),"from-side");
 
-  await api.resolveConflict(id,"b",{kind:"saveContent",content:"merged-both\n"});
+  await api.resolveConflict(id,"b",{kind:"saveContent",content:"merged-both\n"},sides.version);
   const cont = await api.continueOngoingOp(id);
   assert.equal(cont.status,"succeeded");
   assert.equal(cont.ongoingOp,"none");
@@ -622,6 +687,59 @@ await scenario("shelving only an untracked child leaves the directory's other co
   assert.equal(read("b/child"),"selected child\n");
   assert.equal(read("b/ignored-local.txt"),"ignored sibling\n");
   assert.equal(git("diff","--cached","--name-status"),"D\tb");
+});
+
+await scenario("nested GitLab projects are detected locally and stale or untrusted requests stop before HTTP", async ({id,git}) => {
+  git("remote","add","origin","git@gitlab.com:example/team/fixture.git");
+  const status=await api.getForkWorkflowStatus(id);
+  assert.equal(status.targetRepo.host,"gitlab.com");
+  assert.equal(status.targetRepo.owner,"example/team");
+  assert.equal(status.targetRepo.repo,"fixture");
+  const input={title:"test: scope",body:"offline",head:"topic",base:"main",draft:true};
+  await assert.rejects(api.createGitLabMergeRequest(id,"gitlab.com/other/project",input),{code:"STALE_PLAN"});
+  await api.trustRepository(id,false);
+  await assert.rejects(api.listGitLabMergeRequests(id,"open",2),{code:"UNTRUSTED_REPO"});
+});
+
+await scenario("diagnostic preview and issue fields omit repository data, IPC inputs and error text", async ({id,dir,write,head})=>{
+  const marker = "sensitive-fixture-394";
+  const name = marker + ".txt";
+  write(name, marker + "@example.invalid");
+  await api.saveDraft(id,"main",marker,false);
+  await api.createBranch(id,marker,null,false);
+  await assert.rejects(api.createBranch(id,marker,null,false));
+  await api.recordUiFault("promise");
+  await assert.rejects(api.recordUiFault(marker));
+  const report=await api.feedbackReport();
+  assert.ok(report.log.includes("create_branch COMMAND_FAILED"));
+  assert.ok(report.log.includes("frontend UNHANDLED_REJECTION"));
+  assert.ok(report.count>0 && report.count<=512);
+  const base=new URL(report.issueUrl);
+  const attached=new URL(report.issueWithLogUrl);
+  for(const url of [base,attached]){
+    assert.equal(url.origin+url.pathname,"https://github.com/xiaoyuan0459/lightweight-git/issues/new");
+    assert.equal(url.searchParams.get("template"),"bug_report.yml");
+    assert.ok(url.searchParams.get("version"));
+    assert.ok(url.searchParams.get("os"));
+    assert.ok(url.href.length<=1900);
+  }
+  assert.equal(base.searchParams.get("logs"),report.environment);
+  assert.ok(attached.searchParams.get("logs").includes("UNHANDLED_REJECTION"));
+  const text=[JSON.stringify(report),attached.searchParams.get("logs")].join(" ");
+  for(const secret of [marker,id,path.basename(dir),head(),"tester@example.invalid"]){
+    assert.ok(!text.includes(secret),"private data reached the report");
+  }
+  await api.recordUiFault("vue");
+  const frozen=await api.feedbackReport(report.through);
+  assert.equal(frozen.count,report.count);
+  assert.ok(!frozen.log.includes("frontend VUE_ERROR"));
+  const folder=path.join(root,"diagnostics");
+  assert.equal(fs.existsSync(folder),false);
+  const filename=await api.saveFeedbackLog(report.through);
+  assert.match(filename,/^Rebased-Lite-diagnostics-\d+\.txt$/);
+  const saved=fs.readFileSync(path.join(folder,filename),"utf8");
+  assert.ok(saved.includes("frontend UNHANDLED_REJECTION"));
+  assert.ok(!saved.includes("frontend VUE_ERROR") && !saved.includes(marker) && !saved.includes(id));
 });
 
 io.close();

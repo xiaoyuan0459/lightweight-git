@@ -3,18 +3,27 @@ import { computed, ref, watch } from "vue";
 import { api } from "../api/tauri";
 import type { GpgConfig } from "../api/types";
 import { formatCombo, SHORTCUT_DEFINITIONS } from "../composables/useShortcuts";
-import { applyTheme, effectiveCommitMode, extractMessage, refreshCherryPickedHighlights, state, switchCommitMode } from "../stores/appStore";
+import { applyTheme, effectiveCommitMode, extractMessage, refreshCherryPickedHighlights, setLocale, state, switchCommitMode, t } from "../stores/appStore";
+import AccountCredentialsSection from "./AccountCredentialsSection.vue";
 import Icons from "./Icons.vue";
 import UiDialog from "./ui/UiDialog.vue";
 import UiTooltip from "./ui/UiTooltip.vue";
 
-type SectionKey = "git" | "log" | "signing" | "appearance" | "shortcuts" | "storage";
-const SECTIONS: Array<[SectionKey, string]> = [
-  ["git", "版本控制 → Git"], ["log", "版本控制 → 日志"], ["signing", "签名与外部工具"],
-  ["appearance", "外观"], ["shortcuts", "快捷键"], ["storage", "存储与缓存"],
-];
+type SectionKey = "git" | "log" | "signing" | "accounts" | "appearance" | "shortcuts" | "storage";
+const sections = computed<Array<[SectionKey, string]>>(() => [
+  ["git", t("settings.section.git")],
+  ["log", t("settings.section.log")],
+  ["signing", t("settings.section.signing")],
+  ["accounts", t("settings.section.accounts")],
+  ["appearance", t("settings.section.appearance")],
+  ["shortcuts", t("settings.section.shortcuts")],
+  ["storage", t("settings.section.storage")],
+]);
 
-const activeSection = ref<SectionKey>("git");
+const activeSection = ref<SectionKey>(state.modal.settingsSection ?? "git");
+watch(() => state.modal.settingsSection, (sec) => {
+  if (sec) activeSection.value = sec;
+});
 const capturingId = ref<string | null>(null);
 const gpgCfg = ref<GpgConfig | null>(null);
 const gpgLoading = ref(false);
@@ -49,7 +58,13 @@ const close = () => { state.modal = { kind: "none" }; };
 
 async function saveSettings() {
   applyTheme(state.settings.theme);
+  setLocale(state.settings.locale);
   if (state.tauriAvailable) await api.updateSettings(state.settings);
+}
+
+async function onLocaleChange() {
+  setLocale(state.settings.locale);
+  await saveSettings();
 }
 
 async function toggleCherryPickSetting() {
@@ -124,10 +139,10 @@ async function clearWorkspaceCaches() {
 </script>
 
 <template>
-  <UiDialog title="设置" :width="740" :height="500" no-body-padding :prevent-escape="Boolean(capturingId)" @close="close">
+  <UiDialog :title="t('settings.title')" :width="740" :height="500" no-body-padding :prevent-escape="Boolean(capturingId)" @close="close">
     <div class="settings-body">
       <nav class="settings-nav">
-        <button v-for="[key, label] in SECTIONS" :key="key" class="nav-btn" :class="{ active: activeSection === key }" @click="activeSection = key">
+        <button v-for="[key, label] in sections" :key="key" class="nav-btn" :class="{ active: activeSection === key }" @click="activeSection = key">
           {{ label }}
         </button>
       </nav>
@@ -211,10 +226,19 @@ async function clearWorkspaceCaches() {
           </template>
         </template>
 
+        <template v-else-if="activeSection === 'accounts'">
+          <AccountCredentialsSection />
+        </template>
+
         <template v-else-if="activeSection === 'appearance'">
-          <h4>界面主题</h4>
-          <label class="inline-check"><input v-model="state.settings.theme" type="radio" value="dark" @change="saveSettings" /><span>Islands Dark · 深色</span></label>
-          <label class="inline-check"><input v-model="state.settings.theme" type="radio" value="light" @change="saveSettings" /><span>Islands Light · 浅色</span></label>
+          <h4>{{ t("settings.appearance.themeTitle") }}</h4>
+          <label class="inline-check"><input v-model="state.settings.theme" type="radio" value="dark" @change="saveSettings" /><span>{{ t("settings.appearance.themeDark") }}</span></label>
+          <label class="inline-check"><input v-model="state.settings.theme" type="radio" value="light" @change="saveSettings" /><span>{{ t("settings.appearance.themeLight") }}</span></label>
+
+          <h4 class="section-gap">{{ t("settings.appearance.languageTitle") }}</h4>
+          <label class="inline-check"><input v-model="state.settings.locale" type="radio" value="zh-CN" @change="onLocaleChange" /><span>{{ t("settings.appearance.langZhCn") }}</span></label>
+          <label class="inline-check"><input v-model="state.settings.locale" type="radio" value="en-US" @change="onLocaleChange" /><span>{{ t("settings.appearance.langEnUs") }}</span></label>
+          <p class="muted" style="margin: 0; font-size: 11.5px; line-height: 1.5">{{ t("settings.appearance.languageHint") }}</p>
         </template>
 
         <template v-else-if="activeSection === 'shortcuts'">
@@ -263,7 +287,7 @@ async function clearWorkspaceCaches() {
     </div>
 
     <template #footer>
-      <button class="btn btn-primary" @click="close">完成</button>
+      <button class="btn btn-primary" @click="close">{{ t("common.done") }}</button>
     </template>
   </UiDialog>
 </template>
