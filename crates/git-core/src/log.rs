@@ -2,7 +2,7 @@ use crate::error::{GitError, GitResult};
 use crate::identity::{collect_commit_tips_fast, read_head_oid_fast, RepoIdentity};
 use crate::process::{short_oid, validate_ref_arg, CancelToken, GitRunner};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 
 pub const DEFAULT_LOG_PAGE_SIZE: usize = 200;
@@ -65,6 +65,14 @@ pub struct GraphRow {
     pub lane_count_after: usize,
     pub pass_through: Vec<GraphEdge>,
     pub merge_lines: Vec<GraphEdge>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogAuthor {
+    pub name: String,
+    pub email: String,
+    pub commit_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -449,7 +457,9 @@ impl GitLogSession {
         fn non_empty(o: &Option<String>) -> Option<&str> {
             o.as_deref().map(str::trim).filter(|s| !s.is_empty())
         }
-        if let Some(t) = non_empty(&self.filter.text).filter(|_| !self.exact_commit) {
+        let text_opt = non_empty(&self.filter.text).filter(|_| !self.exact_commit);
+        let author_opt = non_empty(&self.filter.author);
+        if text_opt.is_some() || author_opt.is_some() {
             args.push(
                 if self.filter.use_regex {
                     "--extended-regexp"
@@ -458,15 +468,18 @@ impl GitLogSession {
                 }
                 .into(),
             );
-            args.push(format!("--grep={t}"));
             if !self.filter.match_case {
                 args.push("-i".into());
             }
         }
-        if let Some(a) = non_empty(&self.filter.author) {
-            args.push(format!("--author={a}"));
-            if !self.filter.match_case {
-                args.push("-i".into());
+        if let Some(t) = text_opt {
+            args.push(format!("--grep={t}"));
+        }
+        if let Some(a) = author_opt {
+            if self.filter.use_regex {
+                args.push(format!("--author={}", escape_ere(a)));
+            } else {
+                args.push(format!("--author={a}"));
             }
         }
         if let Some(s) = non_empty(&self.filter.since) {
@@ -721,7 +734,7 @@ pub fn read_commit_detail(
     })
 }
 
-fn parse_diff_tree_z(bytes: &[u8]) -> Vec<AffectedFile> {
+pub(crate) fn parse_diff_tree_z(bytes: &[u8]) -> Vec<AffectedFile> {
     let toks: Vec<String> = bytes
         .split(|&b| b == 0)
         .filter(|s| !s.is_empty())
@@ -1103,4 +1116,67 @@ pub fn read_file_blame(
         }
     }
     Ok(lines)
+}
+
+fn escape_ere(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        if matches!(
+            ch,
+            '\\' | '.' | '^' | '$' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|'
+        ) {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+pub fn list_log_authors(runner: &GitRunner, id: &RepoIdentity, untrusted: bool, cancel: Option<&CancelToken>) -> GitResult<Vec<LogAuthor>> {
+    let out = match runner.run_read(
+        &id.worktree_root,
+        &["log", "--all", "--max-count=20000", "--format=%an%x1f%ae"],
+        untrusted,
+        cancel,
+    ) {
+        Ok(o) => o,
+        Err(GitError::CommandFailed { ref message, .. }) => {
+            let low = message.to_ascii_lowercase();
+            if low.contains("does not have any commits yet") || low.contains("bad default revision") {
+                return Ok(Vec::new());
+            }
+            return Err(GitError::CommandFailed {
+                command: "log".into(),
+                exit_code: None,
+                message: message.clone(),
+            });
+        }
+        Err(err) => return Err(err),
+    };
+
+    let mut counts: HashMap<(String, String), usize> = HashMap::new();
+    for raw in out.stdout_lossy().lines() {
+        let Some((raw_name, raw_email)) = raw.split_once('\x1f') else {
+            continue;
+        };
+        let name = raw_name.trim().to_string();
+        let email = raw_email.trim().to_string();
+        if name.is_empty() && email.is_empty() {
+            continue;
+        }
+        *counts.entry((name, email)).or_insert(0) += 1;
+    }
+
+    let mut authors: Vec<LogAuthor> = counts
+        .into_iter()
+        .map(|((name, email), commit_count)| LogAuthor { name, email, commit_count })
+        .collect();
+    authors.sort_by(|a, b| {
+        b.commit_count
+            .cmp(&a.commit_count)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.email.to_lowercase().cmp(&b.email.to_lowercase()))
+    });
+    authors.truncate(500);
+    Ok(authors)
 }

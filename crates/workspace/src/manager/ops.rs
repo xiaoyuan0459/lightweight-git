@@ -4,13 +4,18 @@ use git_core::commit::{
     stage_tracked_only, unstage_hunk, unstage_lines, unstage_paths, RecoveryDiagnosis, RecoveryRecord,
 };
 use git_core::config::{
-    apply_patch_text, build_remote_review_url, create_patch, read_gpg_config, write_gpg_config, GpgConfig, RemoteReviewUrl,
+    apply_patch_text, build_remote_review_url, create_patch, read_gpg_config, read_repo_user_identity, write_gpg_config,
+    write_repo_user_identity, GpgConfig, RemoteReviewUrl, RepoUserIdentityConfig, UpdateRepoUserIdentityInput,
 };
 use git_core::diff::{read_combined_diffs_batched, read_diff, DiffResult, DiffTarget};
+use git_core::hooks::{
+    delete_repo_hook, list_repo_hooks, read_repo_hook, set_repo_hook_enabled, set_repo_hooks_path, write_repo_hook, GitHookDetail,
+    GitHookSummary, RepoHooksOverview,
+};
 use git_core::log::{
-    compare_revisions, list_tree_at_revision, read_blob_at_revision, read_block_history, read_commit_detail, read_file_blame,
-    read_file_history, read_head_commit_summary, resolve_revision, BlameLine, BlobPreview, BlockHistoryQuery, CommitDetail, CommitRow,
-    GitLogSession, LogFilter, RevisionComparison, TreeEntry,
+    compare_revisions, list_log_authors, list_tree_at_revision, read_blob_at_revision, read_block_history, read_commit_detail,
+    read_file_blame, read_file_history, read_head_commit_summary, resolve_revision, BlameLine, BlobPreview, BlockHistoryQuery,
+    CommitDetail, CommitRow, GitLogSession, LogAuthor, LogFilter, RevisionComparison, TreeEntry,
 };
 use git_core::ops::{
     abort_ongoing_op, cherry_pick_commit, continue_ongoing_op, merge_ref, read_conflict_sides, rebase_onto, resolve_conflict,
@@ -23,7 +28,10 @@ use git_core::refs::{
 };
 use git_core::remote::{fetch_remote, FetchOutcome};
 use git_core::rewrite::{create_fixup_commit, find_cherry_picked_oids, reword_commit, uncommit_head, UncommitOutcome};
-use git_core::stash::{list_stashes, stash_apply, stash_clear, stash_drop, stash_pop, stash_save, StashApplyOutcome, StashEntry};
+use git_core::stash::{
+    list_stashes, read_stash_detail, stash_apply, stash_clear, stash_drop, stash_pop, stash_save, StashApplyOutcome, StashDetail,
+    StashEntry,
+};
 use git_core::status::{expand_untracked_dir, read_status_with_options, FileChangeEntry, RepoStatus};
 use git_core::worktree::{
     add_worktree, inspect_repo_capabilities, lfs_fetch, lfs_prune, lfs_pull, list_lfs_files, list_worktrees, prune_worktrees,
@@ -280,9 +288,23 @@ impl WorkspaceManager {
         .await
     }
 
+    pub async fn read_stash_detail(&self, wt: &str, rf: String) -> WorkspaceResult<StashDetail> {
+        self.run_read(wt, TaskPriority::Active, None, "Read stash detail", move |r, id, u, _| {
+            read_stash_detail(&r, &id, &rf, u)
+        })
+        .await
+    }
+
     pub async fn list_tags(&self, wt: &str) -> WorkspaceResult<Vec<TagInfo>> {
         self.run_read(wt, TaskPriority::Active, None, "List tags", |r, id, u, _| list_tags(&r, &id, u))
             .await
+    }
+
+    pub async fn list_log_authors(&self, wt: &str) -> WorkspaceResult<Vec<LogAuthor>> {
+        self.run_read(wt, TaskPriority::Active, None, "Log authors", |r, id, u, c| {
+            list_log_authors(&r, &id, u, Some(&c))
+        })
+        .await
     }
 
     pub async fn read_file_history(&self, wt: &str, path: String, limit: usize, vg: u64) -> WorkspaceResult<Vec<CommitRow>> {
@@ -405,6 +427,27 @@ impl WorkspaceManager {
     pub async fn read_gpg_config(&self, wt: &str) -> WorkspaceResult<GpgConfig> {
         self.run_read(wt, TaskPriority::Active, None, "Read GPG", |r, id, u, _| {
             read_gpg_config(&r, &id, u)
+        })
+        .await
+    }
+
+    pub async fn read_repo_user_identity(&self, wt: &str) -> WorkspaceResult<RepoUserIdentityConfig> {
+        self.run_read(wt, TaskPriority::Active, None, "Read user identity", |r, id, u, _| {
+            read_repo_user_identity(&r, &id, u)
+        })
+        .await
+    }
+
+    pub async fn list_repo_hooks(&self, wt: &str) -> WorkspaceResult<RepoHooksOverview> {
+        self.run_read(wt, TaskPriority::Active, None, "List hooks", |r, id, u, _| {
+            list_repo_hooks(&r, &id, u)
+        })
+        .await
+    }
+
+    pub async fn read_repo_hook(&self, wt: &str, name: String) -> WorkspaceResult<GitHookDetail> {
+        self.run_read(wt, TaskPriority::Active, None, "Read hook", move |r, id, u, _| {
+            read_repo_hook(&r, &id, &name, u)
         })
         .await
     }
@@ -789,6 +832,75 @@ impl WorkspaceManager {
             Some(("gpg_config", |_: &()| "updated".into())),
             "Write GPG",
             move |r, id, t| write_gpg_config(&r, &id, &cfg, t),
+        )
+        .await
+    }
+
+    pub async fn write_repo_user_identity(&self, wt: &str, input: UpdateRepoUserIdentityInput) -> WorkspaceResult<RepoUserIdentityConfig> {
+        self.run_write(
+            wt,
+            false,
+            Some(("repo_user_identity", |out: &RepoUserIdentityConfig| {
+                format!(
+                    "{} <{}>",
+                    out.local_name.as_deref().unwrap_or("(unset)"),
+                    out.local_email.as_deref().unwrap_or("(unset)")
+                )
+            })),
+            "Write user identity",
+            move |r, id, t| write_repo_user_identity(&r, &id, &input, t),
+        )
+        .await
+    }
+
+    pub async fn write_repo_hook(&self, wt: &str, name: String, content: String, enabled: bool) -> WorkspaceResult<GitHookDetail> {
+        let log_name = name.clone();
+        self.run_write(
+            wt,
+            false,
+            Some(("write_hook", move |d: &GitHookDetail| {
+                format!("{log_name} ({})", if d.enabled { "enabled" } else { "disabled" })
+            })),
+            "Write hook",
+            move |r, id, t| write_repo_hook(&r, &id, &name, &content, enabled, t),
+        )
+        .await
+    }
+
+    pub async fn set_repo_hook_enabled(&self, wt: &str, name: String, enabled: bool) -> WorkspaceResult<GitHookSummary> {
+        self.run_write(
+            wt,
+            false,
+            Some(("toggle_hook", |s: &GitHookSummary| {
+                format!("{} -> {}", s.name, if s.enabled { "enabled" } else { "disabled" })
+            })),
+            "Toggle hook",
+            move |r, id, t| set_repo_hook_enabled(&r, &id, &name, enabled, t),
+        )
+        .await
+    }
+
+    pub async fn delete_repo_hook(&self, wt: &str, name: String) -> WorkspaceResult<()> {
+        let log_name = name.clone();
+        self.run_write(
+            wt,
+            false,
+            Some(("delete_hook", move |_: &()| log_name)),
+            "Delete hook",
+            move |r, id, t| delete_repo_hook(&r, &id, &name, t),
+        )
+        .await
+    }
+
+    pub async fn set_repo_hooks_path(&self, wt: &str, hooks_path: String) -> WorkspaceResult<RepoHooksOverview> {
+        self.run_write(
+            wt,
+            false,
+            Some(("hooks_path", |ov: &RepoHooksOverview| {
+                ov.local_hooks_path.clone().unwrap_or_else(|| "default".into())
+            })),
+            "Set hooksPath",
+            move |r, id, t| set_repo_hooks_path(&r, &id, &hooks_path, t),
         )
         .await
     }

@@ -58,7 +58,7 @@ if (!arch) {
 const targetDir = resolve(repoRoot, options['target-dir'] ?? 'target/release');
 const outDir = resolve(repoRoot, options.out ?? 'release-assets');
 const { version } = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8'));
-const prefix = `rebased-lite-${version}-${platform}-${arch}`;
+const prefix = `lightweight-git-${version}-${platform}-${arch}`;
 
 function findRootFile(relativePath) {
   const file = join(targetDir, relativePath);
@@ -87,7 +87,7 @@ function findBundleFile(relativeDir, suffix, { optional = false } = {}) {
 const assets = [];
 
 if (platform === 'windows') {
-  assets.push({ source: findRootFile('rebased-lite.exe'), name: `${prefix}.exe` });
+  assets.push({ source: findRootFile('lightweight-git.exe'), name: `${prefix}.exe` });
   assets.push({
     source: findBundleFile('bundle/nsis', '-setup.exe'),
     name: `${prefix}-setup.exe`,
@@ -97,13 +97,13 @@ if (platform === 'windows') {
     name: `${prefix}.msi`,
   });
 } else if (platform === 'macos') {
-  assets.push({ source: findRootFile('rebased-lite'), name: prefix });
+  assets.push({ source: findRootFile('lightweight-git'), name: prefix });
   assets.push({
     source: findBundleFile('bundle/dmg', '.dmg'),
     name: `${prefix}.dmg`,
   });
 } else {
-  assets.push({ source: findRootFile('rebased-lite'), name: prefix });
+  assets.push({ source: findRootFile('lightweight-git'), name: prefix });
   assets.push({
     source: findBundleFile('bundle/deb', '.deb'),
     name: `${prefix}.deb`,

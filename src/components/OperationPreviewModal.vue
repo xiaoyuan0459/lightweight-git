@@ -72,7 +72,7 @@ const modalTitle = computed(() => {
     case "remotes": return "配置远程仓库";
     case "initRepo": return "初始化新 Git 仓库";
     case "cloneRepo": return "克隆远程仓库";
-    case "stashSave": return "保存到储藏 (Stash)";
+    case "stashSave": return "暂存改动 (Stash)";
     case "shelve": return "搁置改动 (Shelve)";
     case "shelfPreview": return `搁置详情：${m.shelfEntry?.name ?? ""}`;
     case "createTag": return "新建标签";
@@ -80,7 +80,7 @@ const modalTitle = computed(() => {
     case "confirmRevert": return "回滚工作区改动";
     case "resetPreview": return `重置当前分支 (${m.resetPreview?.branchName ?? ""} → ${m.resetPreview?.targetShortOid ?? ""})`;
     case "rewordCommit": return `修改提交说明 (${m.rewordTarget?.oid.slice(0, 7) ?? ""})`;
-    case "confirmClearStash": return "清空全部储藏 (Stash)";
+    case "confirmClearStash": return "清空全部暂存 (Stash)";
     case "applyPatch": return "应用补丁到工作区";
     case "importPatchShelf": return "导入补丁到搁置区";
     case "changelistModal": return m.changelistAction === "rename" ? "重命名变更列表" : "新建变更列表";
@@ -110,6 +110,7 @@ const executePendingPush = () => runModalAction(async () => {
     localBranch: preview.localBranch,
     setUpstream: p.setUpstream,
     forceWithLease: false,
+    noVerify: Boolean(p.noVerify),
     expectedRemoteOid: preview.expectedRemoteOid,
     targetCommitOid: null,
   };
@@ -152,7 +153,17 @@ async function toggleForce(enabled: boolean) {
   const modal = state.modal;
   updatingPush.value = true;
   try {
-    await openPushPreview(modal.plan?.pushPreview?.targetCommitOid ?? null, enabled);
+    await openPushPreview(modal.plan?.pushPreview?.targetCommitOid ?? null, enabled, Boolean(modal.planRequest?.noVerify));
+    if (state.modal === modal) modal.errorText = state.bannerError || "推送预览已失效，请关闭后重新预览。";
+  }
+  finally { updatingPush.value = false; }
+}
+async function togglePushNoVerify(enabled: boolean) {
+  if (updatingPush.value || state.modal.executing) return;
+  const modal = state.modal;
+  updatingPush.value = true;
+  try {
+    await openPushPreview(modal.plan?.pushPreview?.targetCommitOid ?? null, Boolean(modal.planRequest?.forceWithLease), enabled);
     if (state.modal === modal) modal.errorText = state.bannerError || "推送预览已失效，请关闭后重新预览。";
   }
   finally { updatingPush.value = false; }
@@ -220,7 +231,14 @@ const pickTargetFolder = async () => { const p = await pickFolder("选择目标�
             <button class="btn btn-primary" @click="trustAndContinue(state.modal.plan.worktreeId)">信任此仓库</button>
           </div>
           <template v-if="state.modal.plan.commitPreview">
-            <div>提交模式：<strong>{{ state.modal.plan.commitPreview.mode === "checkbox" ? "勾选模式（临时索引）" : "Git 暂存区模式" }}</strong> <span v-if="state.modal.plan.commitPreview.amend" class="badge">修补 (Amend)</span></div>
+            <div class="row-wrap">
+              <span>提交模式：<strong>{{ state.modal.plan.commitPreview.mode === "checkbox" ? "勾选模式（临时索引）" : "Git 索引区模式" }}</strong></span>
+              <span v-if="state.modal.plan.commitPreview.amend" class="badge">{{ t("commit.amend") }}</span>
+              <span v-if="state.modal.plan.commitPreview.noVerify" class="badge warn-badge">--no-verify</span>
+            </div>
+            <div v-if="state.repoUserIdentity && (state.repoUserIdentity.effectiveName || state.repoUserIdentity.effectiveEmail)" class="muted mono">
+              提交作者：{{ state.repoUserIdentity.effectiveName || "?" }} &lt;{{ state.repoUserIdentity.effectiveEmail || "?" }}&gt;
+            </div>
             <div class="preview-msg">{{ state.modal.plan.commitPreview.message }}</div>
             <div class="preview-list"><div v-for="file in state.modal.plan.commitPreview.previewFiles" :key="file.path" class="preview-row"><span class="mono">{{ file.path }}</span><span class="muted">{{ file.scope }}</span></div></div>
           </template>
@@ -242,6 +260,15 @@ const pickTargetFolder = async () => { const p = await pickFolder("选择目标�
                 </UiTooltip>
               </span>
             </label>
+            <label class="inline-check">
+              <input type="checkbox" :disabled="state.modal.executing || updatingPush" :checked="Boolean(state.modal.planRequest?.noVerify)" @change="togglePushNoVerify(($event.target as HTMLInputElement).checked)" />
+              <span class="note-row">
+                <span>{{ t("push.noVerify") }}</span>
+                <UiTooltip :text="t('push.noVerifyTooltip')" side="top">
+                  <span class="info-dot" tabindex="0" :aria-label="t('push.noVerifyTooltip')"><Icons name="info" :size="13" /></span>
+                </UiTooltip>
+              </span>
+            </label>
             <div class="preview-list">
               <div v-for="c in state.modal.plan.pushPreview.outgoingCommits" :key="c" class="preview-row mono">{{ c }}</div>
               <div v-if="state.modal.plan.pushPreview.outgoingCommits.length === 0" class="muted" style="padding:8px">没有检测到待推送提交，或将创建远端分支。</div>
@@ -250,13 +277,13 @@ const pickTargetFolder = async () => { const p = await pickFolder("选择目标�
           <p v-else-if="state.modal.plan.kind === 'updateFf'" class="note-row">
             <span>从上游获取更新并仅执行快进合并（<code>--ff-only</code>）</span>
             <UiTooltip text="若存在分叉或冲突，将保留现场并中止更新" side="top">
-              <span class="info-dot" tabindex="0" aria-label="快进更新说明"><Icons name="info" :size="13" /></span>
+              <span class="info-dot" tabindex="0" aria-label="拉取更新说明"><Icons name="info" :size="13" /></span>
             </UiTooltip>
           </p>
           <div v-if="state.modal.errorText" class="err-box">
             <div>{{ state.modal.errorText }}</div>
             <div class="flex-row">
-              <button v-if="state.modal.errorCode === 'MIXED_STAGED_CONFLICT'" class="btn" @click="closeModal(); switchCommitMode('stage', 'workspace')">切到暂存区模式</button>
+              <button v-if="state.modal.errorCode === 'MIXED_STAGED_CONFLICT'" class="btn" @click="closeModal(); switchCommitMode('stage', 'workspace')">切到索引区模式</button>
               <button v-if="state.modal.plan.kind === 'commit'" class="btn" @click="openCommitPreview(state.modal.plan.andPush)">重新读取并预览</button>
             </div>
           </div>
@@ -273,6 +300,7 @@ const pickTargetFolder = async () => { const p = await pickFolder("选择目标�
           <template v-if="state.modal.pushPending.preview">
             <div>目标：<span class="mono">{{ state.modal.pushPending.preview.remote }} / {{ state.modal.pushPending.preview.remoteBranch }}</span></div>
             <label class="inline-check"><input v-model="state.modal.pushPending.setUpstream" type="checkbox" /><span>设置上游跟踪分支</span></label>
+            <label class="inline-check"><input v-model="state.modal.pushPending.noVerify" type="checkbox" /><span>{{ t("push.noVerify") }}</span></label>
             <div>待推送共 {{ state.modal.pushPending.preview.outgoingCount }} 条，显示 {{ state.modal.pushPending.preview.outgoingCommits.length }} 条</div>
             <div class="preview-list"><div v-for="c in state.modal.pushPending.preview.outgoingCommits" :key="c" class="preview-row mono">{{ c }}</div></div>
           </template>
@@ -308,7 +336,7 @@ const pickTargetFolder = async () => { const p = await pickFolder("选择目标�
             <label class="field"><span>统一提交说明</span><input v-model="batchCommitSharedMsg" class="input" placeholder="输入批量提交说明…" @input="syncBatchSharedMessage" /></label>
             <div class="preview-list">
               <div v-for="item in batchTargetRepos" :key="item.record.worktreeId" class="batch-commit-row">
-                <div class="between-row"><strong>{{ item.record.displayName }}</strong><span class="badge">{{ effectiveRepoMode(item.record.worktreeId) === "checkbox" ? "勾选模式（整仓）" : "暂存区模式" }}</span></div>
+                <div class="between-row"><strong>{{ item.record.displayName }}</strong><span class="badge">{{ effectiveRepoMode(item.record.worktreeId) === "checkbox" ? "勾选模式（整仓）" : "索引区模式" }}</span></div>
                 <input v-model="batchPerRepoMessages[item.record.worktreeId]" class="input" placeholder="此仓库的提交说明…" />
               </div>
             </div>
@@ -330,7 +358,7 @@ const pickTargetFolder = async () => { const p = await pickFolder("选择目标�
             <div><strong>新提交：</strong><span class="mono">{{ rec.newHead?.slice(0, 7) ?? "未生成" }}</span> · 路径：{{ rec.selectedPaths.join(", ") }}</div>
             <div class="muted">{{ diag.reason }}</div>
             <div class="flex-row">
-              <button v-if="diag.canSyncIndex" class="btn btn-primary" @click="applyRecoveryRecord(rec.id)">安全补齐暂存区同步</button>
+              <button v-if="diag.canSyncIndex" class="btn btn-primary" @click="applyRecoveryRecord(rec.id)">安全补齐索引区同步</button>
               <button class="btn" @click="dismissRecoveryRecord(rec.id)">标记已复核</button>
             </div>
           </div>
@@ -384,9 +412,9 @@ const pickTargetFolder = async () => { const p = await pickFolder("选择目标�
         </template>
 
         <template v-else-if="state.modal.kind === 'stashSave'">
-          <label class="field"><span>储藏备注（可选）</span><input v-model="stashMessage" class="input" placeholder="例如：WIP 重构前临时保存" /></label>
+          <label class="field"><span>暂存说明（可选）</span><input v-model="stashMessage" class="input" placeholder="例如：WIP 重构前临时保存" /></label>
           <label class="inline-check"><input v-model="stashIncludeUntracked" type="checkbox" /><span>包含未跟踪文件 (-u)</span></label>
-          <label v-if="(state.modal.targetPaths?.length ?? 0) > 0" class="inline-check"><input v-model="stashSelectedOnly" type="checkbox" /><span>仅储藏选中的 {{ state.modal.targetPaths?.length }} 个路径</span></label>
+          <label v-if="(state.modal.targetPaths?.length ?? 0) > 0" class="inline-check"><input v-model="stashSelectedOnly" type="checkbox" /><span>仅暂存选中的 {{ state.modal.targetPaths?.length }} 个路径</span></label>
         </template>
 
         <template v-else-if="state.modal.kind === 'shelve'">
@@ -406,7 +434,7 @@ const pickTargetFolder = async () => { const p = await pickFolder("选择目标�
         <template v-else-if="state.modal.kind === 'shelfPreview' && state.modal.shelfEntry">
           <div class="muted">涉及文件 ({{ state.modal.shelfEntry.filePaths.length }})：<span class="mono">{{ state.modal.shelfEntry.filePaths.join(", ") }}</span></div>
           <div v-if="state.modal.shelfEntry.untrackedFiles.length > 0" class="muted">包含 {{ state.modal.shelfEntry.untrackedFiles.length }} 个未跟踪文件快照</div>
-          <template v-if="state.modal.shelfEntry.indexPatch"><strong>暂存区</strong><pre class="mono preview-patch">{{ state.modal.shelfEntry.indexPatch }}</pre></template>
+          <template v-if="state.modal.shelfEntry.indexPatch"><strong>索引区</strong><pre class="mono preview-patch">{{ state.modal.shelfEntry.indexPatch }}</pre></template>
           <template v-if="state.modal.shelfEntry.patchText"><strong>工作区</strong><pre class="mono preview-patch">{{ state.modal.shelfEntry.patchText }}</pre></template>
         </template>
 
@@ -431,11 +459,11 @@ const pickTargetFolder = async () => { const p = await pickFolder("选择目标�
           <div class="field">
             <span class="note-row">
               <span>重置模式</span>
-              <UiTooltip text="Soft 保留暂存区与工作区；Mixed 重置暂存区并保留工作区；Hard 会覆盖已跟踪文件的未提交修改" side="top">
+              <UiTooltip text="Soft 保留索引区与工作区；Mixed 重置索引区并保留工作区；Hard 会覆盖已跟踪文件的未提交修改" side="top">
                 <span class="info-dot" tabindex="0" aria-label="重置模式说明"><Icons name="info" :size="13" /></span>
               </UiTooltip>
             </span>
-            <label v-for="[m, desc] in ([['soft', 'Soft · 仅移动分支指针'], ['mixed', 'Mixed（默认）· 重置暂存区'], ['hard', 'Hard（危险）· 覆盖工作区修改']] as const)" :key="m" class="inline-check">
+            <label v-for="[m, desc] in ([['soft', 'Soft · 仅移动分支指针'], ['mixed', 'Mixed（默认）· 重置索引区'], ['hard', 'Hard（危险）· 覆盖工作区修改']] as const)" :key="m" class="inline-check">
               <input v-model="resetMode" type="radio" :value="m" /><span>{{ desc }}</span>
             </label>
           </div>
@@ -453,7 +481,7 @@ const pickTargetFolder = async () => { const p = await pickFolder("选择目标�
         </template>
 
         <template v-else-if="state.modal.kind === 'confirmClearStash'">
-          <div class="warn-box">警告：此操作将执行 git stash clear，永久清除当前仓库全部 {{ state.stashes.length }} 条储藏记录。</div>
+          <div class="warn-box">警告：此操作将执行 git stash clear，永久清除当前仓库全部 {{ state.stashes.length }} 条暂存记录。</div>
         </template>
 
         <template v-else-if="state.modal.kind === 'applyPatch' || state.modal.kind === 'importPatchShelf'">
@@ -488,7 +516,7 @@ const pickTargetFolder = async () => { const p = await pickFolder("选择目标�
         <button v-else-if="state.modal.kind === 'renameBranch'" class="btn btn-primary" :disabled="!renameNewName.trim()" @click="submitActiveOp(async (wt) => { await persistDraftNow(); await api.renameBranch(wt, state.modal.targetBranchName!, renameNewName.trim()); })">确认重命名</button>
         <button v-else-if="state.modal.kind === 'checkoutRemote'" class="btn btn-primary" :disabled="!localTrackName.trim()" @click="submitActiveOp(async (wt) => { await persistDraftNow(); await api.checkoutRemoteBranch(wt, state.modal.targetBranchName!, localTrackName.trim()); })">检出并跟踪</button>
         <button v-else-if="state.modal.kind === 'initRepo' || state.modal.kind === 'cloneRepo'" class="btn btn-primary" :disabled="!targetDir.trim() || (state.modal.kind === 'cloneRepo' && !cloneUrl.trim())" @click="submitInitOrClone(state.modal.kind === 'cloneRepo')">{{ state.modal.kind === "cloneRepo" ? "克隆" : "初始化" }}</button>
-        <button v-else-if="state.modal.kind === 'stashSave'" class="btn btn-primary" @click="submitActiveOp(async (wt) => { state.bannerNotice = await api.stashSave(wt, stashMessage.trim(), stashIncludeUntracked, stashSelectedOnly ? (state.modal.targetPaths ?? []) : []); state.leftSubTab = 'stash'; })">确认储藏</button>
+        <button v-else-if="state.modal.kind === 'stashSave'" class="btn btn-primary" @click="submitActiveOp(async (wt) => { state.bannerNotice = await api.stashSave(wt, stashMessage.trim(), stashIncludeUntracked, stashSelectedOnly ? (state.modal.targetPaths ?? []) : []); state.leftSubTab = 'stash'; })">确认暂存</button>
         <button v-else-if="state.modal.kind === 'shelve'" class="btn btn-primary" :disabled="!shelfName.trim() || (state.modal.targetPaths?.length ?? 0) === 0" @click="submitActiveOp(async (wt) => { const e = await api.shelveChanges(wt, shelfName.trim(), state.modal.targetPaths ?? []); state.leftSubTab = 'shelf'; state.bannerNotice = `已搁置到 ${e.name}`; })">确认搁置</button>
         <template v-else-if="state.modal.kind === 'shelfPreview' && state.modal.shelfEntry">
           <button class="btn" @click="submitActiveOp(async (wt) => { state.bannerNotice = await api.unshelve(wt, state.modal.shelfEntry!.id, false); })">恢复并保留</button>
@@ -499,7 +527,7 @@ const pickTargetFolder = async () => { const p = await pickFolder("选择目标�
         <button v-else-if="state.modal.kind === 'confirmRevert'" class="btn btn-danger" :disabled="(state.modal.targetPaths?.length ?? 0) === 0" @click="submitActiveOp(async (wt) => { const ps = [...(state.modal.targetPaths ?? [])]; await api.revertWorkingPaths(wt, ps); for (const p of ps) { delete state.checkedFiles[p]; delete state.checkedHunks[p]; delete state.checkedLines[p]; } state.bannerNotice = `已回滚 ${ps.length} 个文件的工作区改动`; })">确认回滚</button>
         <button v-else-if="state.modal.kind === 'resetPreview' && state.modal.resetPreview" class="btn btn-danger" @click="submitActiveOp(async (wt) => { state.bannerNotice = await api.resetToCommit(wt, state.modal.resetPreview!.planId, resetMode); })">执行重置 ({{ resetMode }})</button>
         <button v-else-if="state.modal.kind === 'rewordCommit' && state.modal.rewordTarget" class="btn btn-primary" :disabled="!rewordText.trim()" @click="submitActiveOp(async (wt) => { await handleGitOpResult(await api.rewordCommit(wt, state.modal.rewordTarget!.oid, rewordText.trim())); }, false)">保存提交说明</button>
-        <button v-else-if="state.modal.kind === 'confirmClearStash'" class="btn btn-danger" @click="submitActiveOp(async (wt) => { await api.stashClear(wt); state.bannerNotice = '已清空全部储藏 (Stash)'; })">确认清空全部</button>
+        <button v-else-if="state.modal.kind === 'confirmClearStash'" class="btn btn-danger" @click="submitActiveOp(async (wt) => { await api.stashClear(wt); state.bannerNotice = '已清空全部暂存 (Stash)'; })">确认清空全部</button>
         <button v-else-if="state.modal.kind === 'applyPatch'" class="btn btn-primary" :disabled="!patchInputText.trim()" @click="submitActiveOp(async (wt) => { state.bannerNotice = (await api.applyPatchText(wt, patchInputText, patchThreeWay)) || '已应用补丁到工作区'; })">应用补丁</button>
         <button v-else-if="state.modal.kind === 'importPatchShelf'" class="btn btn-primary" :disabled="!patchInputText.trim()" @click="submitActiveOp(async (wt) => { const n = importShelfName.trim() || '导入补丁'; await api.importPatchToShelf(wt, n, patchInputText); state.shelves = await api.listShelves(wt); state.leftSubTab = 'shelf'; state.bannerNotice = `已导入补丁到搁置区: ${n}`; }, false)">导入到搁置区</button>
         <button v-else-if="state.modal.kind === 'changelistModal'" class="btn btn-primary" :disabled="!changelistInput.trim()" @click="submitActiveOp(async (wt) => { const n = changelistInput.trim(); const ren = state.modal.changelistAction === 'rename' && state.modal.changelistId; if (ren) await api.renameChangelist(wt, ren, n); else await api.createChangelist(wt, n); state.changelists = await api.listChangelists(wt); state.bannerNotice = ren ? `已重命名变更列表为 ${n}` : `已新建变更列表 ${n}`; }, false)">{{ state.modal.changelistAction === "rename" ? "保存名称" : "创建列表" }}</button>
@@ -518,4 +546,6 @@ const pickTargetFolder = async () => { const p = await pickFolder("选择目标�
 .batch-pf-row { flex-direction: column; align-items: stretch; gap: 4px; }
 .batch-files { font-size: 12px; min-width: 0; }
 .batch-path { white-space: pre-wrap; overflow-wrap: anywhere; padding: 2px 0; }
+.row-wrap { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.warn-badge { background: rgba(228, 173, 95, 0.14); border-color: rgba(228, 173, 95, 0.45); color: var(--status-warning); }
 </style>

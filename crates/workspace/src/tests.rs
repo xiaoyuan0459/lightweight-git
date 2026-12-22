@@ -1,7 +1,7 @@
 use super::*;
 use git_core::log::LogFilter;
 use git_core::process::GitEnvConfig;
-use git_core::GitRunner;
+use git_core::{GitError, GitRunner};
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
@@ -423,6 +423,7 @@ async fn linked_worktrees_isolate_drafts_and_force_with_lease_stops_on_stale_rem
             local_branch: "main".into(),
             set_upstream: false,
             force_with_lease: true,
+            no_verify: false,
             expected_remote_oid: None,
             target_commit_oid: None,
         })
@@ -592,6 +593,7 @@ async fn trust_and_continue_watch_cap_bypass_and_task_registry_cleanup() {
             local_branch: "main".into(),
             set_upstream: true,
             force_with_lease: false,
+            no_verify: false,
             expected_remote_oid: None,
             target_commit_oid: None,
         })
@@ -858,4 +860,86 @@ async fn multi_account_credential_isolation_switch_and_use_http_path_work() {
     let after_del = mgr.get_repo_credential_state(&rec_a.worktree_id).unwrap();
     assert_eq!(after_del.bound_account_id, None);
     assert!(!after_del.has_active_session_credential);
+}
+
+#[tokio::test]
+async fn workspace_identity_and_hooks_respect_trust_and_repo_isolation() {
+    let temp = TempDir::new().unwrap();
+    let cfg = temp.path().join("global.gitconfig");
+    fs::write(&cfg, "[user]\n\tname = Global Dev\n\temail = global@example.com\n").unwrap();
+    let runner = test_runner(&cfg);
+
+    let db_path = temp.path().join("appdata").join("state.sqlite3");
+    let storage = Storage::open(&db_path).unwrap();
+    let mgr = WorkspaceManager::new(storage, runner.clone(), Arc::new(|_, _| {})).unwrap();
+
+    let dir_a = temp.path().join("repo-a");
+    let dir_b = temp.path().join("repo-b");
+    create_sample_repo(&runner, &dir_a, "A");
+    create_sample_repo(&runner, &dir_b, "B");
+
+    // Add repo A as untrusted initially, repo B as trusted.
+    let rec_a = mgr.add_repository(&dir_a, false).unwrap();
+    let rec_b = mgr.add_repository(&dir_b, true).unwrap();
+
+    assert!(matches!(
+        mgr.write_repo_user_identity(
+            &rec_a.worktree_id,
+            git_core::config::UpdateRepoUserIdentityInput {
+                name: "Alice".into(),
+                email: "alice@example.com".into(),
+            },
+        )
+        .await,
+        Err(WorkspaceError::Git(GitError::UntrustedRepo))
+    ));
+    assert!(matches!(
+        mgr.write_repo_hook(&rec_a.worktree_id, "pre-commit".into(), "#!/bin/sh\nexit 0\n".into(), true)
+            .await,
+        Err(WorkspaceError::Git(GitError::UntrustedRepo))
+    ));
+
+    // Trust repo A and update local identity without affecting repo B.
+    mgr.trust_repository(&rec_a.worktree_id, true).unwrap();
+    let updated_a = mgr
+        .write_repo_user_identity(
+            &rec_a.worktree_id,
+            git_core::config::UpdateRepoUserIdentityInput {
+                name: "Alice Local".into(),
+                email: "alice-local@example.com".into(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated_a.local_name.as_deref(), Some("Alice Local"));
+    assert_eq!(updated_a.local_email.as_deref(), Some("alice-local@example.com"));
+    assert_eq!(updated_a.name_source, "local");
+
+    let id_b = mgr.read_repo_user_identity(&rec_b.worktree_id).await.unwrap();
+    assert_eq!(id_b.local_name.as_deref(), Some("Tester"));
+    assert_ne!(id_b.local_name, updated_a.local_name);
+
+    // Manage hooks on repo A and verify repo B remains clean.
+    let ov_a = mgr.set_repo_hooks_path(&rec_a.worktree_id, ".githooks".into()).await.unwrap();
+    assert!(ov_a.inside_worktree);
+    let detail = mgr
+        .write_repo_hook(&rec_a.worktree_id, "pre-commit".into(), "#!/bin/sh\nexit 0\n".into(), true)
+        .await
+        .unwrap();
+    assert!(detail.enabled);
+    let toggled = mgr
+        .set_repo_hook_enabled(&rec_a.worktree_id, "pre-commit".into(), false)
+        .await
+        .unwrap();
+    assert!(!toggled.enabled);
+    let fetched = mgr.read_repo_hook(&rec_a.worktree_id, "pre-commit".into()).await.unwrap();
+    assert!(!fetched.enabled);
+    assert_eq!(fetched.content, "#!/bin/sh\nexit 0\n");
+
+    let hooks_b = mgr.list_repo_hooks(&rec_b.worktree_id).await.unwrap();
+    assert!(!hooks_b.hooks.iter().find(|h| h.name == "pre-commit").unwrap().exists);
+
+    mgr.delete_repo_hook(&rec_a.worktree_id, "pre-commit".into()).await.unwrap();
+    let hooks_a_after = mgr.list_repo_hooks(&rec_a.worktree_id).await.unwrap();
+    assert!(!hooks_a_after.hooks.iter().find(|h| h.name == "pre-commit").unwrap().exists);
 }

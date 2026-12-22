@@ -335,35 +335,38 @@ async function onConfirmDelete(id: string) {
               <option value="ssh">{{ t("auth.kindSsh") }}</option>
             </select>
           </label>
-          <label class="field">
-            <span>{{ t("accounts.fieldProtocol") }}</span>
-            <select v-model="form.protocol" class="input" :disabled="accountsState.savingProfile">
-              <option value="https">https</option>
-              <option value="http">http</option>
-              <option value="ssh">ssh</option>
-            </select>
-          </label>
-          <label class="field">
-            <span>{{ t("accounts.fieldHost") }}</span>
-            <input v-model="form.host" class="input mono" type="text" placeholder="github.com" :disabled="accountsState.savingProfile" />
-          </label>
-          <label class="field">
-            <span>{{ t("accounts.fieldUsername") }}</span>
-            <input v-model="form.username" class="input mono" type="text" :placeholder="t('accounts.fieldUsernamePlaceholder')" :disabled="accountsState.savingProfile" />
-          </label>
-          <label class="field">
-            <span>{{ t("accounts.fieldPathScope") }}</span>
+          <div class="form-row-endpoint">
+            <label class="field">
+              <span>{{ t("accounts.fieldProtocol") }}</span>
+              <select v-model="form.protocol" class="input" :disabled="accountsState.savingProfile">
+                <option value="https">https</option>
+                <option value="http">http</option>
+                <option value="ssh">ssh</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>{{ t("accounts.fieldHost") }}</span>
+              <input v-model="form.host" class="input mono" type="text" placeholder="github.com" :disabled="accountsState.savingProfile" />
+            </label>
+            <label class="field">
+              <span>{{ t("accounts.fieldUsername") }}</span>
+              <input v-model="form.username" class="input mono" type="text" :placeholder="t('accounts.fieldUsernamePlaceholder')" :disabled="accountsState.savingProfile" />
+            </label>
+          </div>
+          <div class="field field-full">
+            <label for="acct-path-scope">{{ t("accounts.fieldPathScope") }}</label>
             <div class="inline-input">
-              <input v-model="form.pathScope" class="input mono" type="text" placeholder="owner/repo.git" :disabled="accountsState.savingProfile" />
-              <button v-if="repoCfg?.repoPath" type="button" class="btn btn-sm" @click="fillCurrentRepoPath">{{ t("accounts.fillCurrentRepo") }}</button>
+              <input id="acct-path-scope" v-model="form.pathScope" class="input mono" type="text" placeholder="owner/repo.git" :disabled="accountsState.savingProfile" />
+              <button v-if="repoCfg?.repoPath" type="button" class="btn btn-sm inline-btn" @click="fillCurrentRepoPath">{{ t("accounts.fillCurrentRepo") }}</button>
             </div>
-          </label>
+          </div>
         </div>
 
-        <label v-if="form.authKind !== 'ssh'" class="field">
-          <span>{{ form.id ? t("accounts.fieldSecretEdit") : t("accounts.fieldSecretNew") }}</span>
+        <div v-if="form.authKind !== 'ssh'" class="field">
+          <label for="acct-secret">{{ form.id ? t("accounts.fieldSecretEdit") : t("accounts.fieldSecretNew") }}</label>
           <div class="inline-input">
             <input
+              id="acct-secret"
               v-model="form.secret"
               class="input mono"
               :type="showSecret ? 'text' : 'password'"
@@ -372,14 +375,14 @@ async function onConfirmDelete(id: string) {
             />
             <button
               type="button"
-              class="icon-btn"
+              class="icon-btn inline-icon-btn"
               :aria-label="showSecret ? t('auth.hideSecret') : t('auth.showSecret')"
               @click="showSecret = !showSecret"
             >
               <Icons name="eye" :size="14" />
             </button>
           </div>
-        </label>
+        </div>
 
         <div class="form-checks">
           <label v-if="form.secret" class="inline-check">
@@ -545,12 +548,33 @@ async function onConfirmDelete(id: string) {
   border: 1px solid var(--border-control);
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 10px;
+  min-width: 0;
 }
 .form-title { font-size: 12.5px; font-weight: 600; color: var(--text-strong); }
-.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 10px; }
-.inline-input { display: flex; align-items: center; gap: 6px; }
+.form-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px 12px; }
+.form-row-endpoint {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px 12px;
+  min-width: 0;
+}
+.field-full { grid-column: 1 / -1; }
+.profile-form .field { min-width: 0; }
+.profile-form .field > span,
+.profile-form .field > label { font-size: 12px; color: var(--text-muted); line-height: 1.35; }
+.profile-form .field .input { width: 100%; min-width: 0; }
+.inline-input { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .inline-input .input { flex: 1; min-width: 0; }
+.inline-input .inline-btn { height: 28px; flex-shrink: 0; }
+.inline-input .inline-icon-btn {
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  border: 1px solid var(--border-control);
+  background: var(--bg-surface);
+}
 .form-checks { display: flex; flex-direction: column; gap: 5px; font-size: 12px; }
 
 .profile-list { display: flex; flex-direction: column; gap: 7px; }

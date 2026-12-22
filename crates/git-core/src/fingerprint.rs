@@ -195,17 +195,17 @@ pub fn verify_fingerprint(runner: &GitRunner, identity: &RepoIdentity, expected:
     let current = capture_fingerprint(runner, identity, &keys).map_err(|e| e.to_string())?;
 
     if current.worktree_id != expected.worktree_id || current.head_ref != expected.head_ref {
-        return Err("目标工作树或 HEAD 分支已变化".into());
+        return Err("目标 Worktree 工作区或 HEAD 分支已变化".into());
     }
     if current.head_oid != expected.head_oid {
         return Err("HEAD 引用已变化".to_string());
     }
     if current.real_index_sha256 != expected.real_index_sha256 {
-        return Err("Git 暂存区索引已由外部进程修改".to_string());
+        return Err("Git 索引区已被外部进程修改".to_string());
     }
     for (path, exp) in &expected.paths {
         if current.paths.get(path) != Some(exp) {
-            return Err(format!("文件 {path} 的内容或暂存状态已发生变化"));
+            return Err(format!("文件 {path} 的内容或索引状态已发生变化"));
         }
     }
     Ok(())

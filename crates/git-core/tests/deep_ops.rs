@@ -1,3 +1,4 @@
+use git_core::hooks::{set_repo_hook_enabled, write_repo_hook};
 use git_core::identity::resolve_identity;
 use git_core::log::{list_tree_at_revision, read_blob_at_revision, read_block_history, BlockHistoryQuery, GitLogSession, LogFilter};
 use git_core::ops::GitOpStatus;
@@ -235,6 +236,7 @@ fn protected_force_with_lease_rejects_when_remote_changes_and_push_up_to_works()
             remote_branch: Some("main"),
             set_upstream: false,
             force_with_lease: true,
+            no_verify: false,
             expected_remote_oid: pv_stale.expected_remote_oid.as_deref(),
             target_commit_oid: None,
         },
@@ -255,6 +257,7 @@ fn protected_force_with_lease_rejects_when_remote_changes_and_push_up_to_works()
             remote_branch: Some("main"),
             set_upstream: false,
             force_with_lease: true,
+            no_verify: false,
             expected_remote_oid: pv_fresh.expected_remote_oid.as_deref(),
             target_commit_oid: None,
         },
@@ -281,6 +284,7 @@ fn protected_force_with_lease_rejects_when_remote_changes_and_push_up_to_works()
             remote_branch: Some("feature"),
             set_upstream: true,
             force_with_lease: false,
+            no_verify: false,
             expected_remote_oid: None,
             target_commit_oid: Some(&f1),
         },
@@ -477,4 +481,97 @@ fn special_repo_capabilities_exclude_tree_blob_regex_and_block_history() {
         .unwrap();
     let dupes = find_cherry_picked_oids(&runner, &id_shallow, "main", "branch-up", false).unwrap();
     assert!(dupes.contains(&up_c));
+}
+
+#[test]
+fn pre_push_hook_blocks_push_unless_no_verify_or_disabled() {
+    let temp = TempDir::new().unwrap();
+    let cfg = temp.path().join("empty.gitconfig");
+    fs::write(&cfg, "").unwrap();
+    let runner = isolated_runner(&cfg);
+
+    let remote_dir = temp.path().join("remote.git");
+    fs::create_dir_all(&remote_dir).unwrap();
+    runner
+        .run_write(Some(&remote_dir), &["init", "--bare", "-b", "main"], None, None, None)
+        .unwrap();
+
+    let local_dir = temp.path().join("local");
+    init_repo(&runner, &local_dir);
+    fs::write(local_dir.join("base.txt"), "base\n").unwrap();
+    runner.run_write(Some(&local_dir), &["add", "base.txt"], None, None, None).unwrap();
+    runner
+        .run_write(Some(&local_dir), &["commit", "-m", "base"], None, None, None)
+        .unwrap();
+    runner
+        .run_write(
+            Some(&local_dir),
+            &["remote", "add", "origin", remote_dir.to_str().unwrap()],
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    let id = resolve_identity(&runner, &local_dir, false).unwrap();
+
+    write_repo_hook(&runner, &id, "pre-push", "#!/bin/sh\necho blocked >&2\nexit 1\n", true, true).unwrap();
+
+    let blocked = execute_push_with_options(
+        &runner,
+        &id,
+        PushOptions {
+            remote: "origin",
+            local_branch: "main",
+            remote_branch: Some("main"),
+            set_upstream: true,
+            force_with_lease: false,
+            no_verify: false,
+            expected_remote_oid: None,
+            target_commit_oid: None,
+        },
+        true,
+    );
+    assert!(blocked.is_err());
+
+    let bypassed = execute_push_with_options(
+        &runner,
+        &id,
+        PushOptions {
+            remote: "origin",
+            local_branch: "main",
+            remote_branch: Some("main"),
+            set_upstream: true,
+            force_with_lease: false,
+            no_verify: true,
+            expected_remote_oid: None,
+            target_commit_oid: None,
+        },
+        true,
+    )
+    .unwrap();
+    assert_eq!(bypassed.branch, "main");
+
+    // Disable pre-push and confirm normal push succeeds.
+    fs::write(local_dir.join("next.txt"), "next\n").unwrap();
+    runner.run_write(Some(&local_dir), &["add", "next.txt"], None, None, None).unwrap();
+    runner
+        .run_write(Some(&local_dir), &["commit", "-m", "next"], None, None, None)
+        .unwrap();
+    set_repo_hook_enabled(&runner, &id, "pre-push", false, true).unwrap();
+    execute_push_with_options(
+        &runner,
+        &id,
+        PushOptions {
+            remote: "origin",
+            local_branch: "main",
+            remote_branch: Some("main"),
+            set_upstream: false,
+            force_with_lease: false,
+            no_verify: false,
+            expected_remote_oid: None,
+            target_commit_oid: None,
+        },
+        true,
+    )
+    .unwrap();
 }

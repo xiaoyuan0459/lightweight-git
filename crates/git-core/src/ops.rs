@@ -3,6 +3,10 @@ use crate::error::{GitError, GitResult};
 use crate::identity::{detect_ongoing_op, OngoingGitOp, RepoIdentity};
 use crate::process::{require_trusted, short_oid, validate_ref_arg, GitRunner};
 use crate::status::read_status;
+use crate::summary::{
+    is_empty_cherry_pick_message, map_command_error, ongoing_op_label, read_ongoing_progress, summarize_commit_op_output,
+    summarize_conflict_outcome, summarize_merge_output, summarize_rebase_output,
+};
 pub use conflict::{read_conflict_sides, resolve_conflict};
 use serde::{Deserialize, Serialize};
 
@@ -46,20 +50,46 @@ pub enum ConflictResolution {
     SaveContent { content: String },
 }
 
+#[derive(Debug, Clone)]
+pub(crate) enum OpKind<'a> {
+    Merge { target: &'a str },
+    Rebase { onto: &'a str },
+    InteractiveRebase,
+    CherryPick { oid: &'a str },
+    Revert { oid: &'a str },
+    Continue { ongoing: OngoingGitOp },
+    Skip { ongoing: OngoingGitOp },
+    Reword,
+}
+
+fn summarize_success_op(kind: &OpKind<'_>, stdout: &str, stderr: &str) -> String {
+    match kind {
+        OpKind::Merge { target } => summarize_merge_output(Some(target), stdout, stderr, false),
+        OpKind::Rebase { onto } => summarize_rebase_output(Some(onto), stdout, stderr, &format!("已变基到 {onto}")),
+        OpKind::InteractiveRebase => summarize_rebase_output(None, stdout, stderr, "已完成交互式变基"),
+        OpKind::CherryPick { oid } => summarize_commit_op_output(&format!("已 Cherry-Pick 提交 {}", short_oid(oid)), stdout, stderr),
+        OpKind::Revert { oid } => summarize_commit_op_output(&format!("已回退提交 {}", short_oid(oid)), stdout, stderr),
+        OpKind::Continue { ongoing } => summarize_commit_op_output(&format!("已完成{}", ongoing_op_label(*ongoing)), stdout, stderr),
+        OpKind::Skip { ongoing } => summarize_commit_op_output(&format!("已跳过当前{}步骤", ongoing_op_label(*ongoing)), stdout, stderr),
+        OpKind::Reword => "已修改最新提交说明".into(),
+    }
+}
+
 fn run_ref_op(
     r: &GitRunner,
     id: &RepoIdentity,
     pfx: &[&str],
     raw_ref: &str,
     label: &str,
-    ok_summary: String,
+    kind_fn: impl FnOnce(&str) -> OpKind<'_>,
     trusted: bool,
 ) -> GitResult<GitOpResult> {
     require_trusted(trusted)?;
     ensure_clean_ongoing(id)?;
+    let validated = validate_ref_arg(raw_ref, label)?;
     let mut args = pfx.to_vec();
-    args.push(validate_ref_arg(raw_ref, label)?);
-    classify_op_outcome(r, id, r.write(&id.worktree_root, &args), &ok_summary, true)
+    args.push(validated);
+    classify_op_outcome(r, id, r.write(&id.worktree_root, &args), &kind_fn(validated), true)
 }
 
 pub fn merge_ref(r: &GitRunner, id: &RepoIdentity, target: &str, t: bool) -> GitResult<GitOpResult> {
@@ -69,23 +99,15 @@ pub fn merge_ref(r: &GitRunner, id: &RepoIdentity, target: &str, t: bool) -> Git
         &["merge", "--"],
         target,
         "Target branch or revision",
-        format!("已合并 {}", target.trim()),
+        |rf| OpKind::Merge { target: rf },
         t,
     )
 }
 pub fn rebase_onto(r: &GitRunner, id: &RepoIdentity, onto: &str, t: bool) -> GitResult<GitOpResult> {
-    run_ref_op(r, id, &["rebase"], onto, "Target base ref", format!("已变基到 {}", onto.trim()), t)
+    run_ref_op(r, id, &["rebase"], onto, "Target base ref", |rf| OpKind::Rebase { onto: rf }, t)
 }
 pub fn cherry_pick_commit(r: &GitRunner, id: &RepoIdentity, oid: &str, t: bool) -> GitResult<GitOpResult> {
-    run_ref_op(
-        r,
-        id,
-        &["cherry-pick"],
-        oid,
-        "Commit OID",
-        format!("已拣选提交 {}", short_oid(oid.trim())),
-        t,
-    )
+    run_ref_op(r, id, &["cherry-pick"], oid, "Commit OID", |rf| OpKind::CherryPick { oid: rf }, t)
 }
 pub fn revert_commit(r: &GitRunner, id: &RepoIdentity, oid: &str, t: bool) -> GitResult<GitOpResult> {
     run_ref_op(
@@ -94,7 +116,7 @@ pub fn revert_commit(r: &GitRunner, id: &RepoIdentity, oid: &str, t: bool) -> Gi
         &["revert", "--no-edit"],
         oid,
         "Commit OID",
-        format!("已回退提交 {}", short_oid(oid.trim())),
+        |rf| OpKind::Revert { oid: rf },
         t,
     )
 }
@@ -134,7 +156,7 @@ pub fn continue_ongoing_op(r: &GitRunner, id: &RepoIdentity, trusted: bool) -> G
         ),
         _ => r.write(&id.worktree_root, &["-c", "core.editor=true", sub, "--continue"]),
     };
-    let out = classify_op_outcome(r, id, res, &format!("已继续并完成 {sub}"), false)?;
+    let out = classify_op_outcome(r, id, res, &OpKind::Continue { ongoing }, false)?;
     if out.ongoing_op == OngoingGitOp::None {
         crate::rewrite::cleanup_rebase_msg_queue(id);
     }
@@ -143,12 +165,13 @@ pub fn continue_ongoing_op(r: &GitRunner, id: &RepoIdentity, trusted: bool) -> G
 
 pub fn skip_ongoing_op(r: &GitRunner, id: &RepoIdentity, trusted: bool) -> GitResult<GitOpResult> {
     require_trusted(trusted)?;
-    let sub = ongoing_subcmd(detect_ongoing_op(&id.git_dir), false)?;
+    let ongoing = detect_ongoing_op(&id.git_dir);
+    let sub = ongoing_subcmd(ongoing, false)?;
     let out = classify_op_outcome(
         r,
         id,
         r.write(&id.worktree_root, &[sub, "--skip"]),
-        &format!("已跳过当前 {sub} 步"),
+        &OpKind::Skip { ongoing },
         false,
     )?;
     if out.ongoing_op == OngoingGitOp::None {
@@ -158,14 +181,15 @@ pub fn skip_ongoing_op(r: &GitRunner, id: &RepoIdentity, trusted: bool) -> GitRe
 }
 
 pub fn abort_ongoing_op(r: &GitRunner, id: &RepoIdentity) -> GitResult<GitOpResult> {
-    let sub = ongoing_subcmd(detect_ongoing_op(&id.git_dir), true)?;
-    r.write(&id.worktree_root, &[sub, "--abort"])?;
+    let ongoing = detect_ongoing_op(&id.git_dir);
+    let sub = ongoing_subcmd(ongoing, true)?;
+    r.write(&id.worktree_root, &[sub, "--abort"]).map_err(map_command_error)?;
     crate::rewrite::cleanup_rebase_msg_queue(id);
     Ok(GitOpResult {
         status: GitOpStatus::Succeeded,
         ongoing_op: detect_ongoing_op(&id.git_dir),
         conflicted_files: Vec::new(),
-        summary: format!("已中止 {sub}，仓库已恢复操作前状态"),
+        summary: format!("已中止{}，仓库已恢复操作前状态", ongoing_op_label(ongoing)),
     })
 }
 
@@ -202,8 +226,8 @@ fn build_conflict_labels(id: &RepoIdentity, ongoing: OngoingGitOp) -> (String, S
         OngoingGitOp::CherryPick => (
             "当前分支 (Ours / HEAD)".into(),
             format!(
-                "拣选提交 ({})",
-                marker("CHERRY_PICK_HEAD").map_or_else(|| "拣选提交".into(), |s| short_oid(&s))
+                "Cherry-Pick 提交 ({})",
+                marker("CHERRY_PICK_HEAD").map_or_else(|| "Cherry-Pick 提交".into(), |s| short_oid(&s))
             ),
         ),
         OngoingGitOp::Revert => (
@@ -240,31 +264,35 @@ pub(crate) fn classify_op_outcome(
     r: &GitRunner,
     id: &RepoIdentity,
     res: GitResult<crate::GitOutput>,
-    ok_summary: &str,
+    kind: &OpKind<'_>,
     started_clean: bool,
 ) -> GitResult<GitOpResult> {
     match res {
         Ok(out) => {
-            let msg = out.stdout_lossy().trim().to_string();
+            let stdout = out.stdout_lossy();
+            let stderr = out.stderr_lossy();
             Ok(GitOpResult {
                 status: GitOpStatus::Succeeded,
                 ongoing_op: detect_ongoing_op(&id.git_dir),
                 conflicted_files: Vec::new(),
-                summary: if msg.is_empty() { ok_summary.into() } else { msg },
+                summary: summarize_success_op(kind, &stdout, &stderr),
             })
         }
         Err(err) => {
             let ongoing_op = detect_ongoing_op(&id.git_dir);
             let conflicted_files = collect_conflicted_files(r, id).unwrap_or_default();
             if !conflicted_files.is_empty() || (started_clean && ongoing_op != OngoingGitOp::None) {
+                let empty_pick = ongoing_op == OngoingGitOp::CherryPick && is_empty_cherry_pick_message(&err.to_string());
+                let progress = read_ongoing_progress(&id.git_dir, ongoing_op);
+                let summary = summarize_conflict_outcome(ongoing_op, &conflicted_files, progress, empty_pick);
                 Ok(GitOpResult {
                     status: GitOpStatus::Conflict,
                     ongoing_op,
                     conflicted_files,
-                    summary: "检测到冲突，请逐文件解决后继续或中止".into(),
+                    summary,
                 })
             } else {
-                Err(err)
+                Err(map_command_error(err))
             }
         }
     }

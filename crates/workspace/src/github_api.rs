@@ -197,7 +197,7 @@ impl GitHubApiClient {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(20))
             .redirect(reqwest::redirect::Policy::none())
-            .user_agent("rebased-lite")
+            .user_agent("lightweight-git")
             .build()
             .map_err(|e| WorkspaceError::Validation {
                 message: format!("无法初始化 GitHub HTTP 客户端：{e}"),

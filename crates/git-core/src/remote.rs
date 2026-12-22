@@ -4,6 +4,7 @@ use crate::identity::{detect_ongoing_op, OngoingGitOp, RepoIdentity};
 use crate::process::{require_trusted, validate_branch_name, validate_oid_arg, validate_ref_arg, CancelToken, GitRunner};
 use crate::refs::{list_remotes, pick_default_remote};
 use crate::status::read_status;
+use crate::summary::{map_command_error, summarize_fetch_output, summarize_merge_output, summarize_push_output};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -29,6 +30,7 @@ pub struct PushOptions<'a> {
     pub remote_branch: Option<&'a str>,
     pub set_upstream: bool,
     pub force_with_lease: bool,
+    pub no_verify: bool,
     pub expected_remote_oid: Option<&'a str>,
     pub target_commit_oid: Option<&'a str>,
 }
@@ -76,16 +78,13 @@ pub fn fetch_remote(
         None => pick_default_remote(&remotes).unwrap_or_else(|| remotes[0].name.clone()),
     };
     let err = redact_secrets(
-        r.run_write(Some(&id.worktree_root), &["fetch", "--prune", "--", &target], None, None, cancel)?
+        r.run_write(Some(&id.worktree_root), &["fetch", "--prune", "--", &target], None, None, cancel)
+            .map_err(map_command_error)?
             .stderr_lossy()
             .trim(),
     );
     Ok(FetchOutcome {
-        summary: if err.is_empty() {
-            format!("已从 {target} 获取最新引用")
-        } else {
-            err
-        },
+        summary: summarize_fetch_output(&target, &err),
         remote: target,
     })
 }
@@ -119,27 +118,29 @@ pub fn update_fast_forward(r: &GitRunner, id: &RepoIdentity, trusted: bool) -> G
         Ok(out) => {
             let new_head = read_head_oid(r, id)?;
             let updated = old_head != new_head;
+            let stdout = out.stdout_lossy();
+            let stderr = out.stderr_lossy();
             Ok(UpdateOutcome {
                 updated,
                 old_head,
                 new_head,
                 summary: if updated {
-                    out.stdout_lossy().trim().into()
+                    summarize_merge_output(None, &stdout, &stderr, true)
                 } else {
                     "当前分支已是最新".into()
                 },
             })
         }
-        Err(GitError::CommandFailed { message, .. }) => {
+        Err(GitError::CommandFailed { message, exit_code, .. }) => {
             let low = message.to_lowercase();
             if low.contains("not possible to fast-forward") || low.contains("diverg") {
                 Err(GitError::NonFastForward { message })
             } else {
-                Err(GitError::CommandFailed {
+                Err(map_command_error(GitError::CommandFailed {
                     command: "merge".into(),
-                    exit_code: None,
+                    exit_code,
                     message,
-                })
+                }))
             }
         }
         Err(e) => Err(e),
@@ -266,6 +267,7 @@ pub fn execute_push(
             remote_branch: None,
             set_upstream,
             force_with_lease: false,
+            no_verify: false,
             expected_remote_oid: None,
             target_commit_oid: None,
         },
@@ -284,6 +286,9 @@ pub fn execute_push_with_options(r: &GitRunner, id: &RepoIdentity, opts: PushOpt
     let mut args = vec!["push".to_string()];
     if opts.set_upstream {
         args.push("--set-upstream".into());
+    }
+    if opts.no_verify {
+        args.push("--no-verify".into());
     }
     if opts.force_with_lease {
         let exp = opts
@@ -307,15 +312,11 @@ pub fn execute_push_with_options(r: &GitRunner, id: &RepoIdentity, opts: PushOpt
     };
     args.extend(["--".into(), remote.into(), refspec]);
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let msg = redact_secrets(r.write(&id.worktree_root, &refs)?.stderr_lossy().trim());
+    let msg = redact_secrets(r.write(&id.worktree_root, &refs).map_err(map_command_error)?.stderr_lossy().trim());
     Ok(PushOutcome {
         remote: remote.into(),
         branch: dest.into(),
-        summary: if msg.is_empty() {
-            format!("已推送 {dest} 到 {remote}")
-        } else {
-            msg
-        },
+        summary: summarize_push_output(remote, dest, false, &msg),
     })
 }
 

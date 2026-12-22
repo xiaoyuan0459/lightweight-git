@@ -10,7 +10,7 @@ $ReleaseDir = (Resolve-Path -LiteralPath $ReleaseDir).ProviderPath
 $index = Get-Content -LiteralPath (Join-Path $FrontendDir 'index.html') -Raw
 if ($index -notmatch '<script\s+[^>]*src="(/assets/[^"]+\.js)"') { throw 'Missing frontend entry module.' }
 $entry = $Matches[1]
-$binary = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes((Join-Path $ReleaseDir 'rebased-lite.exe')))
+$binary = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes((Join-Path $ReleaseDir 'lightweight-git.exe')))
 if (!$binary.Contains($entry, [StringComparison]::Ordinal)) {
     throw 'The Windows executable does not embed the current frontend. Use a relative frontendDist.'
 }

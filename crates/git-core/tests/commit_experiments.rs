@@ -1,8 +1,10 @@
 use git_core::commit::{
-    apply_recovery, execute_commit, inspect_recovery, plan_commit, stage_hunk, CommitMode, PathSelection, PostCommitSyncMode,
-    RecoveryRecord, RecoveryStatus,
+    apply_recovery, execute_commit, inspect_recovery, plan_commit, plan_commit_with_options, stage_hunk, CommitMode, PathSelection,
+    PostCommitSyncMode, RecoveryRecord, RecoveryStatus,
 };
+use git_core::config::{write_repo_user_identity, UpdateRepoUserIdentityInput};
 use git_core::diff::{read_diff, DiffTarget};
+use git_core::hooks::{set_repo_hook_enabled, write_repo_hook};
 use git_core::identity::resolve_identity;
 use git_core::process::{GitEnvConfig, GitRunner};
 use git_core::status::read_status;
@@ -491,4 +493,112 @@ fn linked_worktree_shares_repo_id_with_distinct_worktree_id() {
     assert_ne!(main_id.worktree_id, linked_id.worktree_id);
     assert!(!main_id.is_linked_worktree);
     assert!(linked_id.is_linked_worktree);
+}
+
+#[test]
+fn failing_pre_commit_hook_respects_no_verify_and_disable_toggle() {
+    let temp = TempDir::new().unwrap();
+    let (runner, repo_dir) = setup_two_file_repo(&temp);
+    let id = resolve_identity(&runner, &repo_dir, false).unwrap();
+
+    write_repo_hook(&runner, &id, "pre-commit", "#!/bin/sh\necho fail >&2\nexit 1\n", true, true).unwrap();
+    fs::write(repo_dir.join("hook_test.txt"), "edit-1\n").unwrap();
+
+    let blocked_plan = plan_commit(
+        &runner,
+        &id,
+        CommitMode::Checkbox,
+        &[PathSelection::WholeFile {
+            path: "hook_test.txt".into(),
+        }],
+        "blocked by pre-commit",
+        false,
+    )
+    .unwrap();
+    assert!(execute_commit(&runner, &id, &blocked_plan, PostCommitSyncMode::Normal, |_| Ok(())).is_err());
+
+    let bypass_plan = plan_commit_with_options(
+        &runner,
+        &id,
+        CommitMode::Checkbox,
+        &[PathSelection::WholeFile {
+            path: "hook_test.txt".into(),
+        }],
+        "bypass pre-commit",
+        false,
+        true,
+    )
+    .unwrap();
+    let out1 = execute_commit(&runner, &id, &bypass_plan, PostCommitSyncMode::Normal, |_| Ok(())).unwrap();
+    assert!(!out1.short_head.is_empty());
+
+    // Disable pre-commit and verify normal commit succeeds without --no-verify.
+    set_repo_hook_enabled(&runner, &id, "pre-commit", false, true).unwrap();
+    fs::write(repo_dir.join("hook_test.txt"), "edit-2\n").unwrap();
+    let enabled_after_disable = plan_commit(
+        &runner,
+        &id,
+        CommitMode::Checkbox,
+        &[PathSelection::WholeFile {
+            path: "hook_test.txt".into(),
+        }],
+        "commit after disable",
+        false,
+    )
+    .unwrap();
+    let out2 = execute_commit(&runner, &id, &enabled_after_disable, PostCommitSyncMode::Normal, |_| Ok(())).unwrap();
+    assert_ne!(out1.new_head, out2.new_head);
+}
+
+#[test]
+fn local_repo_user_identity_sets_commit_author() {
+    let temp = TempDir::new().unwrap();
+    let cfg = temp.path().join("global.gitconfig");
+    fs::write(&cfg, "[user]\n\tname = Global User\n\temail = global@example.invalid\n").unwrap();
+    let runner = GitRunner::with_env(GitEnvConfig {
+        extra_env: vec![
+            ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+            ("GIT_CONFIG_GLOBAL".into(), cfg.display().to_string()),
+        ],
+        remove_env: vec![
+            "GIT_AUTHOR_NAME".into(),
+            "GIT_AUTHOR_EMAIL".into(),
+            "GIT_COMMITTER_NAME".into(),
+            "GIT_COMMITTER_EMAIL".into(),
+        ],
+    });
+    let repo_dir = temp.path().join("repo");
+    fs::create_dir_all(&repo_dir).unwrap();
+    runner
+        .run_write(Some(&repo_dir), &["init", "-b", "main"], None, None, None)
+        .unwrap();
+    let id = resolve_identity(&runner, &repo_dir, false).unwrap();
+
+    write_repo_user_identity(
+        &runner,
+        &id,
+        &UpdateRepoUserIdentityInput {
+            name: "Project Author".into(),
+            email: "project@example.invalid".into(),
+        },
+        true,
+    )
+    .unwrap();
+
+    fs::write(repo_dir.join("hello.txt"), "hello\n").unwrap();
+    let plan = plan_commit(
+        &runner,
+        &id,
+        CommitMode::Checkbox,
+        &[PathSelection::WholeFile { path: "hello.txt".into() }],
+        "initial commit",
+        false,
+    )
+    .unwrap();
+    execute_commit(&runner, &id, &plan, PostCommitSyncMode::Normal, |_| Ok(())).unwrap();
+    let author = runner
+        .run_read(&repo_dir, &["log", "-1", "--format=%an|%ae"], false, None)
+        .unwrap()
+        .stdout_lossy();
+    assert_eq!(author.trim(), "Project Author|project@example.invalid");
 }

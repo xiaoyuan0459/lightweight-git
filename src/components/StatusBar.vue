@@ -7,6 +7,7 @@ import {
   state, switchCommitMode, switchRepoAccount, testRepoRemoteAuth, t,
 } from "../stores/appStore";
 import Icons from "./Icons.vue";
+import { formatOngoingOpShort, normalizeOngoingOp } from "../utils/gitStates";
 import UiDropdown from "./ui/UiDropdown.vue";
 import UiTooltip from "./ui/UiTooltip.vue";
 
@@ -38,6 +39,20 @@ function onAccountMenuToggle(open: boolean) {
 
 const cancelActive = () => state.activeTaskId && void api.cancelTask(state.activeTaskId);
 
+const conflictCount = computed(() => (state.status?.entries ?? []).filter((e) => e.isConflict).length);
+const ongoingBadgeText = computed(() => {
+  const short = formatOngoingOpShort(state.status?.ongoingOp);
+  if (!short) return "";
+  return conflictCount.value > 0 ? `${short} (${conflictCount.value} 冲突)` : short;
+});
+
+function focusOngoingOpPanel() {
+  if (!state.activeWorktreeId) return;
+  state.viewMode = "single";
+  state.leftPaneOpen = true;
+  state.leftSubTab = "changes";
+}
+
 async function copyRepoPath() {
   const repoPath = activeRepoItem.value?.record.path;
   if (!repoPath) return;
@@ -67,6 +82,17 @@ async function copyRepoPath() {
         <button v-if="state.activeTaskId" class="cancel-link" @click="cancelActive">{{ t("statusbar.cancelTask") }}</button>
       </span>
       <span v-if="state.staleActiveSummary" class="stale-pill">{{ t("statusbar.staleWorkspace") }}</span>
+      <button
+        v-if="normalizeOngoingOp(state.status?.ongoingOp) !== 'none'"
+        type="button"
+        class="ongoing-pill"
+        title="点击打开变更面板继续、跳过或中止当前操作"
+        @click="focusOngoingOpPanel"
+      >
+        {{ ongoingBadgeText }}
+      </button>
+      <span v-else-if="state.status?.detached" class="state-pill">分离 HEAD</span>
+      <span v-else-if="state.status?.unborn" class="state-pill">空仓库</span>
     </div>
 
     <div class="status-group status-right">
@@ -265,6 +291,35 @@ async function copyRepoPath() {
 
 .stale-pill {
   color: var(--status-warning);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ongoing-pill {
+  height: 18px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--status-warning) 50%, transparent);
+  background: color-mix(in srgb, var(--status-warning) 14%, transparent);
+  color: var(--status-warning);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.ongoing-pill:hover {
+  background: color-mix(in srgb, var(--status-warning) 24%, transparent);
+}
+
+.state-pill {
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--bg-hover);
+  color: var(--text-muted);
+  font-size: 11px;
   white-space: nowrap;
   flex-shrink: 0;
 }

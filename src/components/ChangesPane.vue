@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
+import { useVirtualizer } from "@tanstack/vue-virtual";
 import {
   ContextMenuContent, ContextMenuItem, ContextMenuPortal, ContextMenuRoot,
   ContextMenuSeparator, ContextMenuTrigger, DropdownMenuItem, DropdownMenuSeparator,
@@ -9,15 +10,16 @@ import type { DiffTarget, FileChangeEntry } from "../api/types";
 import {
   activeRepoItem, copyPatchToClipboard, effectiveCommitMode, expandUntrackedDirectory,
   handleGitOpResult, loadCommitMessageHistory, openBlameTab, openCombinedDiffTab, openCommitPreview,
-  openConflictTab, openDiffTab, openFileHistoryTab, persistDraftNow, quickShelveSilently,
-  quickStashSilently, refreshActiveRepo, schedulePersistDraft, setError, state, switchCommitMode,
-  t, toggleAmend,
+  openConflictTab, openDiffTab, openFileHistoryTab, persistDraftNow, refreshActiveRepo,
+  schedulePersistDraft, setError, state, switchCommitMode, t, toggleAmend,
 } from "../stores/appStore";
 import { reformatCommitMessage } from "../utils/commitFormat";
 import { buildCompactFileTree, collectFolderKeys, flattenFileTree, type FlatTreeRow } from "../utils/fileTree";
+import { canContinueOrAbortOngoingOp, canSkipOngoingOp, formatOngoingOpLabel, normalizeOngoingOp } from "../utils/gitStates";
 import { markOverlayDismissed } from "../utils/overlayGuard";
 import FileIcon from "./FileIcon.vue";
 import Icons from "./Icons.vue";
+import SavedPatchesPane from "./SavedPatchesPane.vue";
 import UiDropdown from "./ui/UiDropdown.vue";
 import UiPopover from "./ui/UiPopover.vue";
 import UiTooltip from "./ui/UiTooltip.vue";
@@ -37,6 +39,18 @@ interface TreeSection {
   rowAction?: "stage" | "unstage";
 }
 
+type ChangeVirtualRow =
+  | { kind: "conflictHeader"; key: string; count: number }
+  | { kind: "conflict"; key: string; entry: FileChangeEntry; section: SectionKind }
+  | { kind: "stageBar"; key: string }
+  | { kind: "sectionHeader"; key: string; sec: TreeSection }
+  | { kind: "folder"; key: string; folderKey: string; sec: TreeSection; treeRow: FlatTreeRow<FileChangeEntry> }
+  | { kind: "file"; key: string; sec: TreeSection; treeRow: FlatTreeRow<FileChangeEntry>; entry: FileChangeEntry }
+  | { kind: "empty"; key: string; text: string }
+  | { kind: "ignoredHeader"; key: string; count: number }
+  | { kind: "ignoredFile"; key: string; entry: FileChangeEntry };
+
+const changesTreeRef = ref<HTMLDivElement | null>(null);
 const messageInputRef = ref<HTMLTextAreaElement | null>(null);
 const isComposing = ref(false);
 const collapsedSections = ref<Record<string, boolean>>({});
@@ -52,15 +66,10 @@ watch(historyMenuOpen, (open) => { if (open) void loadCommitMessageHistory(); })
 
 // Unresolved conflicts are ALWAYS global (never hidden by changelist filters).
 const conflictChanges = computed(() => (state.status?.entries ?? []).filter((e) => e.isConflict));
-const ONGOING_OP_LABELS: Record<string, string> = {
-  merge: "合并 (Merge)",
-  rebase: "变基 (Rebase)",
-  "rebase-interactive": "交互式变基 (Interactive Rebase)",
-  "cherry-pick": "拣选 (Cherry-pick)",
-  revert: "还原 (Revert)",
-  bisect: "二分查找 (Bisect)",
-};
-const ongoingOpLabel = computed(() => ONGOING_OP_LABELS[state.status?.ongoingOp ?? ""] ?? state.status?.ongoingOp ?? "");
+const ongoingOpNormalized = computed(() => normalizeOngoingOp(state.status?.ongoingOp));
+const ongoingOpLabel = computed(() => formatOngoingOpLabel(state.status?.ongoingOp));
+const allowContinueOrAbort = computed(() => canContinueOrAbortOngoingOp(state.status?.ongoingOp));
+const allowSkipOngoing = computed(() => canSkipOngoingOp(state.status?.ongoingOp));
 
 const expandedAll = computed<FileChangeEntry[]>(() => {
   const out: FileChangeEntry[] = [];
@@ -119,8 +128,8 @@ const treeSections = computed<TreeSection[]>(() => effectiveCommitMode.value ===
       buildSection("untracked", "未跟踪文件", "untracked", untrackedChanges.value, { emptyText: "无未跟踪文件", collapsible: true, checkbox: true }),
     ]
   : [
-      buildSection("staged", "已暂存", "staged", stagedEntries.value, { emptyText: "", collapsible: true, bulkLabel: "全部取消暂存", rowAction: "unstage" }),
-      buildSection("unstaged", "未暂存", "unstaged", unstagedEntries.value, { emptyText: "", collapsible: true, bulkLabel: "全部暂存", rowAction: "stage" }),
+      buildSection("staged", "已加入索引", "staged", stagedEntries.value, { emptyText: "", collapsible: true, bulkLabel: "全部移出索引", rowAction: "unstage" }),
+      buildSection("unstaged", "未加入索引", "unstaged", unstagedEntries.value, { emptyText: "", collapsible: true, bulkLabel: "全部加入索引", rowAction: "stage" }),
       buildSection("untracked", "未跟踪文件", "untracked", untrackedChanges.value, { emptyText: "", collapsible: true, rowAction: "stage" }),
     ],
 );
@@ -129,6 +138,65 @@ function expandAllFolders() {
   collapsedSections.value = {};
   collapsedFolders.value = {};
 }
+
+const flatChangeRows = computed<ChangeVirtualRow[]>(() => {
+  const rows: ChangeVirtualRow[] = [];
+  if (conflictChanges.value.length > 0) {
+    rows.push({ kind: "conflictHeader", key: "sec:conflict", count: conflictChanges.value.length });
+    for (const entry of conflictChanges.value) {
+      rows.push({ kind: "conflict", key: `conflict:${entry.path}`, entry, section: "unstaged" });
+    }
+  }
+  if (effectiveCommitMode.value === "stage") {
+    rows.push({ kind: "stageBar", key: "bar:stage" });
+  }
+  for (const sec of treeSections.value) {
+    rows.push({ kind: "sectionHeader", key: `sechdr:${sec.key}`, sec });
+    if (!sec.collapsible || !collapsedSections.value[sec.key]) {
+      for (const treeRow of sec.rows) {
+        if (treeRow.kind === "folder") {
+          rows.push({ kind: "folder", key: `fld:${treeRow.key}`, folderKey: treeRow.key, sec, treeRow });
+        } else if (treeRow.item) {
+          rows.push({ kind: "file", key: `file:${treeRow.key}`, sec, treeRow, entry: treeRow.item });
+        }
+      }
+      if (sec.emptyText && sec.entries.length === 0) {
+        rows.push({ kind: "empty", key: `empty:${sec.key}`, text: sec.emptyText });
+      }
+    }
+  }
+  if (effectiveCommitMode.value === "stage" && state.includeIgnored) {
+    rows.push({ kind: "ignoredHeader", key: "sec:ignored", count: ignoredChanges.value.length });
+    for (const entry of ignoredChanges.value) {
+      rows.push({ kind: "ignoredFile", key: `ign:${entry.path}`, entry });
+    }
+  }
+  return rows;
+});
+
+const changesVirtualizer = useVirtualizer(computed(() => ({
+  count: flatChangeRows.value.length,
+  getScrollElement: () => changesTreeRef.value,
+  estimateSize: (i: number) => {
+    const k = flatChangeRows.value[i]?.kind;
+    if (k === "stageBar") return 34;
+    if (k === "empty") return 36;
+    if (k === "sectionHeader" || k === "conflictHeader" || k === "ignoredHeader") return 26;
+    return 24;
+  },
+  overscan: 12,
+  getItemKey: (i: number) => flatChangeRows.value[i]?.key ?? i,
+})));
+
+const measureChangeRow = (el: unknown) => {
+  if (el instanceof HTMLElement) {
+    changesVirtualizer.value.measureElement(el);
+  }
+};
+
+watch([flatChangeRows, effectiveCommitMode], () => {
+  void nextTick(() => changesVirtualizer.value.measure());
+});
 
 function collapseAllFolders() {
   const next: Record<string, boolean> = {};
@@ -210,12 +278,25 @@ function handleRowSelect(entry: FileChangeEntry, section: SectionKind) {
   if (state.settings.singleClickPreview) void openEntryDiff(entry, section);
 }
 
-function handleRowKeyDown(event: KeyboardEvent, entry: FileChangeEntry, section: SectionKind) {
+function handleRowKeyDown(event: KeyboardEvent, entry: FileChangeEntry, section: SectionKind, rowIndex: number) {
   if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-    const cur = event.currentTarget as HTMLElement | null;
-    const rows = Array.from(cur?.closest(".changes-tree")?.querySelectorAll<HTMLElement>(".file-row[tabindex='0']") ?? []);
-    const next = rows[rows.indexOf(cur!) + (event.key === "ArrowDown" ? 1 : -1)];
-    if (next) { event.preventDefault(); next.focus(); next.click(); }
+    const delta = event.key === "ArrowDown" ? 1 : -1;
+    const rows = flatChangeRows.value;
+    let nextIdx = -1;
+    for (let i = rowIndex + delta; i >= 0 && i < rows.length; i += delta) {
+      const k = rows[i].kind;
+      if (k === "conflict" || k === "file") { nextIdx = i; break; }
+    }
+    if (nextIdx >= 0) {
+      event.preventDefault();
+      const target = rows[nextIdx] as Extract<ChangeVirtualRow, { kind: "conflict" | "file" }>;
+      const targetSection = target.kind === "conflict" ? target.section : target.sec.section;
+      handleRowSelect(target.entry, targetSection);
+      changesVirtualizer.value.scrollToIndex(nextIdx, { align: "auto" });
+      void nextTick(() => {
+        changesTreeRef.value?.querySelector<HTMLElement>(`[data-vrow-idx="${nextIdx}"]`)?.focus();
+      });
+    }
   } else if (event.key === " " && effectiveCommitMode.value === "checkbox") {
     event.preventDefault(); toggleFileCheck(entry);
   } else if (event.key === "Enter") {
@@ -259,18 +340,6 @@ async function runWithRefresh(fn: (wtId: string) => Promise<void>) {
   try { await fn(state.activeWorktreeId); await refreshActiveRepo(); } catch (err) { setError(err); }
 }
 
-async function runStashApply(refName: string, pop: boolean) {
-  if (!state.activeWorktreeId) return;
-  try {
-    const out = pop ? await api.stashPop(state.activeWorktreeId, refName) : await api.stashApply(state.activeWorktreeId, refName);
-    await refreshActiveRepo();
-    if (out.hadConflicts) {
-      state.bannerError = out.summary;
-      if (out.conflictedFiles.length > 0) await openConflictTab(out.conflictedFiles[0]);
-    } else state.bannerNotice = out.summary;
-  } catch (err) { setError(err); }
-}
-
 async function runChangelistOp(fn: (wtId: string) => Promise<void>) {
   if (!state.activeWorktreeId) return;
   try { await fn(state.activeWorktreeId); state.changelists = await api.listChangelists(state.activeWorktreeId); } catch (err) { setError(err); }
@@ -282,7 +351,7 @@ function copyCtxPath(path: string) {
 }
 
 function intentAddCtx(path: string) {
-  void runWithRefresh(async (wt) => { await api.stageIntentToAdd(wt, [path]); state.bannerNotice = `已标记意图跟踪: ${path}`; });
+  void runWithRefresh(async (wt) => { await api.stageIntentToAdd(wt, [path]); state.bannerNotice = `已标记为待跟踪: ${path}`; });
 }
 
 function moveCtxToChangelist(clId: string, path: string) {
@@ -301,9 +370,24 @@ const validationReason = computed<string | null>(() => {
       Object.keys(state.checkedLines).some((p) => hasLineSelection(p) && selectable.has(p));
     if (!hasSel && !state.amendMode) return "请勾选至少一个文件、代码块或代码行";
   } else if (stagedEntries.value.length === 0 && !state.amendMode) {
-    return "暂存区为空，请先暂存文件、代码块或行";
+    return "索引区为空，请先将文件、代码块或行加入索引";
   }
   return null;
+});
+
+const effectiveAuthorText = computed(() => {
+  const id = state.repoUserIdentity;
+  if (!id || (!id.effectiveName && !id.effectiveEmail)) return null;
+  return `${id.effectiveName || "?"} <${id.effectiveEmail || "?"}>`;
+});
+
+const authorSourceLabel = computed(() => {
+  const id = state.repoUserIdentity;
+  if (!id) return "";
+  if (id.nameSource === "local" || id.emailSource === "local") return t("identity.sourceLocal");
+  if (id.nameSource === "global" || id.emailSource === "global") return t("identity.sourceGlobal");
+  if (id.nameSource === "inherited" || id.emailSource === "inherited") return t("identity.sourceInherited");
+  return "";
 });
 
 function onMessageKeyDown(event: KeyboardEvent) {
@@ -345,12 +429,12 @@ function onMessageKeyDown(event: KeyboardEvent) {
         </UiTooltip>
         <UiTooltip
           v-if="effectiveCommitMode === 'checkbox' && trackedChanges.some((e) => e.isStaged)"
-          text="已有暂存路径不可勾选，以防混入提交；点击切换到暂存区模式"
+          text="已有加入索引的路径不可勾选，以防混入提交；点击切换到索引区模式"
           side="bottom"
         >
           <button
             class="icon-btn sm warn-ico"
-            aria-label="已有暂存路径不可勾选，点击切换到暂存区模式"
+            aria-label="已有加入索引的路径不可勾选，点击切换到索引区模式"
             @click="switchCommitMode('stage', 'workspace')"
           >
             <Icons name="alert" :size="14" />
@@ -369,11 +453,17 @@ function onMessageKeyDown(event: KeyboardEvent) {
           <DropdownMenuItem class="ui-menu-item" @select="openWorkingCombinedDiff()">打开工作区组合差异</DropdownMenuItem>
           <DropdownMenuSeparator class="ui-menu-sep" />
           <DropdownMenuItem class="ui-menu-item" @select="state.modal = { kind: 'shelve', targetPaths: selectedOrActivePaths() }">搁置所选改动…</DropdownMenuItem>
-          <DropdownMenuItem class="ui-menu-item" @select="state.modal = { kind: 'stashSave', targetPaths: selectedOrActivePaths() }">储藏所选改动…</DropdownMenuItem>
+          <DropdownMenuItem class="ui-menu-item" @select="state.modal = { kind: 'stashSave', targetPaths: selectedOrActivePaths() }">暂存所选改动…</DropdownMenuItem>
           <DropdownMenuItem class="ui-menu-item danger" @select="state.modal = { kind: 'confirmRevert', targetPaths: selectedOrActivePaths() }">回滚所选改动…</DropdownMenuItem>
           <DropdownMenuSeparator class="ui-menu-sep" />
           <DropdownMenuItem class="ui-menu-item" @select="switchCommitMode(effectiveCommitMode === 'checkbox' ? 'stage' : 'checkbox', 'workspace')">
-            切换到{{ effectiveCommitMode === "checkbox" ? "暂存区模式" : "勾选模式" }}
+            切换到{{ effectiveCommitMode === "checkbox" ? "索引区模式" : "勾选模式" }}
+          </DropdownMenuItem>
+          <DropdownMenuItem class="ui-menu-item" @select="state.modal = { kind: 'settings', settingsSection: 'git' }">
+            {{ t("commit.manageIdentity") }}
+          </DropdownMenuItem>
+          <DropdownMenuItem class="ui-menu-item" @select="state.modal = { kind: 'settings', settingsSection: 'hooks' }">
+            {{ t("commit.manageHooks") }}
           </DropdownMenuItem>
         </UiDropdown>
       </div>
@@ -395,8 +485,8 @@ function onMessageKeyDown(event: KeyboardEvent) {
           <UiTooltip text="搁置改动 (Shelve)" side="bottom">
             <button class="icon-btn sm" aria-label="搁置改动" @click="state.modal = { kind: 'shelve', targetPaths: selectedOrActivePaths() }"><Icons name="shelve" :size="14" /></button>
           </UiTooltip>
-          <UiTooltip text="储藏改动 (Stash)" side="bottom">
-            <button class="icon-btn sm" aria-label="储藏改动" @click="state.modal = { kind: 'stashSave', targetPaths: selectedOrActivePaths() }"><Icons name="stash" :size="14" /></button>
+          <UiTooltip text="暂存改动 (Stash)" side="bottom">
+            <button class="icon-btn sm" aria-label="暂存改动" @click="state.modal = { kind: 'stashSave', targetPaths: selectedOrActivePaths() }"><Icons name="stash" :size="14" /></button>
           </UiTooltip>
           <span class="tool-sep" />
           <UiTooltip text="变更列表管理" side="bottom">
@@ -437,137 +527,189 @@ function onMessageKeyDown(event: KeyboardEvent) {
         <button class="link-btn" @click="api.trustRepository(activeRepoItem.record.worktreeId, true).then(refreshActiveRepo)">设为信任</button>
       </div>
 
-      <div v-if="state.status?.ongoingOp && state.status.ongoingOp !== 'none'" class="warn-strip">
+      <div v-if="ongoingOpNormalized !== 'none'" class="warn-strip">
         <span>进行中：<strong>{{ ongoingOpLabel }}</strong></span>
-        <div class="row-gap">
+        <div v-if="allowContinueOrAbort" class="row-gap">
           <button class="mini-action primary-mini" :disabled="conflictChanges.length > 0" @click="state.activeWorktreeId && api.continueOngoingOp(state.activeWorktreeId).then(handleGitOpResult).catch(setError)">继续</button>
-          <button v-if="['rebase', 'rebase-interactive', 'cherry-pick'].includes(state.status.ongoingOp)" class="mini-action" @click="state.activeWorktreeId && api.skipOngoingOp(state.activeWorktreeId).then(handleGitOpResult).catch(setError)">跳过</button>
+          <button v-if="allowSkipOngoing" class="mini-action" @click="state.activeWorktreeId && api.skipOngoingOp(state.activeWorktreeId).then(handleGitOpResult).catch(setError)">跳过</button>
           <button class="mini-action danger-mini" @click="state.activeWorktreeId && api.abortOngoingOp(state.activeWorktreeId).then(handleGitOpResult).catch(setError)">中止</button>
         </div>
+        <span v-else-if="ongoingOpNormalized === 'bisect'" class="muted">请完成 bisect 排查并执行 git bisect reset</span>
       </div>
 
       <div class="ctx-guard" @contextmenu.capture="onTreeContextCapture">
         <ContextMenuRoot>
           <ContextMenuTrigger as-child>
-            <div class="changes-tree" role="tree">
-              <template v-if="conflictChanges.length > 0">
-                <div class="section-row conflict">
-                  <span>冲突 ({{ conflictChanges.length }}) · 双击三方合并</span>
-                </div>
+            <div ref="changesTreeRef" class="changes-tree" role="tree">
+              <div class="changes-vlist" :style="{ height: `${changesVirtualizer.getTotalSize()}px` }">
                 <div
-                  v-for="entry in conflictChanges"
-                  :key="`conflict:${entry.path}`"
-                  :data-ctx-key="`conflict:${entry.path}`"
-                  class="tree-row file-row"
-                  tabindex="0"
-                  :class="{ selected: state.selectedChangePath === entry.path }"
-                  @click="handleRowSelect(entry, 'unstaged')"
-                  @dblclick="openConflictTab(entry.path)"
+                  v-for="vItem in changesVirtualizer.getVirtualItems()"
+                  :key="String(vItem.key)"
+                  :ref="measureChangeRow"
+                  :data-index="vItem.index"
+                  class="changes-vrow"
+                  :style="{ transform: `translateY(${vItem.start}px)` }"
                 >
-                  <FileIcon :path="entry.path" :size="15" />
-                  <span class="file-name st-conflict">{{ entry.path }}</span>
-                  <button class="mini-action" @click.stop="openConflictTab(entry.path)">解决…</button>
-                </div>
-              </template>
-
-              <div v-if="effectiveCommitMode === 'stage'" class="bar-strip">
-                <button class="mini-action" @click="runWithRefresh((wt) => api.stageTrackedOnly(wt))">暂存已跟踪</button>
-                <button class="mini-action" @click="runWithRefresh((wt) => api.stageAll(wt))">全部暂存</button>
-                <button class="mini-action" @click="state.includeIgnored = !state.includeIgnored; refreshActiveRepo()">{{ state.includeIgnored ? "隐藏忽略" : "显示忽略" }}</button>
-              </div>
-
-              <template v-for="sec in treeSections" :key="sec.key">
-                <div class="section-row" @click="sec.collapsible && (collapsedSections[sec.key] = !collapsedSections[sec.key])">
-                  <Icons :name="sec.collapsible && collapsedSections[sec.key] ? 'chevron-right' : 'chevron-down'" :size="12" class="chev-ico" />
-                  <input
-                    v-if="sec.checkbox"
-                    type="checkbox"
-                    :disabled="sec.entries.filter((e) => !e.isStaged).length === 0"
-                    :checked="folderCheckState(sec.entries) === 'all'"
-                    :indeterminate="folderCheckState(sec.entries) === 'partial'"
-                    @click.stop
-                    @change="toggleFolderCheck(sec.entries)"
-                  />
-                  <span class="sec-title">{{ sec.title }}</span>
-                  <span class="sec-count">{{ sec.entries.length }} 个文件</span>
-                  <button
-                    v-if="sec.bulkLabel && sec.entries.length > 0"
-                    class="mini-action row-end-btn"
-                    @click.stop="runWithRefresh((wt) => sec.rowAction === 'unstage' ? api.unstagePaths(wt, sec.entries.map((e) => e.path)) : api.stagePaths(wt, sec.entries.map((e) => e.path)))"
-                  >
-                    {{ sec.bulkLabel }}
-                  </button>
-                </div>
-
-                <template v-if="!sec.collapsible || !collapsedSections[sec.key]">
-                  <template v-for="row in sec.rows" :key="row.key">
-                    <!-- Folder Row -->
+                  <template v-if="flatChangeRows[vItem.index]?.kind === 'conflictHeader'">
                     <div
-                      v-if="row.kind === 'folder'"
-                      class="tree-row folder-row"
-                      @click="collapsedFolders[row.key] = !collapsedFolders[row.key]"
+                      v-for="vrow in [flatChangeRows[vItem.index] as Extract<ChangeVirtualRow, { kind: 'conflictHeader' }>]"
+                      :key="vrow.key"
+                      class="section-row conflict"
                     >
-                      <span v-for="lvl in row.depth + 1" :key="lvl" class="indent-guide" />
-                      <Icons :name="collapsedFolders[row.key] ? 'chevron-right' : 'chevron-down'" :size="12" class="chev-ico" />
-                      <input
-                        v-if="sec.checkbox && row.allItems"
-                        type="checkbox"
-                        :checked="folderCheckState(row.allItems) === 'all'"
-                        :indeterminate="folderCheckState(row.allItems) === 'partial'"
-                        @click.stop
-                        @change="toggleFolderCheck(row.allItems)"
-                      />
-                      <Icons name="folder" :size="15" class="folder-ico" />
-                      <span class="folder-name">{{ row.name }}</span>
-                      <span class="sec-count">{{ row.fileCount }}</span>
-                    </div>
-
-                    <!-- File Row -->
-                    <div
-                      v-else-if="row.item"
-                      :data-ctx-key="`${sec.section}:${row.item.path}`"
-                      class="tree-row file-row"
-                      :class="{ selected: state.selectedChangePath === row.item.path && state.selectedChangeSection === sec.section }"
-                      tabindex="0"
-                      @click="handleRowSelect(row.item, sec.section)"
-                      @dblclick="openEntryDiff(row.item, sec.section)"
-                      @keydown="handleRowKeyDown($event, row.item, sec.section)"
-                    >
-                      <span v-for="lvl in row.depth + 1" :key="lvl" class="indent-guide" />
-                      <input
-                        v-if="sec.checkbox"
-                        type="checkbox"
-                        :disabled="row.item.isStaged"
-                        :checked="isChecked(row.item.path)"
-                        :indeterminate="isIndeterminate(row.item.path)"
-                        @click.stop
-                        @change="toggleFileCheck(row.item)"
-                      />
-                      <FileIcon :path="row.item.path" :size="15" class="file-ico" />
-                      <span class="file-name" :class="fileStatusClass(row.item, sec.section)" :title="row.item.path">{{ row.name }}</span>
-                      <span v-if="!state.groupChangesByTree && row.parentFolder" class="file-dir">{{ row.parentFolder }}</span>
-                      <template v-if="sec.checkbox">
-                        <span v-if="row.item.isStaged" class="tag-pill">已暂存</span>
-                        <span v-else-if="hasLineSelection(row.item.path)" class="tag-pill">逐行</span>
-                        <span v-else-if="isIndeterminate(row.item.path)" class="tag-pill">部分块</span>
-                      </template>
-                      <button v-if="row.item.isUntracked && row.item.path.endsWith('/')" class="mini-action row-hover-action" @click.stop="expandUntrackedDirectory(row.item.path)">展开</button>
-                      <button v-if="sec.rowAction === 'stage'" class="mini-action row-hover-action" @click.stop="runWithRefresh((wt) => api.stagePaths(wt, [row.item!.path]))">暂存</button>
-                      <button v-else-if="sec.rowAction === 'unstage'" class="mini-action row-hover-action" @click.stop="runWithRefresh((wt) => api.unstagePaths(wt, [row.item!.path]))">取消</button>
+                      <span>冲突 ({{ vrow.count }}) · 双击三方合并</span>
                     </div>
                   </template>
-                  <div v-if="sec.emptyText && sec.entries.length === 0" class="empty-section">{{ sec.emptyText }}</div>
-                </template>
-              </template>
 
-              <template v-if="effectiveCommitMode === 'stage' && state.includeIgnored">
-                <div class="section-row"><span>已忽略</span><span class="sec-count">{{ ignoredChanges.length }}</span></div>
-                <div v-for="entry in ignoredChanges" :key="`ign:${entry.path}`" class="tree-row file-row">
-                  <span class="indent-guide" />
-                  <FileIcon :path="entry.path" :size="15" />
-                  <span class="file-name st-ignored" :title="entry.path">{{ entry.path }}</span>
+                  <template v-else-if="flatChangeRows[vItem.index]?.kind === 'conflict'">
+                    <div
+                      v-for="vrow in [flatChangeRows[vItem.index] as Extract<ChangeVirtualRow, { kind: 'conflict' }>]"
+                      :key="vrow.key"
+                      :data-ctx-key="`conflict:${vrow.entry.path}`"
+                      :data-vrow-idx="vItem.index"
+                      class="tree-row file-row"
+                      tabindex="0"
+                      :class="{ selected: state.selectedChangePath === vrow.entry.path }"
+                      @click="handleRowSelect(vrow.entry, 'unstaged')"
+                      @dblclick="openConflictTab(vrow.entry.path)"
+                      @keydown="handleRowKeyDown($event, vrow.entry, 'unstaged', vItem.index)"
+                    >
+                      <FileIcon :path="vrow.entry.path" :size="15" />
+                      <span class="file-name st-conflict">{{ vrow.entry.path }}</span>
+                      <button class="mini-action" @click.stop="openConflictTab(vrow.entry.path)">解决…</button>
+                    </div>
+                  </template>
+
+                  <template v-else-if="flatChangeRows[vItem.index]?.kind === 'stageBar'">
+                    <div class="bar-strip">
+                      <button class="mini-action" @click="runWithRefresh((wt) => api.stageTrackedOnly(wt))">已跟踪加入索引</button>
+                      <button class="mini-action" @click="runWithRefresh((wt) => api.stageAll(wt))">全部加入索引</button>
+                      <button class="mini-action" @click="state.includeIgnored = !state.includeIgnored; refreshActiveRepo()">{{ state.includeIgnored ? "隐藏忽略" : "显示忽略" }}</button>
+                    </div>
+                  </template>
+
+                  <template v-else-if="flatChangeRows[vItem.index]?.kind === 'sectionHeader'">
+                    <div
+                      v-for="vrow in [flatChangeRows[vItem.index] as Extract<ChangeVirtualRow, { kind: 'sectionHeader' }>]"
+                      :key="vrow.key"
+                      class="section-row"
+                      @click="vrow.sec.collapsible && (collapsedSections[vrow.sec.key] = !collapsedSections[vrow.sec.key])"
+                    >
+                      <Icons :name="vrow.sec.collapsible && collapsedSections[vrow.sec.key] ? 'chevron-right' : 'chevron-down'" :size="12" class="chev-ico" />
+                      <input
+                        v-if="vrow.sec.checkbox"
+                        type="checkbox"
+                        :disabled="vrow.sec.entries.filter((e) => !e.isStaged).length === 0"
+                        :checked="folderCheckState(vrow.sec.entries) === 'all'"
+                        :indeterminate="folderCheckState(vrow.sec.entries) === 'partial'"
+                        @click.stop
+                        @change="toggleFolderCheck(vrow.sec.entries)"
+                      />
+                      <span class="sec-title">{{ vrow.sec.title }}</span>
+                      <span class="sec-count">{{ vrow.sec.entries.length }} 个文件</span>
+                      <button
+                        v-if="vrow.sec.bulkLabel && vrow.sec.entries.length > 0"
+                        class="mini-action row-end-btn"
+                        @click.stop="runWithRefresh((wt) => vrow.sec.rowAction === 'unstage' ? api.unstagePaths(wt, vrow.sec.entries.map((e) => e.path)) : api.stagePaths(wt, vrow.sec.entries.map((e) => e.path)))"
+                      >
+                        {{ vrow.sec.bulkLabel }}
+                      </button>
+                    </div>
+                  </template>
+
+                  <template v-else-if="flatChangeRows[vItem.index]?.kind === 'folder'">
+                    <div
+                      v-for="vrow in [flatChangeRows[vItem.index] as Extract<ChangeVirtualRow, { kind: 'folder' }>]"
+                      :key="vrow.key"
+                      class="tree-row folder-row"
+                      @click="collapsedFolders[vrow.folderKey] = !collapsedFolders[vrow.folderKey]"
+                    >
+                      <span v-for="lvl in vrow.treeRow.depth + 1" :key="lvl" class="indent-guide" />
+                      <Icons :name="collapsedFolders[vrow.folderKey] ? 'chevron-right' : 'chevron-down'" :size="12" class="chev-ico" />
+                      <input
+                        v-if="vrow.sec.checkbox && vrow.treeRow.allItems"
+                        type="checkbox"
+                        :checked="folderCheckState(vrow.treeRow.allItems) === 'all'"
+                        :indeterminate="folderCheckState(vrow.treeRow.allItems) === 'partial'"
+                        @click.stop
+                        @change="toggleFolderCheck(vrow.treeRow.allItems)"
+                      />
+                      <Icons name="folder" :size="15" class="folder-ico" />
+                      <span class="folder-name">{{ vrow.treeRow.name }}</span>
+                      <span class="sec-count">{{ vrow.treeRow.fileCount }}</span>
+                    </div>
+                  </template>
+
+                  <template v-else-if="flatChangeRows[vItem.index]?.kind === 'file'">
+                    <div
+                      v-for="vrow in [flatChangeRows[vItem.index] as Extract<ChangeVirtualRow, { kind: 'file' }>]"
+                      :key="vrow.key"
+                      :data-ctx-key="`${vrow.sec.section}:${vrow.entry.path}`"
+                      :data-vrow-idx="vItem.index"
+                      class="tree-row file-row"
+                      :class="{ selected: state.selectedChangePath === vrow.entry.path && state.selectedChangeSection === vrow.sec.section }"
+                      tabindex="0"
+                      @click="handleRowSelect(vrow.entry, vrow.sec.section)"
+                      @dblclick="openEntryDiff(vrow.entry, vrow.sec.section)"
+                      @keydown="handleRowKeyDown($event, vrow.entry, vrow.sec.section, vItem.index)"
+                    >
+                      <span v-for="lvl in vrow.treeRow.depth + 1" :key="lvl" class="indent-guide" />
+                      <input
+                        v-if="vrow.sec.checkbox"
+                        type="checkbox"
+                        :disabled="vrow.entry.isStaged"
+                        :checked="isChecked(vrow.entry.path)"
+                        :indeterminate="isIndeterminate(vrow.entry.path)"
+                        @click.stop
+                        @change="toggleFileCheck(vrow.entry)"
+                      />
+                      <FileIcon :path="vrow.entry.path" :size="15" class="file-ico" />
+                      <span class="file-name" :class="fileStatusClass(vrow.entry, vrow.sec.section)" :title="vrow.entry.path">{{ vrow.treeRow.name }}</span>
+                      <span v-if="!state.groupChangesByTree && vrow.treeRow.parentFolder" class="file-dir">{{ vrow.treeRow.parentFolder }}</span>
+                      <template v-if="vrow.sec.checkbox">
+                        <span v-if="vrow.entry.isStaged" class="tag-pill">已在索引</span>
+                        <span v-else-if="hasLineSelection(vrow.entry.path)" class="tag-pill">逐行</span>
+                        <span v-else-if="isIndeterminate(vrow.entry.path)" class="tag-pill">部分块</span>
+                      </template>
+                      <button v-if="vrow.entry.isUntracked && vrow.entry.path.endsWith('/')" class="mini-action row-hover-action" @click.stop="expandUntrackedDirectory(vrow.entry.path)">展开</button>
+                      <button v-if="vrow.sec.rowAction === 'stage'" class="mini-action row-hover-action" @click.stop="runWithRefresh((wt) => api.stagePaths(wt, [vrow.entry.path]))">加入索引</button>
+                      <button v-else-if="vrow.sec.rowAction === 'unstage'" class="mini-action row-hover-action" @click.stop="runWithRefresh((wt) => api.unstagePaths(wt, [vrow.entry.path]))">移出索引</button>
+                    </div>
+                  </template>
+
+                  <template v-else-if="flatChangeRows[vItem.index]?.kind === 'empty'">
+                    <div
+                      v-for="vrow in [flatChangeRows[vItem.index] as Extract<ChangeVirtualRow, { kind: 'empty' }>]"
+                      :key="vrow.key"
+                      class="empty-section"
+                    >
+                      {{ vrow.text }}
+                    </div>
+                  </template>
+
+                  <template v-else-if="flatChangeRows[vItem.index]?.kind === 'ignoredHeader'">
+                    <div
+                      v-for="vrow in [flatChangeRows[vItem.index] as Extract<ChangeVirtualRow, { kind: 'ignoredHeader' }>]"
+                      :key="vrow.key"
+                      class="section-row"
+                    >
+                      <span>已忽略</span>
+                      <span class="sec-count">{{ vrow.count }}</span>
+                    </div>
+                  </template>
+
+                  <template v-else-if="flatChangeRows[vItem.index]?.kind === 'ignoredFile'">
+                    <div
+                      v-for="vrow in [flatChangeRows[vItem.index] as Extract<ChangeVirtualRow, { kind: 'ignoredFile' }>]"
+                      :key="vrow.key"
+                      class="tree-row file-row"
+                    >
+                      <span class="indent-guide" />
+                      <FileIcon :path="vrow.entry.path" :size="15" />
+                      <span class="file-name st-ignored" :title="vrow.entry.path">{{ vrow.entry.path }}</span>
+                    </div>
+                  </template>
                 </div>
-              </template>
+              </div>
             </div>
           </ContextMenuTrigger>
 
@@ -581,12 +723,12 @@ function onMessageKeyDown(event: KeyboardEvent) {
             >
               <ContextMenuItem class="ui-menu-item" @select="openEntryDiff(ctxTarget.entry, ctxTarget.section)">查看差异</ContextMenuItem>
               <ContextMenuItem class="ui-menu-item" @select="openFileHistoryTab(ctxTarget.entry.path)">查看文件历史</ContextMenuItem>
-              <ContextMenuItem class="ui-menu-item" @select="openBlameTab(ctxTarget.entry.path)">逐行追溯 (Blame)</ContextMenuItem>
+              <ContextMenuItem class="ui-menu-item" @select="openBlameTab(ctxTarget.entry.path)">代码追溯 (Blame)</ContextMenuItem>
               <ContextMenuItem class="ui-menu-item" @select="copyCtxPath(ctxTarget.entry.path)">复制相对路径</ContextMenuItem>
               <ContextMenuItem class="ui-menu-item" @select="state.activeWorktreeId && api.revealInFileManager(state.activeWorktreeId, ctxTarget.entry.path).catch(setError)">在文件管理器中显示</ContextMenuItem>
               <ContextMenuItem class="ui-menu-item" @select="copyPatchToClipboard([ctxTarget.entry.path])">复制补丁</ContextMenuItem>
               <ContextMenuItem class="ui-menu-item" @select="state.modal = { kind: 'applyPatch' }">应用补丁…</ContextMenuItem>
-              <ContextMenuItem v-if="ctxTarget.entry.isUntracked && !ctxTarget.entry.path.endsWith('/')" class="ui-menu-item" @select="intentAddCtx(ctxTarget.entry.path)">意图跟踪 (add -N)</ContextMenuItem>
+              <ContextMenuItem v-if="ctxTarget.entry.isUntracked && !ctxTarget.entry.path.endsWith('/')" class="ui-menu-item" @select="intentAddCtx(ctxTarget.entry.path)">标记为待跟踪 (add -N)</ContextMenuItem>
               <ContextMenuItem v-if="!ctxTarget.entry.isUntracked && !ctxTarget.entry.isConflict" class="ui-menu-item danger" @select="state.modal = { kind: 'confirmRevert', targetPaths: [ctxTarget.entry.path] }">回滚本地改动…</ContextMenuItem>
               <ContextMenuSeparator v-if="state.changelists.length > 0" class="ui-menu-sep" />
               <ContextMenuItem v-for="cl in state.changelists" :key="cl.id" class="ui-menu-item" @select="moveCtxToChangelist(cl.id, ctxTarget.entry.path)">移至列表: {{ cl.name }}</ContextMenuItem>
@@ -597,14 +739,35 @@ function onMessageKeyDown(event: KeyboardEvent) {
 
       <!-- Commit Message Composer -->
       <div class="commit-box">
+        <button
+          v-if="state.activeWorktreeId"
+          type="button"
+          class="author-strip"
+          :class="{ unset: !effectiveAuthorText }"
+          :title="t('commit.authorTooltip')"
+          @click="state.modal = { kind: 'settings', settingsSection: 'git' }"
+        >
+          <Icons name="user" :size="12" />
+          <span v-if="effectiveAuthorText" class="author-text mono">{{ effectiveAuthorText }}</span>
+          <span v-else class="author-text">{{ t("commit.authorMissing") }}</span>
+          <span v-if="authorSourceLabel" class="author-src">{{ authorSourceLabel }}</span>
+        </button>
+
         <div class="amend-row">
-          <label class="inline-check">
-            <input type="checkbox" :checked="state.amendMode" :disabled="Boolean(state.status?.unborn)" @change="toggleAmend(($event.target as HTMLInputElement).checked)" />
-            <span class="amend-label">{{ t("commit.amend") }}</span>
-          </label>
-          <UiTooltip :text="t('commit.composerTip')" side="top">
-            <span class="info-dot" tabindex="0" :aria-label="t('commit.composerTipAria')"><Icons name="info" :size="13" /></span>
-          </UiTooltip>
+          <div class="commit-flags">
+            <UiTooltip :text="t('commit.amendTooltip')" side="top">
+              <label class="inline-check">
+                <input type="checkbox" :checked="state.amendMode" :disabled="Boolean(state.status?.unborn)" @change="toggleAmend(($event.target as HTMLInputElement).checked)" />
+                <span class="amend-label">{{ t("commit.amend") }}</span>
+              </label>
+            </UiTooltip>
+            <UiTooltip :text="t('commit.noVerifyTooltip')" side="top">
+              <label class="inline-check">
+                <input v-model="state.commitNoVerify" type="checkbox" />
+                <span class="amend-label">{{ t("commit.noVerify") }}</span>
+              </label>
+            </UiTooltip>
+          </div>
           <div class="row-gap">
             <UiPopover v-model:open="historyMenuOpen" side="top" align="end" :width="270" :tooltip="t('commit.history')" tooltip-side="top">
               <template #trigger>
@@ -657,53 +820,11 @@ function onMessageKeyDown(event: KeyboardEvent) {
       </div>
     </template>
 
-    <template v-else-if="state.leftSubTab === 'stash'">
-      <div class="changes-toolbar">
-        <span class="muted toolbar-caption" title="Git 储藏 (refs/stash)">储藏</span>
-        <div class="tool-group">
-          <button class="mini-action" title="不填写说明，直接储藏所选改动" @click="quickStashSilently(selectedOrActivePaths())">快速储藏</button>
-          <button v-if="state.stashes.length > 0" class="mini-action danger-mini" @click="state.modal = { kind: 'confirmClearStash' }">清空</button>
-          <button class="mini-action primary-mini" @click="state.modal = { kind: 'stashSave', targetPaths: selectedOrActivePaths() }">+ 储藏</button>
-        </div>
-      </div>
-      <div class="list-body">
-        <div v-for="st in state.stashes" :key="st.reference" class="card-row">
-          <div class="strong mono">{{ st.reference }}</div>
-          <div class="card-sub">{{ st.message }}</div>
-          <div class="row-gap">
-            <button class="mini-action" @click="runStashApply(st.reference, false)">应用</button>
-            <button class="mini-action" @click="runStashApply(st.reference, true)">弹出</button>
-            <button class="mini-action danger-mini" @click="runWithRefresh((wt) => api.stashDrop(wt, st.reference))">删除</button>
-          </div>
-        </div>
-        <div v-if="state.stashes.length === 0" class="empty-section">当前仓库没有储藏 (Stash) 记录</div>
-      </div>
-    </template>
-
-    <template v-else>
-      <div class="changes-toolbar">
-        <span class="muted toolbar-caption" title="搁置区 (Shelf)">搁置</span>
-        <div class="tool-group">
-          <button class="mini-action" title="不填写名称，直接搁置所选改动" @click="quickShelveSilently(selectedOrActivePaths())">快速搁置</button>
-          <button class="mini-action" @click="state.modal = { kind: 'importPatchShelf' }">导入…</button>
-          <button class="mini-action primary-mini" @click="state.modal = { kind: 'shelve', targetPaths: selectedOrActivePaths() }">+ 搁置</button>
-        </div>
-      </div>
-      <div class="list-body">
-        <div v-for="sh in state.shelves" :key="sh.id" class="card-row">
-          <div class="strong">{{ sh.name }}</div>
-          <div class="card-sub muted">{{ sh.filePaths.length }} 个文件：{{ sh.filePaths.slice(0, 3).join(", ") }}</div>
-          <div class="row-gap" style="flex-wrap:wrap">
-            <button class="mini-action" @click="state.activeWorktreeId && api.previewShelf(state.activeWorktreeId, sh.id).then((e) => state.modal = { kind: 'shelfPreview', shelfEntry: e }).catch(setError)">预览</button>
-            <button class="mini-action" @click="state.modal = { kind: 'renameShelf', targetShelfId: sh.id, targetShelfName: sh.name }">重命名</button>
-            <button class="mini-action" @click="runWithRefresh(async (wt) => { state.bannerNotice = await api.unshelve(wt, sh.id, false); })">恢复</button>
-            <button class="mini-action primary-mini" @click="runWithRefresh(async (wt) => { state.bannerNotice = await api.unshelve(wt, sh.id, true); })">恢复并删除</button>
-            <button class="mini-action danger-mini" @click="runWithRefresh((wt) => api.deleteShelf(wt, sh.id))">删除</button>
-          </div>
-        </div>
-        <div v-if="state.shelves.length === 0" class="empty-section">当前工作树没有搁置记录</div>
-      </div>
-    </template>
+    <SavedPatchesPane
+      v-else
+      :mode="state.leftSubTab === 'stash' ? 'stash' : 'shelf'"
+      :selected-or-active-paths="selectedOrActivePaths"
+    />
   </aside>
 </template>
 
@@ -923,11 +1044,24 @@ function onMessageKeyDown(event: KeyboardEvent) {
   min-height: 0;
   overflow-y: auto;
   padding: 4px 0;
+  position: relative;
+}
+
+.changes-vlist {
+  position: relative;
+  width: 100%;
+}
+
+.changes-vrow {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
 }
 
 .section-row {
-  height: 24px;
-  margin: 1px 6px;
+  height: 25px;
+  margin: 0 6px;
   padding: 0 6px;
   border-radius: var(--row-radius);
   display: flex;
@@ -1105,7 +1239,58 @@ function onMessageKeyDown(event: KeyboardEvent) {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+
+.commit-flags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
+}
+
+.author-strip {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  background: var(--bg-surface);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  cursor: pointer;
+  text-align: left;
+  min-width: 0;
+}
+
+.author-strip:hover {
+  background: var(--bg-hover);
+  color: var(--text-strong);
+  border-color: var(--border-control);
+}
+
+.author-strip.unset {
+  color: var(--status-warning);
+  border-color: rgba(228, 173, 95, 0.35);
+}
+
+.author-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.author-src {
+  font-size: 10.5px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--bg-window);
+  border: 1px solid var(--border-subtle);
+  flex-shrink: 0;
 }
 
 .amend-label {

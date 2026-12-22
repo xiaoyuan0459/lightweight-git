@@ -32,6 +32,6 @@ body:
     id: context
     attributes:
       label: 补充信息
-      description: 参考实现、相关 Issue 或 Rebased 中的对应操作
+      description: 参考实现、相关 Issue，或 Rebased 等参考项目中的对应操作
     validations:
       required: false

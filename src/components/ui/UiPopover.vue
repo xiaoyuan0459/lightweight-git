@@ -47,6 +47,13 @@ const widthCss = computed(() =>
 );
 
 const closePopover = () => { isOpen.value = false; };
+
+function guardBranchContextMenu(event: Event) {
+  const target = event.target as HTMLElement | null;
+  if (target?.closest?.("[data-branch-ctx-menu]")) {
+    event.preventDefault();
+  }
+}
 </script>
 
 <template>
@@ -78,6 +85,8 @@ const closePopover = () => { isOpen.value = false; };
         :side-offset="sideOffset"
         :collision-padding="8"
         @open-auto-focus="emit('open-auto-focus', $event)"
+        @pointer-down-outside="guardBranchContextMenu"
+        @focus-outside="guardBranchContextMenu"
         @escape-key-down="markOverlayDismissed()"
       >
         <slot :open="isOpen" :close="closePopover" />

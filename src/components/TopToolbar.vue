@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { DropdownMenuItem, DropdownMenuSeparator } from "reka-ui";
 import { api } from "../api/tauri";
 import type { BranchInfo, GitOpResult } from "../api/types";
@@ -8,6 +8,7 @@ import {
   handleGitOpResult, openBlankDiffTab, openGitHubPrModal, openPushPreview, openRemoteReviewInBrowser,
   openRepositoryDialog, openUpdateFfPreview, openWorktreesModal, persistDraftNow, refreshActiveRepo, setError, state, t,
 } from "../stores/appStore";
+import BranchContextMenu, { type BranchContextTarget } from "./BranchContextMenu.vue";
 import Icons from "./Icons.vue";
 import UiDropdown from "./ui/UiDropdown.vue";
 import UiPopover from "./ui/UiPopover.vue";
@@ -16,6 +17,20 @@ import UiTooltip from "./ui/UiTooltip.vue";
 const mainMenuOpen = ref(false);
 const repoMenuOpen = ref(false);
 const branchMenuOpen = ref(false);
+const branchCtx = ref<{ open: boolean; x: number; y: number; target: BranchContextTarget | null }>({
+  open: false,
+  x: 0,
+  y: 0,
+  target: null,
+});
+
+function openBranchCtx(event: MouseEvent, target: BranchContextTarget) {
+  branchCtx.value = { open: true, x: event.clientX, y: event.clientY, target };
+}
+
+watch(branchMenuOpen, (open) => {
+  if (!open) branchCtx.value.open = false;
+});
 const repoSearchInputRef = ref<HTMLInputElement | null>(null);
 const branchSearchInputRef = ref<HTMLInputElement | null>(null);
 const repoFilter = ref("");
@@ -52,6 +67,7 @@ const closeMenus = () => {
   mainMenuOpen.value = false;
   repoMenuOpen.value = false;
   branchMenuOpen.value = false;
+  branchCtx.value.open = false;
 };
 
 function focusRepoSearch(event: Event) {
@@ -195,9 +211,9 @@ const doDeleteTag = (name: string) => state.activeWorktreeId && runAction(async 
 <template>
   <header class="toolbar" :class="{ mac: isMac }">
     <div class="toolbar-left">
-      <UiTooltip text="Rebased Lite · 切换工作区总览" side="bottom">
-        <button class="brand-btn" aria-label="Rebased Lite" @click="state.repositories.length > 0 && (state.viewMode = state.viewMode === 'overview' && state.activeWorktreeId ? 'single' : 'overview')">
-          <Icons name="rebased" :size="20" />
+      <UiTooltip text="Lightweight Git · 切换工作区总览" side="bottom">
+        <button class="brand-btn" aria-label="Lightweight Git" @click="state.repositories.length > 0 && (state.viewMode = state.viewMode === 'overview' && state.activeWorktreeId ? 'single' : 'overview')">
+          <Icons name="brand" :size="20" />
         </button>
       </UiTooltip>
 
@@ -219,7 +235,7 @@ const doDeleteTag = (name: string) => state.activeWorktreeId && runAction(async 
           <DropdownMenuItem class="ui-menu-item" @select="openRemoteReviewInBrowser()"><span>在浏览器中打开 PR / MR 对比页</span></DropdownMenuItem>
           <DropdownMenuSeparator class="ui-menu-sep" />
           <DropdownMenuItem class="ui-menu-item" @select="runAction(async () => { state.modal = { kind: 'remotes', remoteList: await api.listRemotes(state.activeWorktreeId!) }; })"><span>配置远程仓库…</span></DropdownMenuItem>
-          <DropdownMenuItem class="ui-menu-item" @select="openWorktreesModal('worktrees')"><span>工作树与特殊仓库管理…</span></DropdownMenuItem>
+          <DropdownMenuItem class="ui-menu-item" @select="openWorktreesModal('worktrees')"><span>Worktree 与特殊仓库管理…</span></DropdownMenuItem>
         </template>
         <DropdownMenuSeparator class="ui-menu-sep" />
         <DropdownMenuItem class="ui-menu-item" @select="state.modal = { kind: 'feedback' }"><span>{{ t("feedback.title") }}…</span></DropdownMenuItem>
@@ -316,9 +332,9 @@ const doDeleteTag = (name: string) => state.activeWorktreeId && runAction(async 
           <div class="group-label">本地分支</div>
           <template v-for="grp in groupedLocalBranches" :key="`loc:${grp.prefix}`">
             <div v-if="grp.prefix" class="subgroup-label">{{ grp.prefix }}/</div>
-            <div v-for="br in grp.items" :key="br.fullRef" class="popover-row">
+            <div v-for="br in grp.items" :key="br.fullRef" class="popover-row" @contextmenu.prevent.stop="openBranchCtx($event, { kind: 'branch', branch: br })">
               <button class="popover-item" :class="{ active: br.isCurrent }" @click="runAction(async () => { await persistDraftNow(); await api.checkoutBranch(state.activeWorktreeId!, br.name); await refreshActiveRepo(); })">
-                <span class="row-title"><Icons name="ref-tag" :size="12" style="color:var(--ref-local-icon);flex-shrink:0" /><span class="row-name">{{ br.name }}</span></span>
+                <span class="row-title"><Icons name="branch" :size="13" style="color:var(--ref-local-icon);flex-shrink:0" /><span class="row-name">{{ br.name }}</span></span>
                 <span class="muted mono">{{ br.isCurrent ? "当前" : br.oid.slice(0, 7) }}</span>
               </button>
               <div class="row-hover-actions">
@@ -336,9 +352,9 @@ const doDeleteTag = (name: string) => state.activeWorktreeId && runAction(async 
           <div class="group-label">远程分支</div>
           <template v-for="grp in groupedRemoteBranches" :key="`rem:${grp.prefix}`">
             <div v-if="grp.prefix" class="subgroup-label">{{ grp.prefix }}/</div>
-            <div v-for="br in grp.items" :key="br.fullRef" class="popover-row">
+            <div v-for="br in grp.items" :key="br.fullRef" class="popover-row" @contextmenu.prevent.stop="openBranchCtx($event, { kind: 'branch', branch: br })">
               <button class="popover-item" @click="closeMenus(); state.modal = { kind: 'checkoutRemote', targetBranchName: br.name }">
-                <span class="row-title"><Icons name="ref-tag" :size="12" style="color:var(--ref-remote-icon);flex-shrink:0" /><span class="row-name">{{ br.name }}</span></span>
+                <span class="row-title"><Icons name="branch" :size="13" style="color:var(--ref-remote-icon);flex-shrink:0" /><span class="row-name">{{ br.name }}</span></span>
                 <span class="muted mono">{{ br.oid.slice(0, 7) }}</span>
               </button>
               <div class="row-hover-actions">
@@ -353,9 +369,9 @@ const doDeleteTag = (name: string) => state.activeWorktreeId && runAction(async 
             <span>标签</span>
             <button class="mini-action" @click.stop="closeMenus(); state.modal = { kind: 'createTag', tagTargetOid: null }">+ 新建标签…</button>
           </div>
-          <div v-for="tag in filteredTags" :key="tag.name" class="popover-row">
+          <div v-for="tag in filteredTags" :key="tag.name" class="popover-row" @contextmenu.prevent.stop="openBranchCtx($event, { kind: 'tag', tag })">
             <div class="popover-item" style="cursor:default;">
-              <span class="row-title"><Icons name="ref-tag" :size="12" style="color:var(--ref-tag-icon);flex-shrink:0" /><span class="row-name">{{ tag.name }}</span></span>
+              <span class="row-title"><Icons name="tag" :size="13" style="color:var(--ref-tag-icon);flex-shrink:0" /><span class="row-name">{{ tag.name }}</span></span>
               <span class="muted mono">{{ tag.shortOid }}</span>
             </div>
             <div class="row-hover-actions">
@@ -366,6 +382,14 @@ const doDeleteTag = (name: string) => state.activeWorktreeId && runAction(async 
           <div v-if="filteredTags.length === 0" class="popover-empty">暂无标签</div>
         </div>
       </UiPopover>
+      <BranchContextMenu
+        :open="branchCtx.open"
+        :x="branchCtx.x"
+        :y="branchCtx.y"
+        :target="branchCtx.target"
+        @close="branchCtx.open = false"
+        @after-action="closeMenus()"
+      />
 
       <!-- Icon-only VCS Actions matching Rebased MainToolbar -->
       <template v-if="state.activeWorktreeId">
@@ -390,7 +414,7 @@ const doDeleteTag = (name: string) => state.activeWorktreeId && runAction(async 
           </button>
         </UiTooltip>
 
-        <button v-if="state.activeIdentity?.isLinkedWorktree" class="cap-pill" title="当前仓库是链接工作树" @click="openWorktreesModal('worktrees')">工作树</button>
+        <button v-if="state.activeIdentity?.isLinkedWorktree" class="cap-pill" title="当前仓库是链接的 Worktree 工作区" @click="openWorktreesModal('worktrees')">Worktree</button>
         <button v-if="state.repoCapabilities?.isShallow" class="cap-pill" title="浅克隆仓库，历史不完整" @click="openWorktreesModal('special')">浅克隆</button>
         <button v-if="state.repoCapabilities?.sparseCheckoutEnabled" class="cap-pill" title="已启用稀疏检出" @click="openWorktreesModal('special')">稀疏检出</button>
         <button v-if="(state.repoCapabilities?.submodules.length ?? 0) > 0" class="cap-pill" title="包含子模块" @click="openWorktreesModal('special')">子模块 ({{ state.repoCapabilities?.submodules.length }})</button>

@@ -14,7 +14,7 @@ export interface ShortcutDefinition {
 
 export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
   { id: "focusCommit", label: "打开提交说明框", defaultWin: "Ctrl+K", defaultMac: "Meta+K" },
-  { id: "updateFf", label: "快进更新", defaultWin: "Ctrl+T", defaultMac: "Meta+T" },
+  { id: "updateFf", label: "拉取更新", defaultWin: "Ctrl+T", defaultMac: "Meta+T" },
   { id: "pushPreview", label: "推送预览", defaultWin: "Ctrl+Shift+K", defaultMac: "Meta+Shift+K" },
   { id: "openDiff", label: "打开差异", defaultWin: "Ctrl+D", defaultMac: "Meta+D" },
   { id: "search", label: "搜索（日志 / 差异）", defaultWin: "Ctrl+F", defaultMac: "Meta+F" },
@@ -22,7 +22,7 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
   { id: "prevDiffFile", label: "上一个变更文件", defaultWin: "Alt+Shift+ArrowLeft", defaultMac: "Ctrl+Shift+ArrowLeft" },
   { id: "nextDiffFile", label: "下一个变更文件", defaultWin: "Alt+Shift+ArrowRight", defaultMac: "Ctrl+Shift+ArrowRight" },
   { id: "focusCommitPanel", label: "聚焦提交工具栏", defaultWin: "Alt+0", defaultMac: "Alt+0" },
-  { id: "toggleAmend", label: "切换修补 (Amend)", defaultWin: "Alt+M", defaultMac: "Alt+M" },
+  { id: "toggleAmend", label: "切换修改上次提交 (Amend)", defaultWin: "Alt+M", defaultMac: "Alt+M" },
 ];
 
 export function formatCombo(event: KeyboardEvent): string {

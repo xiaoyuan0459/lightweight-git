@@ -19,6 +19,9 @@ pub enum GitError {
     },
 
     #[error("{message}")]
+    OperationBlocked { message: String },
+
+    #[error("{message}")]
     AuthRequired {
         host: String,
         protocol: String,
@@ -33,17 +36,17 @@ pub enum GitError {
     #[error("预览状态已过期（{reason}），请重新检查变更并生成新的预览。")]
     StalePlan { reason: String },
 
-    #[error("所选路径已包含暂存区变更：{paths:?}")]
+    #[error("所选路径已包含索引区变更：{paths:?}")]
     MixedStagedConflict { paths: Vec<String> },
 
-    #[error("提交已创建（{new_head}），但钩子改写了树对象（{expected_tree} → {actual_tree}），已停止同步暂存区。")]
+    #[error("提交已创建（{new_head}），但钩子改写了树对象（{expected_tree} → {actual_tree}），已停止同步索引区。")]
     HookRewriteDetected {
         new_head: String,
         expected_tree: String,
         actual_tree: String,
     },
 
-    #[error("提交期间外部进程修改了真实暂存区，已停止同步且未丢弃任何更改。")]
+    #[error("提交期间外部进程修改了真实索引区，已停止同步且未丢弃任何更改。")]
     ExternalIndexChanged,
 
     #[error("分支无法干净地快进，已保留本地状态，请手动处理。")]
@@ -73,7 +76,7 @@ impl GitError {
         match self {
             Self::NotARepo { .. } => "NOT_A_REPO",
             Self::GitNotFound => "GIT_NOT_FOUND",
-            Self::CommandFailed { .. } => "COMMAND_FAILED",
+            Self::CommandFailed { .. } | Self::OperationBlocked { .. } => "COMMAND_FAILED",
             Self::AuthRequired { .. } => "AUTH_REQUIRED",
             Self::Cancelled => "CANCELLED",
             Self::StalePlan { .. } => "STALE_PLAN",

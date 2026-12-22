@@ -60,7 +60,7 @@ impl GitLabApi {
             .extend(["projects", project, "merge_requests"]);
         let client = Client::builder()
             .timeout(Duration::from_secs(20))
-            .user_agent("rebased-lite")
+            .user_agent("lightweight-git")
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| invalid("GitLab 客户端初始化失败"))?;

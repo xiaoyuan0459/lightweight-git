@@ -151,12 +151,12 @@ pub fn remove_worktree(r: &GitRunner, id: &RepoIdentity, target_path: &Path, for
     {
         if wt.is_main {
             return Err(GitError::Validation {
-                message: "主工作树不可移除".into(),
+                message: "主工作区不可移除".into(),
             });
         }
         if wt.is_locked && !force {
             return Err(GitError::Validation {
-                message: "该工作树已被锁定，请先解锁或显式强制移除".into(),
+                message: "该 Worktree 工作区已被锁定，请先解锁或显式强制移除".into(),
             });
         }
         if !force
@@ -173,7 +173,7 @@ pub fn remove_worktree(r: &GitRunner, id: &RepoIdentity, target_path: &Path, for
                 .is_empty()
         {
             return Err(GitError::Validation {
-                message: "该工作树存在未提交或未跟踪修改，已阻止移除（请先清理或启用强制移除）".into(),
+                message: "该 Worktree 工作区存在未提交或未跟踪修改，已阻止移除（请先清理或启用强制移除）".into(),
             });
         }
     }
@@ -216,7 +216,7 @@ pub fn prune_worktrees(r: &GitRunner, id: &RepoIdentity, trusted: bool) -> GitRe
         .trim()
         .to_string();
     Ok(if msg.is_empty() {
-        "已清理过期工作树引用".into()
+        "已清理过期 Worktree 引用".into()
     } else {
         msg
     })

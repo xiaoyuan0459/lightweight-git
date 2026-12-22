@@ -1,14 +1,14 @@
 use git_core::commit::{execute_commit, plan_commit, revert_working_paths, stage_lines, CommitMode, PathSelection, PostCommitSyncMode};
 use git_core::diff::{read_diff, DiffLineKind, DiffTarget};
 use git_core::identity::{resolve_identity, OngoingGitOp};
-use git_core::log::{read_file_blame, read_file_history};
+use git_core::log::{list_log_authors, read_file_blame, read_file_history, GitLogSession, LogFilter};
 use git_core::ops::{
     abort_ongoing_op, cherry_pick_commit, continue_ongoing_op, merge_ref, read_conflict_sides, rebase_onto, resolve_conflict,
     revert_commit, ConflictResolution, GitOpStatus,
 };
 use git_core::process::{GitEnvConfig, GitRunner};
 use git_core::refs::{create_tag, delete_local_branch, delete_tag, list_branches, list_tags, push_tag};
-use git_core::stash::{list_stashes, stash_apply, stash_drop, stash_pop, stash_save};
+use git_core::stash::{list_stashes, read_stash_detail, stash_apply, stash_drop, stash_pop, stash_save};
 use git_core::status::read_status;
 use std::collections::BTreeMap;
 use std::fs;
@@ -340,4 +340,126 @@ fn cherry_pick_revert_stash_tags_branch_delete_and_follow_blame_work() {
     assert!(!apply_res.had_conflicts);
     stash_drop(&runner, &id, "stash@{0}").unwrap();
     assert!(list_stashes(&runner, &id, false).unwrap().is_empty());
+
+    // Parsed stash subject/branch + stash detail with tracked and untracked files
+    fs::write(repo.join("new.txt"), "hello\nworld\ntracked-stash\n").unwrap();
+    fs::write(repo.join("untracked_stash_note.txt"), "brand new untracked\n").unwrap();
+    stash_save(&runner, &id, "tracked-and-untracked", true, &[]).unwrap();
+    let stashes = list_stashes(&runner, &id, false).unwrap();
+    assert_eq!(stashes.len(), 1);
+    assert_eq!(stashes[0].subject, "tracked-and-untracked");
+    assert!(stashes[0].branch.is_some());
+
+    let detail = read_stash_detail(&runner, &id, "stash@{0}", false).unwrap();
+    assert!(detail.untracked_oid.is_some());
+    assert!(detail.files.iter().any(|f| f.path == "new.txt" && !f.is_untracked));
+    assert!(detail.files.iter().any(|f| f.path == "untracked_stash_note.txt" && f.is_untracked));
+    stash_drop(&runner, &id, "stash@{0}").unwrap();
+}
+
+#[test]
+fn fast_forward_merge_empty_cherry_pick_and_log_authors_work_cleanly() {
+    let temp = TempDir::new().unwrap();
+    let cfg = temp.path().join("empty.gitconfig");
+    fs::write(&cfg, "").unwrap();
+    let runner = isolated_runner(&cfg);
+    let repo = temp.path().join("summary-authors-repo");
+    init_repo(&runner, &repo);
+    let id = resolve_identity(&runner, &repo, false).unwrap();
+
+    // Unborn repository returns no log authors without erroring.
+    assert!(list_log_authors(&runner, &id, false, None).unwrap().is_empty());
+
+    fs::write(repo.join("base.txt"), "one\n").unwrap();
+    runner.run_write(Some(&repo), &["add", "base.txt"], None, None, None).unwrap();
+    runner
+        .run_write(
+            Some(&repo),
+            &["commit", "--author=Alice+Dev <alice+dev@example.com>", "-m", "init base"],
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+
+    runner
+        .run_write(Some(&repo), &["checkout", "-b", "feat"], None, None, None)
+        .unwrap();
+    fs::write(repo.join("feat.txt"), "line1\nline2\n").unwrap();
+    runner.run_write(Some(&repo), &["add", "feat.txt"], None, None, None).unwrap();
+    runner
+        .run_write(
+            Some(&repo),
+            &["commit", "--author=Bob <bob@example.com>", "-m", "feat work"],
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    let feat_oid = runner
+        .run_read(&repo, &["rev-parse", "HEAD"], false, None)
+        .unwrap()
+        .stdout_lossy()
+        .trim()
+        .to_string();
+
+    runner.run_write(Some(&repo), &["checkout", "main"], None, None, None).unwrap();
+    let ff = merge_ref(&runner, &id, "feat", true).unwrap();
+    assert_eq!(ff.status, GitOpStatus::Succeeded);
+    assert!(ff.summary.contains("已快进合并 feat"), "unexpected summary: {}", ff.summary);
+    assert!(ff.summary.contains("1 个文件变更"), "unexpected summary: {}", ff.summary);
+    assert!(!ff.summary.contains("create mode"), "raw diffstat leaked: {}", ff.summary);
+
+    let up_to_date = merge_ref(&runner, &id, "feat", true).unwrap();
+    assert_eq!(up_to_date.summary, "已是最新，无需合并 feat");
+
+    // Cherry-picking an already-applied change triggers empty cherry-pick guidance rather than raw failure.
+    let empty_pick = cherry_pick_commit(&runner, &id, &feat_oid, true).unwrap();
+    assert_eq!(empty_pick.status, GitOpStatus::Conflict);
+    assert_eq!(empty_pick.ongoing_op, OngoingGitOp::CherryPick);
+    assert!(empty_pick.conflicted_files.is_empty());
+    assert!(
+        empty_pick.summary.contains("空 Cherry-Pick"),
+        "unexpected summary: {}",
+        empty_pick.summary
+    );
+    abort_ongoing_op(&runner, &id).unwrap();
+
+    // Add one more commit by Alice+Dev so Alice has 2 commits and Bob has 1.
+    fs::write(repo.join("base.txt"), "one\ntwo\n").unwrap();
+    runner.run_write(Some(&repo), &["add", "base.txt"], None, None, None).unwrap();
+    runner
+        .run_write(
+            Some(&repo),
+            &["commit", "--author=Alice+Dev <alice+dev@example.com>", "-m", "second alice commit"],
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+
+    let authors = list_log_authors(&runner, &id, false, None).unwrap();
+    assert_eq!(authors.len(), 2);
+    assert_eq!(authors[0].name, "Alice+Dev");
+    assert_eq!(authors[0].email, "alice+dev@example.com");
+    assert_eq!(authors[0].commit_count, 2);
+    assert_eq!(authors[1].name, "Bob");
+    assert_eq!(authors[1].commit_count, 1);
+
+    for use_regex in [false, true] {
+        let mut session = GitLogSession::open(
+            &runner,
+            &id,
+            &LogFilter {
+                author: Some("alice+dev@example.com".into()),
+                use_regex,
+                ..LogFilter::default()
+            },
+            false,
+        )
+        .unwrap();
+        let page = session.next_page(20, None).unwrap();
+        assert_eq!(page.commits.len(), 2);
+        assert!(page.commits.iter().all(|c| c.author_name == "Alice+Dev"));
+    }
 }

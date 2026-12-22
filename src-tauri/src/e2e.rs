@@ -9,7 +9,7 @@ use tauri::test::{get_ipc_response, mock_builder, mock_context, noop_assets, INV
 #[test]
 fn desktop_api_to_git() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_owned();
-    let temp = tempfile::Builder::new().prefix("rebased-api-").tempdir().unwrap();
+    let temp = tempfile::Builder::new().prefix("lightweight-git-api-").tempdir().unwrap();
     let cfg = temp.path().join("empty.config");
     std::fs::write(&cfg, "").unwrap();
     let env = [

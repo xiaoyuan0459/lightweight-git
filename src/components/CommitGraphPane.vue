@@ -5,16 +5,17 @@ import {
   ContextMenuSeparator, ContextMenuTrigger,
 } from "reka-ui";
 import { api } from "../api/tauri";
-import type { CommitRow, RebaseAction } from "../api/types";
+import type { CommitRow, LogAuthor, RebaseAction } from "../api/types";
 import {
   compareSelectedCommits, createFixupForCommit, handleGitOpResult,
-  DEFAULT_FILTER, loadMoreLog, loadMoreLogTab, openAdditionalLogTab, openBrowseTreeTab, openInteractiveRebaseModal,
-  openPushUpToCommitPreview, openResetPreviewModal, openRewordModal,
+  DEFAULT_FILTER, loadLogAuthors, loadMoreLog, loadMoreLogTab, openAdditionalLogTab, openBrowseTreeTab,
+  openInteractiveRebaseModal, openPushUpToCommitPreview, openResetPreviewModal, openRewordModal,
   refreshCherryPickedHighlights, reloadLog, reloadLogTab, selectCommit, setError,
   state, uncommitLatest, type OpenLogTab,
 } from "../stores/appStore";
 import { markOverlayDismissed } from "../utils/overlayGuard";
 import { LOG_ROW_HEIGHT as ROW_HEIGHT } from "../utils/workspaceState";
+import BranchContextMenu, { type BranchContextTarget } from "./BranchContextMenu.vue";
 import Icons from "./Icons.vue";
 import UiPopover from "./ui/UiPopover.vue";
 import UiTooltip from "./ui/UiTooltip.vue";
@@ -27,7 +28,9 @@ const DARK_LANES = ["#c24b89", "#b8964a", "#5688c7", "#539c82", "#c76b58", "#957
 const LIGHT_LANES = ["#b03a7a", "#9e7823", "#2e69b8", "#2b8063", "#b8523e", "#7a52b8", "#65802b", "#267f96"];
 
 const searchInputRef = ref<HTMLInputElement | null>(null);
+const authorInputRef = ref<HTMLInputElement | null>(null);
 const goToRefInputRef = ref<HTMLInputElement | null>(null);
+const authorListRef = ref<HTMLDivElement | null>(null);
 const scrollContainerRef = ref<HTMLDivElement | null>(null);
 const canvasRef = ref<HTMLCanvasElement | null>(null);
 const viewportHeight = ref(600);
@@ -55,8 +58,36 @@ const authorPopOpen = ref(false);
 const datePopOpen = ref(false);
 const pathPopOpen = ref(false);
 const viewPopOpen = ref(false);
+const authorHighlightIdx = ref(-1);
 const ctxCommit = ref<CommitRow | null>(null);
 const ctxCommitMap = computed(() => new Map(visibleWindow.value.items.map((c) => [c.oid, c])));
+const branchCtx = ref<{ open: boolean; x: number; y: number; target: BranchContextTarget | null }>({
+  open: false,
+  x: 0,
+  y: 0,
+  target: null,
+});
+
+function openSidebarBranchCtx(event: MouseEvent, target: BranchContextTarget) {
+  branchCtx.value = { open: true, x: event.clientX, y: event.clientY, target };
+}
+
+watch(() => state.branchesSidebarOpen, (open) => {
+  if (!open) branchCtx.value.open = false;
+});
+watch(() => activeFilterObj.value.branch, (b) => {
+  branchFilter.value = b ?? "";
+});
+watch(() => activeFilterObj.value.author, (a) => {
+  authorFilter.value = a ?? "";
+});
+watch(authorPopOpen, (open) => {
+  authorHighlightIdx.value = -1;
+  if (open) void loadLogAuthors();
+});
+watch(authorFilter, () => {
+  authorHighlightIdx.value = -1;
+});
 
 const localBranches = computed(() => state.branches.filter((b) => !b.isRemote));
 const remoteBranches = computed(() => state.branches.filter((b) => b.isRemote));
@@ -82,6 +113,7 @@ watch(() => state.logScrollRestoreTick, () => {
 });
 
 watch(() => state.activeWorktreeId, () => {
+  branchCtx.value.open = false;
   if (props.logTab) return;
   textFilter.value = state.logFilter.text ?? "";
   branchFilter.value = state.logFilter.branch ?? "";
@@ -305,6 +337,107 @@ function clearFilters() {
 
 const hasActiveFilters = computed(() => Boolean(textFilter.value || branchFilter.value || authorFilter.value || pathFilter.value || datePreset.value));
 
+interface AuthorCandidate extends LogAuthor {
+  key: string;
+  filterValue: string;
+  isMe: boolean;
+}
+
+const mergedAuthors = computed<AuthorCandidate[]>(() => {
+  const byKey = new Map<string, LogAuthor>();
+  const addAuthor = (name: string, email: string, commitCount: number) => {
+    const cleanName = name.trim();
+    const cleanEmail = email.trim();
+    if (!cleanName && !cleanEmail) return;
+    const key = `${cleanName.toLowerCase()}\0${cleanEmail.toLowerCase()}`;
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, { name: cleanName, email: cleanEmail, commitCount });
+    } else if (commitCount > existing.commitCount) {
+      existing.commitCount = commitCount;
+    }
+  };
+  for (const a of state.logAuthors) addAuthor(a.name, a.email, a.commitCount);
+  for (const c of activeCommits.value) addAuthor(c.authorName, c.authorEmail, 1);
+
+  const meEmail = state.repoUserIdentity?.effectiveEmail?.trim().toLowerCase() || "";
+  const meName = state.repoUserIdentity?.effectiveName?.trim().toLowerCase() || "";
+  const isCurrentUser = (a: LogAuthor) => {
+    if (meEmail && a.email.trim().toLowerCase() === meEmail) return true;
+    if (!meEmail && meName && a.name.trim().toLowerCase() === meName) return true;
+    return false;
+  };
+  if ((meName || meEmail) && !Array.from(byKey.values()).some(isCurrentUser)) {
+    addAuthor(state.repoUserIdentity?.effectiveName ?? "", state.repoUserIdentity?.effectiveEmail ?? "", 0);
+  }
+
+  const all = Array.from(byKey.values());
+  const nameCounts = new Map<string, number>();
+  for (const a of all) {
+    const lowName = a.name.toLowerCase();
+    if (lowName) nameCounts.set(lowName, (nameCounts.get(lowName) ?? 0) + 1);
+  }
+
+  const enriched: AuthorCandidate[] = all.map((a) => {
+    const dupName = a.name ? (nameCounts.get(a.name.toLowerCase()) ?? 0) > 1 : false;
+    const filterValue = a.name && a.email && dupName ? `${a.name} <${a.email}>` : (a.name || a.email);
+    return {
+      ...a,
+      key: `${a.name.toLowerCase()}\0${a.email.toLowerCase()}`,
+      filterValue,
+      isMe: isCurrentUser(a),
+    };
+  });
+
+  enriched.sort((a, b) => {
+    if (a.isMe !== b.isMe) return a.isMe ? -1 : 1;
+    if (b.commitCount !== a.commitCount) return b.commitCount - a.commitCount;
+    return a.name.localeCompare(b.name) || a.email.localeCompare(b.email);
+  });
+  return enriched;
+});
+
+const filteredAuthors = computed(() => {
+  const q = authorFilter.value.trim().toLowerCase();
+  if (!q) return mergedAuthors.value.slice(0, 60);
+  return mergedAuthors.value
+    .filter((a) => a.name.toLowerCase().includes(q) || a.email.toLowerCase().includes(q) || (a.isMe && (q === "我" || q === "me")))
+    .slice(0, 60);
+});
+
+function focusAuthorInput(event: Event) {
+  event.preventDefault();
+  void nextTick(() => authorInputRef.value?.focus());
+}
+
+function selectAuthorCandidate(item: AuthorCandidate) {
+  authorFilter.value = item.filterValue;
+  applyFilters();
+}
+
+function onAuthorKeyDown(event: KeyboardEvent) {
+  const list = filteredAuthors.value;
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    if (list.length === 0) return;
+    event.preventDefault();
+    const delta = event.key === "ArrowDown" ? 1 : -1;
+    authorHighlightIdx.value =
+      authorHighlightIdx.value === -1
+        ? (delta > 0 ? 0 : list.length - 1)
+        : (authorHighlightIdx.value + delta + list.length) % list.length;
+    void nextTick(() => {
+      authorListRef.value?.querySelector<HTMLElement>(".author-opt.highlighted")?.scrollIntoView({ block: "nearest" });
+    });
+    return;
+  }
+  if (event.key === "Enter") {
+    event.preventDefault();
+    const chosen = authorHighlightIdx.value >= 0 ? list[authorHighlightIdx.value] : undefined;
+    if (chosen) selectAuthorCandidate(chosen);
+    else applyFilters();
+  }
+}
+
 async function toggleSettingFlag(key: "compactRefs" | "alignRefLabels" | "showTagNames" | "preferCommitDate" | "highlightCherryPicked") {
   state.settings[key] = !state.settings[key];
   if (state.tauriAvailable) await api.updateSettings(state.settings);
@@ -435,26 +568,54 @@ async function jumpToRelated(commit: CommitRow, dir: "parent" | "child") {
             <Icons name="branch" :size="13" /><span>全部分支</span>
           </button>
           <button class="br-item" :class="{ active: branchFilter === 'HEAD' }" @click="selectBranchFilter('HEAD')">
-            <Icons name="ref-tag" :size="12" style="color:var(--ref-head-icon)" /><span>HEAD</span>
+            <Icons name="locate" :size="12" style="color:var(--ref-head-icon)" /><span>HEAD</span>
           </button>
           <div class="br-group">本地分支</div>
-          <button v-for="b in localBranches" :key="b.fullRef" class="br-item" :class="{ active: branchFilter === b.name }" @click="selectBranchFilter(b.name)">
-            <Icons name="ref-tag" :size="12" style="color:var(--ref-local-icon)" />
+          <button
+            v-for="b in localBranches"
+            :key="b.fullRef"
+            class="br-item"
+            :class="{ active: branchFilter === b.name }"
+            @click="selectBranchFilter(b.name)"
+            @contextmenu.prevent.stop="openSidebarBranchCtx($event, { kind: 'branch', branch: b })"
+          >
+            <Icons name="branch" :size="12" style="color:var(--ref-local-icon)" />
             <span class="br-name">{{ b.name }}</span>
           </button>
           <div class="br-group">远程分支</div>
-          <button v-for="b in remoteBranches" :key="b.fullRef" class="br-item" :class="{ active: branchFilter === b.name }" @click="selectBranchFilter(b.name)">
-            <Icons name="ref-tag" :size="12" style="color:var(--ref-remote-icon)" />
+          <button
+            v-for="b in remoteBranches"
+            :key="b.fullRef"
+            class="br-item"
+            :class="{ active: branchFilter === b.name }"
+            @click="selectBranchFilter(b.name)"
+            @contextmenu.prevent.stop="openSidebarBranchCtx($event, { kind: 'branch', branch: b })"
+          >
+            <Icons name="branch" :size="12" style="color:var(--ref-remote-icon)" />
             <span class="br-name">{{ b.name }}</span>
           </button>
           <template v-if="state.tags.length > 0">
             <div class="br-group">标签</div>
-            <button v-for="t in state.tags.slice(0, 20)" :key="t.name" class="br-item" :class="{ active: branchFilter === t.name }" @click="selectBranchFilter(t.name)">
+            <button
+              v-for="t in state.tags.slice(0, 20)"
+              :key="t.name"
+              class="br-item"
+              :class="{ active: branchFilter === t.name }"
+              @click="selectBranchFilter(t.name)"
+              @contextmenu.prevent.stop="openSidebarBranchCtx($event, { kind: 'tag', tag: t })"
+            >
               <Icons name="tag" :size="12" style="color:var(--ref-tag-icon)" />
               <span class="br-name">{{ t.name }}</span>
             </button>
           </template>
         </div>
+        <BranchContextMenu
+          :open="branchCtx.open"
+          :x="branchCtx.x"
+          :y="branchCtx.y"
+          :target="branchCtx.target"
+          @close="branchCtx.open = false"
+        />
       </aside>
 
       <!-- Main Log Column -->
@@ -498,7 +659,7 @@ async function jumpToRelated(commit: CommitRow, dir: "parent" | "child") {
             </UiPopover>
 
             <!-- Author Filter Chip -->
-            <UiPopover v-model:open="authorPopOpen" align="start" :width="230">
+            <UiPopover v-model:open="authorPopOpen" align="start" :width="288" @open-auto-focus="focusAuthorInput">
               <template #trigger>
                 <button class="filter-chip" :class="{ active: Boolean(authorFilter) }">
                   <span class="filter-chip-text">作者{{ authorFilter ? `: ${authorFilter}` : "" }}</span>
@@ -507,8 +668,44 @@ async function jumpToRelated(commit: CommitRow, dir: "parent" | "child") {
                 </button>
               </template>
               <div class="pop-form">
-                <input v-model="authorFilter" class="input" placeholder="输入作者名，回车应用…" @keyup.enter="applyFilters" />
-                <div class="pop-foot"><button class="btn btn-primary" @click="applyFilters">应用</button></div>
+                <input
+                  ref="authorInputRef"
+                  v-model="authorFilter"
+                  class="input"
+                  placeholder="搜索作者姓名或邮箱，回车应用…"
+                  @keydown="onAuthorKeyDown"
+                />
+                <div ref="authorListRef" class="author-list" role="listbox" aria-label="作者联想列表">
+                  <div v-if="state.logAuthorsLoading && filteredAuthors.length === 0" class="author-empty">正在加载作者列表…</div>
+                  <div v-else-if="filteredAuthors.length === 0" class="author-empty">未匹配到作者，按回车直接按输入筛选</div>
+                  <button
+                    v-for="(item, idx) in filteredAuthors"
+                    :key="item.key"
+                    type="button"
+                    class="author-opt"
+                    :class="{
+                      active: authorFilter.trim() === item.filterValue || authorFilter.trim() === item.name,
+                      highlighted: idx === authorHighlightIdx,
+                    }"
+                    role="option"
+                    :aria-selected="idx === authorHighlightIdx"
+                    @click="selectAuthorCandidate(item)"
+                  >
+                    <span class="author-avatar">{{ (item.name || item.email || "?").charAt(0).toUpperCase() }}</span>
+                    <span class="author-meta">
+                      <span class="author-name-line">
+                        <span class="author-name">{{ item.name || item.email }}</span>
+                        <span v-if="item.isMe" class="me-badge">我</span>
+                      </span>
+                      <span v-if="item.email" class="author-email mono">{{ item.email }}</span>
+                    </span>
+                    <span v-if="item.commitCount > 0" class="author-count mono">{{ item.commitCount }}</span>
+                  </button>
+                </div>
+                <div class="pop-foot">
+                  <button v-if="authorFilter.trim()" type="button" class="btn" @click="authorFilter = ''; applyFilters()">清除</button>
+                  <button type="button" class="btn btn-primary" @click="applyFilters">应用</button>
+                </div>
               </div>
             </UiPopover>
 
@@ -568,7 +765,7 @@ async function jumpToRelated(commit: CommitRow, dir: "parent" | "child") {
                 <label class="pop-check"><input type="checkbox" :checked="state.settings.compactRefs" @change="toggleSettingFlag('compactRefs')" /><span>紧凑分支标签</span></label>
                 <label class="pop-check"><input type="checkbox" :checked="state.settings.alignRefLabels" @change="toggleSettingFlag('alignRefLabels')" /><span>分支标签右对齐</span></label>
                 <label class="pop-check"><input type="checkbox" :checked="state.settings.showTagNames" @change="toggleSettingFlag('showTagNames')" /><span>显示标签名称</span></label>
-                <label class="pop-check"><input type="checkbox" :checked="state.settings.highlightCherryPicked" @change="toggleSettingFlag('highlightCherryPicked')" /><span>高亮已拣选提交</span></label>
+                <label class="pop-check"><input type="checkbox" :checked="state.settings.highlightCherryPicked" @change="toggleSettingFlag('highlightCherryPicked')" /><span>高亮已 Cherry-Pick 提交</span></label>
                 <label class="pop-check"><input type="checkbox" :checked="state.settings.preferCommitDate" @change="toggleSettingFlag('preferCommitDate')" /><span>显示提交时间</span></label>
                 <div class="ctx-sep" />
                 <label class="pop-check"><input type="checkbox" :checked="state.settings.detailLayout === 'bottom'" @change="toggleDetailLayoutMode" /><span>详情面板置于底部</span></label>
@@ -630,10 +827,10 @@ async function jumpToRelated(commit: CommitRow, dir: "parent" | "child") {
                             :class="{ compact: state.settings.compactRefs }"
                             :title="r.name"
                           >
-                            <Icons :name="r.kind === 'tag' ? 'tag' : 'ref-tag'" :size="11" :class="['ref-ico', `ico-${r.kind}`]" />
+                            <Icons :name="r.kind === 'tag' ? 'tag' : r.kind === 'head' ? 'locate' : 'branch'" :size="11" :class="['ref-ico', `ico-${r.kind}`]" />
                             <span class="ref-name">{{ r.name }}</span>
                           </span>
-                          <span v-if="state.settings.highlightCherryPicked && state.cherryPickedOids[row.oid]" class="ref-chip ref-cherry">✓ 已拣选</span>
+                          <span v-if="state.settings.highlightCherryPicked && state.cherryPickedOids[row.oid]" class="ref-chip ref-cherry">✓ 已 Cherry-Pick</span>
                         </span>
                         <span class="subject-text">{{ row.subject }}</span>
                       </div>
@@ -666,7 +863,7 @@ async function jumpToRelated(commit: CommitRow, dir: "parent" | "child") {
                   <ContextMenuItem class="ui-menu-item" @select="state.modal = { kind: 'createTag', tagTargetOid: ctxCommit.oid }">在此提交打标签…</ContextMenuItem>
                   <ContextMenuItem class="ui-menu-item" @select="openBrowseTreeTab(ctxCommit.oid, ctxCommit.shortOid)">浏览此提交文件树</ContextMenuItem>
                   <ContextMenuSeparator class="ui-menu-sep" />
-                  <ContextMenuItem class="ui-menu-item" @select="runCtxOp(async (wt) => handleGitOpResult(await api.cherryPickCommit(wt, ctxCommit!.oid)))">拣选 (Cherry-pick)</ContextMenuItem>
+                  <ContextMenuItem class="ui-menu-item" @select="runCtxOp(async (wt) => handleGitOpResult(await api.cherryPickCommit(wt, ctxCommit!.oid)))">Cherry-Pick 此提交</ContextMenuItem>
                   <ContextMenuItem class="ui-menu-item" @select="runCtxOp(async (wt) => handleGitOpResult(await api.revertCommit(wt, ctxCommit!.oid)))">还原此提交 (Revert)</ContextMenuItem>
                   <ContextMenuItem class="ui-menu-item" @select="runCtxOp(async (wt) => handleGitOpResult(await api.mergeRef(wt, ctxCommit!.oid)))">合并到当前分支</ContextMenuItem>
                   <ContextMenuItem class="ui-menu-item" @select="runCtxOp(async (wt) => handleGitOpResult(await api.rebaseOnto(wt, ctxCommit!.oid)))">将当前分支变基到此提交</ContextMenuItem>
@@ -676,7 +873,7 @@ async function jumpToRelated(commit: CommitRow, dir: "parent" | "child") {
                   <ContextMenuItem class="ui-menu-item" @select="openInteractiveRebaseModal(ctxCommit.oid)">交互式变基从此提交之后…</ContextMenuItem>
                   <ContextMenuItem class="ui-menu-item danger" @select="openInteractiveRebaseModal(ctxCommit.parents[0] ?? '--root', { [ctxCommit.oid]: 'drop' })">丢弃此提交 (Drop)…</ContextMenuItem>
                   <ContextMenuItem v-if="state.selectedCommitOids.length >= 2" class="ui-menu-item" @select="squashSelectedFromMenu">压缩所选提交 (Squash)…</ContextMenuItem>
-                  <ContextMenuItem class="ui-menu-item" @select="createFixupForCommit(ctxCommit.oid)">创建修正提交 (Fixup，需已暂存)</ContextMenuItem>
+                  <ContextMenuItem class="ui-menu-item" @select="createFixupForCommit(ctxCommit.oid)">创建 Fixup 提交（需先加入索引）</ContextMenuItem>
                   <ContextMenuItem class="ui-menu-item" @select="openPushUpToCommitPreview(ctxCommit.oid)">推送到此提交…</ContextMenuItem>
                   <ContextMenuSeparator class="ui-menu-sep" />
                   <ContextMenuItem v-if="ctxCommit.parents.length > 0" class="ui-menu-item" @select="jumpToRelated(ctxCommit, 'parent')">跳到父提交</ContextMenuItem>
@@ -993,6 +1190,113 @@ async function jumpToRelated(commit: CommitRow, dir: "parent" | "child") {
 .pop-foot {
   display: flex;
   justify-content: flex-end;
+  gap: 6px;
+}
+
+.author-list {
+  max-height: 224px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.author-empty {
+  padding: 10px 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.author-opt {
+  width: 100%;
+  border: none;
+  background: transparent;
+  border-radius: 6px;
+  padding: 5px 7px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  cursor: pointer;
+  color: var(--text-primary);
+}
+
+.author-opt:hover,
+.author-opt.highlighted {
+  background: var(--bg-hover);
+  color: var(--text-strong);
+}
+
+.author-opt.active {
+  background: var(--bg-selected-muted);
+  color: var(--text-strong);
+}
+
+.author-avatar {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--tab-active-bg);
+  border: 1px solid var(--tab-active-border);
+  color: var(--accent-text);
+  font-size: 11px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.author-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.author-name-line {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.author-name {
+  font-size: 12.5px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.me-badge {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--tab-active-bg);
+  border: 1px solid var(--tab-active-border);
+  color: var(--accent-text);
+  font-size: 10px;
+  line-height: 15px;
+  flex-shrink: 0;
+}
+
+.author-email {
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.author-count {
+  font-size: 11px;
+  color: var(--text-muted);
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  flex-shrink: 0;
 }
 
 .pop-check {

@@ -1,6 +1,6 @@
 use super::guarded::{PushPlan, Snapshot};
 use super::*;
-use git_core::commit::{execute_commit, plan_commit, plan_commit_with_status, CommitMode, PathSelection, PostCommitSyncMode};
+use git_core::commit::{execute_commit, plan_commit_with_options, plan_commit_with_status, CommitMode, PathSelection, PostCommitSyncMode};
 use git_core::process::{require_trusted, short_oid};
 use git_core::refs::{checkout_branch, create_branch, list_remotes};
 use git_core::remote::{fetch_remote, preview_push, preview_push_up_to, update_fast_forward, FetchOutcome, PushOutcome};
@@ -153,18 +153,25 @@ impl WorkspaceManager {
                 message,
                 amend,
                 and_push,
+                no_verify,
             } => {
                 let rec = self.get_repo_record(&worktree_id)?;
                 require_trusted(rec.trusted)?;
                 let id = self.fast_cached_identity(&rec)?;
                 let (runner, id_c) = (self.runner.clone(), id.clone());
                 let data = spawn_panic(
-                    tokio::task::spawn_blocking(move || plan_commit(&runner, &id_c, mode, &selections, &message, amend)).await,
+                    tokio::task::spawn_blocking(move || {
+                        plan_commit_with_options(&runner, &id_c, mode, &selections, &message, amend, no_verify)
+                    })
+                    .await,
                     "Plan commit",
                 )??;
                 let mut warnings = Vec::new();
                 if amend {
                     warnings.push("修订上次提交会改写当前分支最近一笔历史，请确认尚未推送或已了解影响。".into());
+                }
+                if no_verify {
+                    warnings.push("已启用跳过 Git Hooks (--no-verify)：本次提交将跳过 pre-commit 与 commit-msg 钩子检查。".into());
                 }
                 self.insert_plan(
                     plan_id.clone(),
@@ -192,6 +199,7 @@ impl WorkspaceManager {
                 local_branch,
                 set_upstream,
                 force_with_lease,
+                no_verify,
                 expected_remote_oid,
                 target_commit_oid,
             } => {
@@ -207,7 +215,7 @@ impl WorkspaceManager {
                         {
                             return Err(stale("目标分支、远端或租约与预览不一致"));
                         }
-                        Ok(PushPlan::new(pv, set_upstream, force_with_lease))
+                        Ok(PushPlan::new(pv, set_upstream, force_with_lease, no_verify))
                     })
                     .await,
                     "Preview push",
@@ -216,6 +224,9 @@ impl WorkspaceManager {
                 let mut warnings = Vec::new();
                 if !rec.trusted {
                     warnings.push("推送前需将仓库标记为已信任，以允许凭据助手与远端访问。".into());
+                }
+                if no_verify {
+                    warnings.push("已启用跳过 Git Hooks (--no-verify)：本次推送将跳过 pre-push 钩子检查。".into());
                 }
                 let eff = pv.expected_remote_oid.clone();
                 if force_with_lease {
@@ -386,7 +397,7 @@ impl WorkspaceManager {
                         |r, rec, id, ()| match preview_push(r, &id) {
                             Ok(pv) => {
                                 let item = batch_ready(rec, pv.local_branch.clone(), Some(format!("{}/{}", pv.remote, pv.remote_branch)));
-                                let push = PushPlan::new(pv, false, false);
+                                let push = PushPlan::new(pv, false, false, false);
                                 Ok(Ok((item.clone(), (id, push, item))))
                             }
                             Err(err) => Ok(Err(batch_skip(rec, "HEAD".into(), err.to_string()))),

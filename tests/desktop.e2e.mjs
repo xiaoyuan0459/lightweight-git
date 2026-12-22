@@ -8,7 +8,7 @@ import { mockIPC } from "@tauri-apps/api/mocks";
 import { api } from "../src/api/tauri.ts";
 
 const root = process.argv[2];
-assert.ok(root && path.basename(root).startsWith("rebased-api-"));
+assert.ok(root && path.basename(root).startsWith("lightweight-git-api-"));
 const io = createInterface({ input: process.stdin });
 const pending = [];
 io.on("line", line => pending.shift()(JSON.parse(line)));
@@ -736,10 +736,105 @@ await scenario("diagnostic preview and issue fields omit repository data, IPC in
   const folder=path.join(root,"diagnostics");
   assert.equal(fs.existsSync(folder),false);
   const filename=await api.saveFeedbackLog(report.through);
-  assert.match(filename,/^Rebased-Lite-diagnostics-\d+\.txt$/);
+  assert.match(filename,/^Lightweight-Git-diagnostics-\d+\.txt$/);
   const saved=fs.readFileSync(path.join(folder,filename),"utf8");
   assert.ok(saved.includes("frontend UNHANDLED_REJECTION"));
   assert.ok(!saved.includes("frontend VUE_ERROR") && !saved.includes(marker) && !saved.includes(id));
+});
+
+await scenario("project commit identity, Git hooks management, and --no-verify end to end", async ({id,dir,git,write,commit})=>{
+  const initialIdentity = await api.readRepoUserIdentity(id);
+  assert.equal(initialIdentity.localName, null);
+  assert.equal(initialIdentity.localEmail, null);
+
+  const savedIdentity = await api.writeRepoUserIdentity(id, {
+    name: "Project Author",
+    email: "author@project.invalid",
+  });
+  assert.equal(savedIdentity.localName, "Project Author");
+  assert.equal(savedIdentity.localEmail, "author@project.invalid");
+  assert.equal(savedIdentity.nameSource, "local");
+  assert.equal(savedIdentity.emailSource, "local");
+  assert.equal(git("config", "--local", "--get", "user.name"), "Project Author");
+  assert.equal(git("config", "--local", "--get", "user.email"), "author@project.invalid");
+
+  const clearedIdentity = await api.writeRepoUserIdentity(id, { name: "", email: "" });
+  assert.equal(clearedIdentity.localName, null);
+  assert.equal(clearedIdentity.localEmail, null);
+
+  const bareDir = fs.mkdtempSync(path.join(root, "bare-hooks-"));
+  gitAt(bareDir, "init", "--bare", "-b", "main");
+  git("remote", "add", "origin", bareDir);
+
+  const overview = await api.listRepoHooks(id);
+  assert.equal(overview.hooksPathSource, "default");
+  assert.ok(overview.hooks.some(h => h.name === "pre-commit" && !h.exists));
+
+  const writtenPre = await api.writeRepoHook(id, "pre-commit", "#!/bin/sh\r\necho blocked >&2\r\nexit 1\r\n", true);
+  assert.equal(writtenPre.enabled, true);
+  assert.equal(writtenPre.content, "#!/bin/sh\necho blocked >&2\nexit 1\n");
+
+  const readPre = await api.readRepoHook(id, "pre-commit");
+  assert.equal(readPre.enabled, true);
+  assert.equal(readPre.content, "#!/bin/sh\necho blocked >&2\nexit 1\n");
+
+  write("hook-check.txt", "v1\n");
+  await assert.rejects(execute(await commit([whole("hook-check.txt")], { noVerify: false })));
+  await execute(await commit([whole("hook-check.txt")], { noVerify: true }));
+
+  const disabledSummary = await api.setRepoHookEnabled(id, "pre-commit", false);
+  assert.equal(disabledSummary.enabled, false);
+  write("hook-check.txt", "v2\n");
+  await execute(await commit([whole("hook-check.txt")], { noVerify: false }));
+
+  await api.writeRepoHook(id, "pre-push", "#!/bin/sh\r\necho push-blocked >&2\r\nexit 1\r\n", true);
+  await assert.rejects(execute(await api.planPush({
+    worktreeId: id, remote: "origin", localBranch: "main", setUpstream: true, noVerify: false,
+  })));
+  await execute(await api.planPush({
+    worktreeId: id, remote: "origin", localBranch: "main", setUpstream: true, noVerify: true,
+  }));
+
+  const customPathOv = await api.setRepoHooksPath(id, ".githooks");
+  assert.equal(customPathOv.localHooksPath, ".githooks");
+  assert.equal(customPathOv.insideWorktree, true);
+  const resetPathOv = await api.setRepoHooksPath(id, "");
+  assert.equal(resetPathOv.localHooksPath, null);
+  assert.equal(resetPathOv.hooksPathSource, "default");
+
+  await api.deleteRepoHook(id, "pre-commit");
+  const afterDelete = await api.listRepoHooks(id);
+  assert.equal(afterDelete.hooks.find(h => h.name === "pre-commit")?.exists, false);
+});
+
+await scenario("merge summary compacts diffstat and listLogAuthors supports plus-sign author filter", async ({id,gen,git,write}) => {
+  git("checkout","-b","ff-topic");
+  write("author-feat.txt","alpha\nbeta\n");
+  git("add","author-feat.txt");
+  git("commit","--author=Alice+Dev <alice+dev@example.com>","-m","author feature commit");
+  git("checkout","main");
+
+  const merged = await api.mergeRef(id,"ff-topic");
+  assert.equal(merged.status,"succeeded");
+  assert.ok(merged.summary.includes("已快进合并 ff-topic"), merged.summary);
+  assert.ok(merged.summary.includes("1 个文件变更"), merged.summary);
+  assert.ok(!merged.summary.includes("create mode"), merged.summary);
+
+  const authors = await api.listLogAuthors(id);
+  assert.ok(authors.some(a => a.name === "Alice+Dev" && a.email === "alice+dev@example.com" && a.commitCount >= 1));
+
+  const filtered = await api.readLog(id, {
+    text: null,
+    branch: null,
+    author: "Alice+Dev <alice+dev@example.com>",
+    path: null,
+    since: null,
+    until: null,
+    matchCase: false,
+    useRegex: false,
+  }, gen, 50);
+  assert.equal(filtered.commits.length, 1);
+  assert.equal(filtered.commits[0]?.authorName, "Alice+Dev");
 });
 
 io.close();

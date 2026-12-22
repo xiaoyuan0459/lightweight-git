@@ -86,7 +86,7 @@ async function executeRebase() {
     <div class="impact-bar">
       <span>重放顺序：最旧提交在最上方（自顶向下执行）</span>
       <span class="muted">
-        拣选 (Pick) {{ summaryCounts.pick }} · 改写说明 (Reword) {{ summaryCounts.reword }} · 压缩 (Squash) {{ summaryCounts.squash }} · 修正 (Fixup) {{ summaryCounts.fixup }} · 丢弃 (Drop) {{ summaryCounts.drop }}
+        保留 (Pick) {{ summaryCounts.pick }} · 改写说明 (Reword) {{ summaryCounts.reword }} · 合并提交 (Squash) {{ summaryCounts.squash }} · 合并(弃说明) (Fixup) {{ summaryCounts.fixup }} · 丢弃 (Drop) {{ summaryCounts.drop }}
       </span>
     </div>
 
@@ -98,7 +98,7 @@ async function executeRebase() {
             <button class="mini-action" :disabled="idx === items.length - 1" title="下移" @click="moveItem(idx, 1)">↓</button>
           </div>
           <select :value="item.action" class="input act-select" @change="onActionChange(item, ($event.target as HTMLSelectElement).value as RebaseAction)">
-            <option value="pick">pick · 拣选</option><option value="reword">reword · 改写说明</option><option value="squash">squash · 压缩合并</option><option value="fixup">fixup · 修正合并</option><option value="drop">drop · 丢弃</option>
+            <option value="pick">pick · 保留</option><option value="reword">reword · 改写说明</option><option value="squash">squash · 合并提交</option><option value="fixup">fixup · 合并(弃说明)</option><option value="drop">drop · 丢弃</option>
           </select>
           <span class="mono muted">{{ item.shortOid }}</span>
           <span class="todo-subject">{{ item.subject }}</span>

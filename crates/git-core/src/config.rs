@@ -21,6 +21,26 @@ pub struct GpgConfig {
     pub gpg_available: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoUserIdentityConfig {
+    pub local_name: Option<String>,
+    pub local_email: Option<String>,
+    pub global_name: Option<String>,
+    pub global_email: Option<String>,
+    pub effective_name: Option<String>,
+    pub effective_email: Option<String>,
+    pub name_source: String,
+    pub email_source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateRepoUserIdentityInput {
+    pub name: String,
+    pub email: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteReviewUrl {
@@ -133,6 +153,115 @@ pub fn write_gpg_config(runner: &GitRunner, identity: &RepoIdentity, cfg: &GpgCo
     Ok(())
 }
 
+fn read_user_kv(runner: &GitRunner, identity: &RepoIdentity, scope_flag: Option<&str>, untrusted: bool) -> HashMap<String, String> {
+    let mut args = vec!["config"];
+    if let Some(flag) = scope_flag {
+        args.push(flag);
+    }
+    args.extend(["--get-regexp", "^user\\.(name|email)$"]);
+    let mut kv = HashMap::new();
+    if let Ok(out) = runner.run_read(&identity.worktree_root, &args, untrusted, None) {
+        for line in out.stdout_lossy().lines() {
+            if let Some((k, v)) = line.split_once(' ') {
+                let val = v.trim();
+                if !val.is_empty() {
+                    kv.insert(k.to_ascii_lowercase(), val.to_string());
+                }
+            }
+        }
+    }
+    kv
+}
+
+fn resolve_identity_source(local: Option<&str>, global: Option<&str>, effective: Option<&str>) -> String {
+    if local.is_some() {
+        "local".into()
+    } else if let Some(eff) = effective {
+        if global == Some(eff) {
+            "global".into()
+        } else {
+            "inherited".into()
+        }
+    } else {
+        "unset".into()
+    }
+}
+
+fn validate_identity_field(value: &str, label: &str, disallow_whitespace: bool) -> GitResult<()> {
+    if value.bytes().any(|b| b < 0x20 || b == 0x7f) || value.contains('<') || value.contains('>') {
+        return Err(GitError::Validation {
+            message: format!("{label} 不能包含控制字符或尖括号 (< / >)"),
+        });
+    }
+    if disallow_whitespace && value.chars().any(char::is_whitespace) {
+        return Err(GitError::Validation {
+            message: format!("{label} 不能包含空白字符"),
+        });
+    }
+    Ok(())
+}
+
+pub fn read_repo_user_identity(runner: &GitRunner, identity: &RepoIdentity, untrusted: bool) -> GitResult<RepoUserIdentityConfig> {
+    let mut local = read_user_kv(runner, identity, Some("--local"), untrusted);
+    let mut global = read_user_kv(runner, identity, Some("--global"), untrusted);
+    let mut effective = read_user_kv(runner, identity, None, untrusted);
+
+    let local_name = local.remove("user.name");
+    let local_email = local.remove("user.email");
+    let global_name = global.remove("user.name");
+    let global_email = global.remove("user.email");
+    let effective_name = effective.remove("user.name");
+    let effective_email = effective.remove("user.email");
+
+    let name_source = resolve_identity_source(local_name.as_deref(), global_name.as_deref(), effective_name.as_deref());
+    let email_source = resolve_identity_source(local_email.as_deref(), global_email.as_deref(), effective_email.as_deref());
+
+    Ok(RepoUserIdentityConfig {
+        local_name,
+        local_email,
+        global_name,
+        global_email,
+        effective_name,
+        effective_email,
+        name_source,
+        email_source,
+    })
+}
+
+pub fn write_repo_user_identity(
+    runner: &GitRunner,
+    identity: &RepoIdentity,
+    input: &UpdateRepoUserIdentityInput,
+    trusted: bool,
+) -> GitResult<RepoUserIdentityConfig> {
+    require_trusted(trusted)?;
+    let name = input.name.trim();
+    let email = input.email.trim();
+    if !name.is_empty() {
+        validate_identity_field(name, "提交用户名 (user.name)", false)?;
+    }
+    if !email.is_empty() {
+        validate_identity_field(email, "提交邮箱 (user.email)", true)?;
+    }
+
+    let set_or_unset = |key: &str, val: &str| -> GitResult<()> {
+        if val.is_empty() {
+            match runner.write(&identity.worktree_root, &["config", "--local", "--unset-all", "--", key]) {
+                Ok(_) => Ok(()),
+                Err(GitError::CommandFailed { exit_code: Some(5), .. }) => Ok(()),
+                Err(e) => Err(e),
+            }
+        } else {
+            runner.write(&identity.worktree_root, &["config", "--local", "--", key, val])?;
+            Ok(())
+        }
+    };
+
+    set_or_unset("user.name", name)?;
+    set_or_unset("user.email", email)?;
+    read_repo_user_identity(runner, identity, false)
+}
+
 fn percent_encode_component(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for &b in input.as_bytes() {
@@ -217,7 +346,7 @@ pub fn create_patch(runner: &GitRunner, identity: &RepoIdentity, paths: &[String
     let patch = out.stdout_lossy();
     if patch.trim().is_empty() {
         return Err(GitError::Validation {
-            message: "所选范围没有可导出的文本补丁（提示：未跟踪文件请先使用意图跟踪 add -N）".into(),
+            message: "所选范围没有可导出的文本补丁（提示：未跟踪文件请先使用「标记为待跟踪 add -N」）".into(),
         });
     }
     Ok(patch)
@@ -486,5 +615,101 @@ mod tests {
         unset_repo_use_http_path(&runner, &id, "https", "github.com", true).expect("unset");
         let cfg3 = read_repo_credential_config(&runner, &id, false).expect("read cfg3");
         assert_eq!(cfg3.use_http_path_local, None);
+    }
+
+    #[test]
+    fn reads_writes_and_unsets_repo_user_identity() {
+        let dir = tempdir().expect("tempdir");
+        let global_cfg = dir.path().join("global.gitconfig");
+        std::fs::write(&global_cfg, "[user]\n\tname = Global Alice\n\temail = alice@global.example\n").expect("write global cfg");
+        let runner = GitRunner::with_env(crate::process::GitEnvConfig {
+            extra_env: vec![
+                ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+                ("GIT_CONFIG_GLOBAL".into(), global_cfg.display().to_string()),
+            ],
+            remove_env: Vec::new(),
+        });
+        init_repository(&runner, dir.path()).expect("init repo");
+        let id = crate::identity::resolve_identity(&runner, dir.path(), false).expect("identity");
+
+        let initial = read_repo_user_identity(&runner, &id, false).expect("read initial");
+        assert_eq!(initial.local_name, None);
+        assert_eq!(initial.local_email, None);
+        assert_eq!(initial.global_name.as_deref(), Some("Global Alice"));
+        assert_eq!(initial.global_email.as_deref(), Some("alice@global.example"));
+        assert_eq!(initial.effective_name.as_deref(), Some("Global Alice"));
+        assert_eq!(initial.effective_email.as_deref(), Some("alice@global.example"));
+        assert_eq!(initial.name_source, "global");
+        assert_eq!(initial.email_source, "global");
+
+        // Untrusted repositories must block writes and reject invalid characters.
+        let untrusted_err = write_repo_user_identity(
+            &runner,
+            &id,
+            &UpdateRepoUserIdentityInput {
+                name: "Local Bob".into(),
+                email: "bob@local.example".into(),
+            },
+            false,
+        )
+        .unwrap_err();
+        assert!(matches!(untrusted_err, GitError::UntrustedRepo));
+
+        let bad_email = write_repo_user_identity(
+            &runner,
+            &id,
+            &UpdateRepoUserIdentityInput {
+                name: "Local Bob".into(),
+                email: "bob @bad".into(),
+            },
+            true,
+        )
+        .unwrap_err();
+        assert!(matches!(bad_email, GitError::Validation { .. }));
+
+        let bad_name = write_repo_user_identity(
+            &runner,
+            &id,
+            &UpdateRepoUserIdentityInput {
+                name: "Bob <evil>".into(),
+                email: "bob@local.example".into(),
+            },
+            true,
+        )
+        .unwrap_err();
+        assert!(matches!(bad_name, GitError::Validation { .. }));
+
+        let updated = write_repo_user_identity(
+            &runner,
+            &id,
+            &UpdateRepoUserIdentityInput {
+                name: "Local Bob".into(),
+                email: "bob@local.example".into(),
+            },
+            true,
+        )
+        .expect("write local identity");
+        assert_eq!(updated.local_name.as_deref(), Some("Local Bob"));
+        assert_eq!(updated.local_email.as_deref(), Some("bob@local.example"));
+        assert_eq!(updated.effective_name.as_deref(), Some("Local Bob"));
+        assert_eq!(updated.effective_email.as_deref(), Some("bob@local.example"));
+        assert_eq!(updated.name_source, "local");
+        assert_eq!(updated.email_source, "local");
+
+        // Clearing local overrides falls back to global.
+        let cleared = write_repo_user_identity(
+            &runner,
+            &id,
+            &UpdateRepoUserIdentityInput {
+                name: String::new(),
+                email: String::new(),
+            },
+            true,
+        )
+        .expect("clear local identity");
+        assert_eq!(cleared.local_name, None);
+        assert_eq!(cleared.local_email, None);
+        assert_eq!(cleared.effective_name.as_deref(), Some("Global Alice"));
+        assert_eq!(cleared.name_source, "global");
     }
 }

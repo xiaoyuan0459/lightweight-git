@@ -1,4 +1,4 @@
-name: Rebased Lite CI
+name: Lightweight Git CI
 
 on:
   push:
@@ -110,9 +110,9 @@ jobs:
       - name: Upload build output
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
-          name: rebased-lite-${{ matrix.os }}
+          name: lightweight-git-${{ matrix.os }}
           if-no-files-found: error
           retention-days: 7
           path: |
-            target/release/rebased-lite*
+            target/release/lightweight-git*
             target/release/bundle/**

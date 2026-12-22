@@ -1,14 +1,14 @@
 use crate::error::{GitError, GitResult};
 use crate::identity::{OngoingGitOp, RepoIdentity};
 use crate::log::{parse_commit_rows_z, CommitRow, LOG_ROW_FORMAT};
-use crate::ops::{classify_op_outcome, ensure_clean_ongoing, GitOpResult};
+use crate::ops::{classify_op_outcome, ensure_clean_ongoing, GitOpResult, OpKind};
 use crate::process::{require_trusted, short_oid, validate_oid_arg, validate_ref_arg, GitRunner};
 use crate::status::read_status;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-const REBASE_QUEUE_DIR: &str = "rebased-lite-rebase-msgs";
+const REBASE_QUEUE_DIR: &str = "lightweight-git-rebase-msgs";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -397,7 +397,7 @@ pub fn execute_interactive_rebase(
         None,
         None,
     );
-    let outcome = classify_op_outcome(r, id, res, "已完成交互式变基", true);
+    let outcome = classify_op_outcome(r, id, res, &OpKind::InteractiveRebase, true);
     if matches!(&outcome, Ok(o) if o.ongoing_op == OngoingGitOp::None) || outcome.is_err() {
         cleanup_rebase_msg_queue(id);
     }
@@ -423,7 +423,7 @@ pub fn reword_commit(r: &GitRunner, id: &RepoIdentity, oid: &str, new_message: &
             Some(msg.as_bytes()),
             None,
         );
-        return classify_op_outcome(r, id, res, "已修改最新提交说明", true);
+        return classify_op_outcome(r, id, res, &OpKind::Reword, true);
     }
     if r.run_read(
         &id.worktree_root,

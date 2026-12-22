@@ -74,6 +74,7 @@ export const api = {
     onMessage?.(chunk);
     return chunk;
   },
+  listLogAuthors: (worktreeId: string) => cmd<T.LogAuthor[]>("list_log_authors", { worktreeId }),
   readCommitDetail: (worktreeId: string, oid: string, parentIndex: number, viewGen: number) =>
     cmd<T.CommitDetail>("read_commit_detail", { worktreeId, oid, parentIndex, viewGen }),
   readDiff: async (worktreeId: string, target: T.DiffTarget, viewGen: number, onMessage?: (c: T.DiffChunk) => void) => {
@@ -127,6 +128,7 @@ export const api = {
     cmd<void>("resolve_conflict", { worktreeId, path, resolution, version }),
 
   listStashes: (worktreeId: string) => cmd<T.StashEntry[]>("list_stashes", { worktreeId }),
+  readStashDetail: (worktreeId: string, reference: string) => cmd<T.StashDetail>("read_stash_detail", { worktreeId, reference }),
   stashSave: (worktreeId: string, message: string, includeUntracked: boolean, paths: string[]) =>
     cmd<string>("stash_save", { worktreeId, message, includeUntracked, paths }),
   stashApply: (worktreeId: string, reference: string) => cmd<T.StashApplyOutcome>("stash_apply", { worktreeId, reference }),
@@ -206,6 +208,18 @@ export const api = {
   applyPatchText: (worktreeId: string, patchText: string, threeWay: boolean) => cmd<string>("apply_patch_text", { worktreeId, patchText, threeWay }),
   readGpgConfig: (worktreeId: string) => cmd<T.GpgConfig>("read_gpg_config", { worktreeId }),
   writeGpgConfig: (worktreeId: string, cfg: T.GpgConfig) => cmd<void>("write_gpg_config", { worktreeId, cfg }),
+  readRepoUserIdentity: (worktreeId: string) => cmd<T.RepoUserIdentityConfig>("read_repo_user_identity", { worktreeId }),
+  writeRepoUserIdentity: (worktreeId: string, input: T.UpdateRepoUserIdentityInput) =>
+    cmd<T.RepoUserIdentityConfig>("write_repo_user_identity", { worktreeId, input }),
+  listRepoHooks: (worktreeId: string) => cmd<T.RepoHooksOverview>("list_repo_hooks", { worktreeId }),
+  readRepoHook: (worktreeId: string, name: string) => cmd<T.GitHookDetail>("read_repo_hook", { worktreeId, name }),
+  writeRepoHook: (worktreeId: string, name: string, content: string, enabled: boolean) =>
+    cmd<T.GitHookDetail>("write_repo_hook", { worktreeId, name, content, enabled }),
+  setRepoHookEnabled: (worktreeId: string, name: string, enabled: boolean) =>
+    cmd<T.GitHookSummary>("set_repo_hook_enabled", { worktreeId, name, enabled }),
+  deleteRepoHook: (worktreeId: string, name: string) => cmd<void>("delete_repo_hook", { worktreeId, name }),
+  setRepoHooksPath: (worktreeId: string, hooksPath: string) =>
+    cmd<T.RepoHooksOverview>("set_repo_hooks_path", { worktreeId, hooksPath }),
   getRemoteReviewUrl: (worktreeId: string) => cmd<T.RemoteReviewUrl | null>("get_remote_review_url", { worktreeId }),
   launchExternalDiff: (worktreeId: string, relPath: string) => cmd<void>("launch_external_diff", { worktreeId, relPath }),
   openExternalUrl: (url: string) => cmd<void>("open_external_url", { url }),
@@ -234,9 +248,9 @@ export const api = {
   createGitLabMergeRequest: (worktreeId: string, project: string, input: T.CreatePullRequestInput) =>
     cmd<T.CreatedPullRequest>("create_gitlab_merge_request", { worktreeId, project, input }),
 
-  planCommit: (p: { worktreeId: string; mode: T.CommitMode; selections: T.PathSelection[]; message: string; amend: boolean; andPush: boolean }) =>
+  planCommit: (p: { worktreeId: string; mode: T.CommitMode; selections: T.PathSelection[]; message: string; amend: boolean; andPush: boolean; noVerify?: boolean }) =>
     plan({ kind: "commit", ...p }),
-  planPush: (p: { worktreeId: string; remote: string; localBranch: string; setUpstream: boolean; forceWithLease?: boolean; expectedRemoteOid?: string | null; targetCommitOid?: string | null }) =>
+  planPush: (p: { worktreeId: string; remote: string; localBranch: string; setUpstream: boolean; forceWithLease?: boolean; noVerify?: boolean; expectedRemoteOid?: string | null; targetCommitOid?: string | null }) =>
     plan({ kind: "push", ...p }),
   planUpdateFf: (worktreeId: string) => plan({ kind: "updateFf", worktreeId }),
   planBatchFetch: (worktreeIds: string[]) => plan({ kind: "batchFetch", worktreeIds }),

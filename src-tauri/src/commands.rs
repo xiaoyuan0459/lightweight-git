@@ -1,13 +1,14 @@
 use git_core::commit::{RecoveryDiagnosis, RecoveryRecord};
-use git_core::config::{GpgConfig, RemoteReviewUrl};
+use git_core::config::{GpgConfig, RemoteReviewUrl, RepoUserIdentityConfig, UpdateRepoUserIdentityInput};
 use git_core::diff::{DiffResult, DiffTarget};
 use git_core::github::ForkWorkflowStatus;
-use git_core::log::{BlameLine, BlobPreview, CommitDetail, CommitRow, LogFilter, RevisionComparison, TreeEntry};
+use git_core::hooks::{GitHookDetail, GitHookSummary, RepoHooksOverview};
+use git_core::log::{BlameLine, BlobPreview, CommitDetail, CommitRow, LogAuthor, LogFilter, RevisionComparison, TreeEntry};
 use git_core::ops::{ConflictResolution, ConflictSides, GitOpResult};
 use git_core::refs::{BranchInfo, RemoteInfo, TagInfo};
 use git_core::remote::FetchOutcome;
 use git_core::rewrite::{InteractiveRebasePlan, RebaseTodoItem, ResetMode, ResetPreview, UncommitOutcome};
-use git_core::stash::{StashApplyOutcome, StashEntry};
+use git_core::stash::{StashApplyOutcome, StashDetail, StashEntry};
 use git_core::status::{FileChangeEntry, RepoStatus};
 use git_core::worktree::{LfsFileInfo, RepoCapabilities, WorktreeInfo};
 use git_core::GitError;
@@ -218,6 +219,7 @@ async_cmd!(read_snapshot_detail(worktree_id: String) -> SnapshotDetail => |ws| w
 async_cmd!(expand_untracked_dir(worktree_id: String, dir_prefix: String, view_gen: u64) -> Vec<FileChangeEntry> => |ws| ws.expand_untracked_dir(&worktree_id, dir_prefix, view_gen));
 async_cmd!(read_log(worktree_id: String, filter: LogFilter, view_gen: u64, page_size: Option<usize>) -> LogChunk => |ws| ws.open_log_stream(&worktree_id, filter, view_gen, page_size.unwrap_or(200)));
 async_cmd!(read_log_next_page(query_id: String, view_gen: u64, page_size: Option<usize>) -> LogChunk => |ws| ws.read_log_next_page(&query_id, view_gen, page_size.unwrap_or(200)));
+async_cmd!(list_log_authors(worktree_id: String) -> Vec<LogAuthor> => |ws| ws.list_log_authors(&worktree_id));
 async_cmd!(read_commit_detail(worktree_id: String, oid: String, parent_index: usize, view_gen: u64) -> CommitDetail => |ws| ws.read_commit_detail(&worktree_id, &oid, parent_index, view_gen));
 async_cmd!(read_diff(worktree_id: String, target: DiffTarget, view_gen: u64) -> DiffChunk => |ws| ws.read_diff(&worktree_id, target, view_gen));
 async_cmd!(resolve_revision(worktree_id: String, rev_spec: String, view_gen: u64) -> Option<String> => |ws| ws.resolve_revision(&worktree_id, &rev_spec, view_gen));
@@ -322,6 +324,7 @@ async_cmd!(abort_ongoing_op(worktree_id: String) -> GitOpResult => |ws| ws.abort
 async_cmd!(read_conflict_sides(worktree_id: String, path: String) -> ConflictSides => |ws| ws.read_conflict_sides(&worktree_id, path));
 async_cmd!(resolve_conflict(worktree_id: String, path: String, resolution: ConflictResolution, version: String) -> () => |ws| ws.resolve_conflict(&worktree_id, path, resolution, version));
 async_cmd!(list_stashes(worktree_id: String) -> Vec<StashEntry> => |ws| ws.list_stashes(&worktree_id));
+async_cmd!(read_stash_detail(worktree_id: String, reference: String) -> StashDetail => |ws| ws.read_stash_detail(&worktree_id, reference));
 async_cmd!(stash_save(worktree_id: String, message: String, include_untracked: bool, paths: Vec<String>) -> String => |ws| ws.stash_save(&worktree_id, message, include_untracked, paths));
 async_cmd!(stash_apply(worktree_id: String, reference: String) -> StashApplyOutcome => |ws| ws.stash_apply(&worktree_id, reference));
 async_cmd!(stash_pop(worktree_id: String, reference: String) -> StashApplyOutcome => |ws| ws.stash_pop(&worktree_id, reference));
@@ -371,6 +374,14 @@ async_cmd!(create_patch(worktree_id: String, paths: Vec<String>) -> String => |w
 async_cmd!(apply_patch_text(worktree_id: String, patch_text: String, three_way: bool) -> String => |ws| ws.apply_patch_text(&worktree_id, patch_text, three_way));
 async_cmd!(read_gpg_config(worktree_id: String) -> GpgConfig => |ws| ws.read_gpg_config(&worktree_id));
 async_cmd!(write_gpg_config(worktree_id: String, cfg: GpgConfig) -> () => |ws| ws.write_gpg_config(&worktree_id, cfg));
+async_cmd!(read_repo_user_identity(worktree_id: String) -> RepoUserIdentityConfig => |ws| ws.read_repo_user_identity(&worktree_id));
+async_cmd!(write_repo_user_identity(worktree_id: String, input: UpdateRepoUserIdentityInput) -> RepoUserIdentityConfig => |ws| ws.write_repo_user_identity(&worktree_id, input));
+async_cmd!(list_repo_hooks(worktree_id: String) -> RepoHooksOverview => |ws| ws.list_repo_hooks(&worktree_id));
+async_cmd!(read_repo_hook(worktree_id: String, name: String) -> GitHookDetail => |ws| ws.read_repo_hook(&worktree_id, name));
+async_cmd!(write_repo_hook(worktree_id: String, name: String, content: String, enabled: bool) -> GitHookDetail => |ws| ws.write_repo_hook(&worktree_id, name, content, enabled));
+async_cmd!(set_repo_hook_enabled(worktree_id: String, name: String, enabled: bool) -> GitHookSummary => |ws| ws.set_repo_hook_enabled(&worktree_id, name, enabled));
+async_cmd!(delete_repo_hook(worktree_id: String, name: String) -> () => |ws| ws.delete_repo_hook(&worktree_id, name));
+async_cmd!(set_repo_hooks_path(worktree_id: String, hooks_path: String) -> RepoHooksOverview => |ws| ws.set_repo_hooks_path(&worktree_id, hooks_path));
 async_cmd!(get_remote_review_url(worktree_id: String) -> Option<RemoteReviewUrl> => |ws| ws.get_remote_review_url(&worktree_id));
 #[tauri::command]
 pub async fn plan_operation(state: State<'_, AppState>, request: OperationPlanRequest) -> CmdResult<OperationPlanSummary> {

@@ -194,16 +194,18 @@ pub(super) struct PushPlan {
     pub(super) preview: PushPreview,
     set_upstream: bool,
     force: bool,
+    no_verify: bool,
 }
 impl PushPlan {
     pub(super) fn force_label(&self) -> bool {
         self.force
     }
-    pub(super) fn new(preview: PushPreview, set_upstream: bool, force: bool) -> Self {
+    pub(super) fn new(preview: PushPreview, set_upstream: bool, force: bool, no_verify: bool) -> Self {
         Self {
             preview,
             set_upstream,
             force,
+            no_verify,
         }
     }
 
@@ -231,6 +233,7 @@ impl PushPlan {
                 remote_branch: Some(&p.remote_branch),
                 set_upstream: false,
                 force_with_lease: self.force,
+                no_verify: self.no_verify,
                 expected_remote_oid: p.expected_remote_oid.as_deref(),
                 target_commit_oid: Some(source),
             },

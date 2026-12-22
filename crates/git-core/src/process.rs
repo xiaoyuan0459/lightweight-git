@@ -92,7 +92,7 @@ impl GitOutput {
     }
 }
 
-const CREDENTIAL_HELPER: &str = r#"!f() { proto=""; host=""; path=""; while IFS= read -r line; do case "$line" in protocol=*) proto="${line#protocol=}";; host=*) host="${line#host=}";; path=*) path="${line#path=}";; "") break;; esac; done; path="${path#/}"; path="${path%.git}"; want="${REBASED_GIT_CRED_PATH#/}"; want="${want%.git}"; if [ "$host" = "$REBASED_GIT_CRED_HOST" ] && { [ -z "$REBASED_GIT_CRED_PROTOCOL" ] || [ "$proto" = "$REBASED_GIT_CRED_PROTOCOL" ]; } && { [ -z "$want" ] || [ "$path" = "$want" ]; }; then printf 'username=%s\npassword=%s\n' "$REBASED_GIT_CRED_USERNAME" "$REBASED_GIT_CRED_PASSWORD"; fi; }; f"#;
+const CREDENTIAL_HELPER: &str = r#"!f() { proto=""; host=""; path=""; while IFS= read -r line; do case "$line" in protocol=*) proto="${line#protocol=}";; host=*) host="${line#host=}";; path=*) path="${line#path=}";; "") break;; esac; done; path="${path#/}"; path="${path%.git}"; want="${LIGHTWEIGHT_GIT_CRED_PATH#/}"; want="${want%.git}"; if [ "$host" = "$LIGHTWEIGHT_GIT_CRED_HOST" ] && { [ -z "$LIGHTWEIGHT_GIT_CRED_PROTOCOL" ] || [ "$proto" = "$LIGHTWEIGHT_GIT_CRED_PROTOCOL" ]; } && { [ -z "$want" ] || [ "$path" = "$want" ]; }; then printf 'username=%s\npassword=%s\n' "$LIGHTWEIGHT_GIT_CRED_USERNAME" "$LIGHTWEIGHT_GIT_CRED_PASSWORD"; fi; }; f"#;
 
 pub fn validate_credential_field(val: &str, label: &str) -> GitResult<()> {
     if val.contains('\n') || val.contains('\r') || val.contains('\0') {
@@ -475,15 +475,15 @@ impl GitRunner {
                     if !cred_path.is_empty() {
                         cmd.arg("-c")
                             .arg(format!("credential.{}://{}.useHttpPath=true", cred.protocol, cred.host))
-                            .env("REBASED_GIT_CRED_PATH", cred_path);
+                            .env("LIGHTWEIGHT_GIT_CRED_PATH", cred_path);
                     }
                 }
                 cmd.arg("-c")
                     .arg(format!("credential.helper={CREDENTIAL_HELPER}"))
-                    .env("REBASED_GIT_CRED_PROTOCOL", &cred.protocol)
-                    .env("REBASED_GIT_CRED_HOST", &cred.host)
-                    .env("REBASED_GIT_CRED_USERNAME", &cred.username)
-                    .env("REBASED_GIT_CRED_PASSWORD", &cred.password);
+                    .env("LIGHTWEIGHT_GIT_CRED_PROTOCOL", &cred.protocol)
+                    .env("LIGHTWEIGHT_GIT_CRED_HOST", &cred.host)
+                    .env("LIGHTWEIGHT_GIT_CRED_USERNAME", &cred.username)
+                    .env("LIGHTWEIGHT_GIT_CRED_PASSWORD", &cred.password);
             }
         }
         cmd.args(args)
@@ -1053,15 +1053,15 @@ mod tests {
         assert!(args.iter().any(|a| a == "credential.helper="));
         assert!(args
             .iter()
-            .any(|a| a.starts_with("credential.helper=!f()") && a.contains("REBASED_GIT_CRED_HOST")));
+            .any(|a| a.starts_with("credential.helper=!f()") && a.contains("LIGHTWEIGHT_GIT_CRED_HOST")));
         assert_eq!(args.last().map(String::as_str), Some("origin"));
         let envs: Vec<(String, String)> = cmd
             .get_envs()
             .filter_map(|(k, v)| v.map(|v| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())))
             .collect();
-        assert!(envs.iter().any(|(k, v)| k == "REBASED_GIT_CRED_HOST" && v == "github.com"));
-        assert!(envs.iter().any(|(k, v)| k == "REBASED_GIT_CRED_USERNAME" && v == "alice"));
-        assert!(envs.iter().any(|(k, v)| k == "REBASED_GIT_CRED_PASSWORD" && v == "secret"));
+        assert!(envs.iter().any(|(k, v)| k == "LIGHTWEIGHT_GIT_CRED_HOST" && v == "github.com"));
+        assert!(envs.iter().any(|(k, v)| k == "LIGHTWEIGHT_GIT_CRED_USERNAME" && v == "alice"));
+        assert!(envs.iter().any(|(k, v)| k == "LIGHTWEIGHT_GIT_CRED_PASSWORD" && v == "secret"));
 
         // Local commands and untrusted reads must never receive credentials.
         assert!(!runner
@@ -1071,7 +1071,7 @@ mod tests {
         assert!(!runner
             .build_command(None, &["credential.helper=", "fetch", "origin"])
             .get_args()
-            .any(|a| a.to_string_lossy().contains("REBASED_GIT_CRED_HOST")));
+            .any(|a| a.to_string_lossy().contains("LIGHTWEIGHT_GIT_CRED_HOST")));
 
         runner.clear_credential();
         assert!(!runner
@@ -1113,15 +1113,17 @@ mod tests {
             .get_envs()
             .filter_map(|(k, v)| v.map(|v| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())))
             .collect();
-        assert!(envs_a.iter().any(|(k, v)| k == "REBASED_GIT_CRED_USERNAME" && v == "alice"));
-        assert!(envs_a.iter().any(|(k, v)| k == "REBASED_GIT_CRED_PATH" && v == "org/repo-a.git"));
+        assert!(envs_a.iter().any(|(k, v)| k == "LIGHTWEIGHT_GIT_CRED_USERNAME" && v == "alice"));
+        assert!(envs_a
+            .iter()
+            .any(|(k, v)| k == "LIGHTWEIGHT_GIT_CRED_PATH" && v == "org/repo-a.git"));
 
         let cmd_b = runner.build_command(Some(dir_b), &["fetch", "origin"]);
         let envs_b: Vec<(String, String)> = cmd_b
             .get_envs()
             .filter_map(|(k, v)| v.map(|v| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())))
             .collect();
-        assert!(envs_b.iter().any(|(k, v)| k == "REBASED_GIT_CRED_USERNAME" && v == "bob"));
+        assert!(envs_b.iter().any(|(k, v)| k == "LIGHTWEIGHT_GIT_CRED_USERNAME" && v == "bob"));
 
         assert!(is_network_git_command(&["--no-optional-locks", "fetch", "origin"]));
         assert!(is_network_git_command(&["lfs", "pull"]));

@@ -58,6 +58,8 @@ pub struct CommitPlanData {
     pub worktree_id: String,
     pub message: String,
     pub amend: bool,
+    #[serde(default)]
+    pub no_verify: bool,
     pub fingerprint: WorktreeFingerprint,
     pub selections: Vec<PathSelection>,
     pub preview_files: Vec<PlannedFileSummary>,
@@ -139,6 +141,18 @@ pub fn plan_commit(
     message: &str,
     amend: bool,
 ) -> GitResult<CommitPlanData> {
+    plan_commit_with_options(runner, id, mode, selections, message, amend, false)
+}
+
+pub fn plan_commit_with_options(
+    runner: &GitRunner,
+    id: &RepoIdentity,
+    mode: CommitMode,
+    selections: &[PathSelection],
+    message: &str,
+    amend: bool,
+    no_verify: bool,
+) -> GitResult<CommitPlanData> {
     let trimmed = message.trim();
     if trimmed.is_empty() {
         return Err(val_err("Commit message cannot be empty"));
@@ -150,7 +164,9 @@ pub fn plan_commit(
         });
     }
     let status = read_status(runner, id, false, None)?;
-    plan_commit_with_status(runner, id, &status, mode, selections, trimmed, amend)
+    let mut plan = plan_commit_with_status(runner, id, &status, mode, selections, trimmed, amend)?;
+    plan.no_verify = no_verify;
+    Ok(plan)
 }
 
 pub fn plan_commit_with_status(
@@ -312,6 +328,7 @@ fn plan_checkbox_commit(
         worktree_id: id.worktree_id.clone(),
         message: message.into(),
         amend,
+        no_verify: false,
         fingerprint,
         selections: selections.to_vec(),
         preview_files,
@@ -334,9 +351,9 @@ fn plan_stage_commit(runner: &GitRunner, id: &RepoIdentity, status: &RepoStatus,
         .map(|e| PlannedFileSummary {
             path: e.path.clone(),
             scope: if e.is_mixed {
-                "已暂存部分 (工作区另有未暂存改动)"
+                "部分已加入索引 (工作区另有未加入改动)"
             } else {
-                "已暂存"
+                "已加入索引"
             }
             .into(),
             hunk_count: None,
@@ -352,6 +369,7 @@ fn plan_stage_commit(runner: &GitRunner, id: &RepoIdentity, status: &RepoStatus,
         worktree_id: id.worktree_id.clone(),
         message: message.into(),
         amend,
+        no_verify: false,
         fingerprint,
         selections,
         preview_files,
@@ -363,7 +381,7 @@ fn plan_stage_commit(runner: &GitRunner, id: &RepoIdentity, status: &RepoStatus,
 struct TempIndexGuard(PathBuf);
 impl TempIndexGuard {
     fn new(git_dir: &std::path::Path) -> Self {
-        Self(git_dir.join(format!("rebased-lite-idx-{}.tmp", Uuid::new_v4())))
+        Self(git_dir.join(format!("lightweight-git-idx-{}.tmp", Uuid::new_v4())))
     }
 }
 impl Drop for TempIndexGuard {
@@ -449,7 +467,7 @@ pub fn execute_commit<F: FnMut(&RecoveryRecord) -> GitResult<()>>(
     mut persist: F,
 ) -> GitResult<CommitOutcome> {
     if plan.repo_id != id.repo_id || plan.worktree_id != id.worktree_id {
-        return Err(stale("工作树与预览不一致"));
+        return Err(stale("Worktree 工作区与预览不一致"));
     }
     verify_fingerprint(runner, id, &plan.fingerprint).map_err(stale)?;
     let temp = TempIndexGuard::new(&id.git_dir);
@@ -481,6 +499,9 @@ pub fn execute_commit<F: FnMut(&RecoveryRecord) -> GitResult<()>>(
     let mut args = vec!["commit", "-F", "-"];
     if plan.amend {
         args.push("--amend");
+    }
+    if plan.no_verify {
+        args.push("--no-verify");
     }
     let perform = || {
         verify_fingerprint(runner, id, &plan.fingerprint).map_err(stale)?;
@@ -565,7 +586,7 @@ pub fn inspect_recovery(runner: &GitRunner, id: &RepoIdentity, rec: &RecoveryRec
         ));
     };
     if cur.as_deref() != Some(exp_head.as_str()) {
-        return Ok(diag(false, true, "HEAD 已继续推进，请手动核对真实暂存区，禁止自动同步".into()));
+        return Ok(diag(false, true, "HEAD 已继续推进，请手动核对真实索引区，禁止自动同步".into()));
     }
     if rec.mode != CommitMode::Checkbox
         || rec.worktree_id != id.worktree_id
@@ -587,12 +608,12 @@ pub fn inspect_recovery(runner: &GitRunner, id: &RepoIdentity, rec: &RecoveryRec
         ));
     }
     if compute_real_index_sha256(id)? != rec.original_index_sha256 {
-        return Ok(diag(false, true, "外部进程已改写真实暂存区，禁止自动覆盖，请人工检查".into()));
+        return Ok(diag(false, true, "外部进程已改写真实索引区，禁止自动覆盖，请人工检查".into()));
     }
     Ok(diag(
         true,
         true,
-        "提交已生成且真实暂存区尚未同步，可安全补齐已提交路径的索引状态".into(),
+        "提交已生成且真实索引区尚未同步，可安全补齐已提交路径的索引状态".into(),
     ))
 }
 
@@ -612,7 +633,7 @@ pub fn apply_recovery(runner: &GitRunner, id: &RepoIdentity, rec: &mut RecoveryR
         record_id: rec.id.clone(),
         can_sync_index: false,
         already_committed: true,
-        reason: "已完成真实暂存区补齐同步，未重复创建提交".into(),
+        reason: "已完成真实索引区补齐同步，未重复创建提交".into(),
     })
 }
 

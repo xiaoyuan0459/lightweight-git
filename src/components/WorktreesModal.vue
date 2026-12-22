@@ -57,7 +57,7 @@ async function runOp(fn: () => Promise<void>, setBusy = false, surfaceGlobal = f
 }
 
 async function pickNewWorktreeFolder() {
-  const dir = await pickFolder("选择新工作树目录");
+  const dir = await pickFolder("选择新 Worktree 目录");
   if (dir) newWtPath.value = dir;
 }
 
@@ -67,7 +67,7 @@ const createWorktree = () => state.activeWorktreeId && newWtPath.value.trim() &&
   newWtBranch.value = "";
   state.repositories = await api.listRepositories();
   await loadAllData();
-  state.bannerNotice = `已创建工作树 ${wt.path}`;
+  state.bannerNotice = `已创建 Worktree 工作区 ${wt.path}`;
 }, true, true);
 
 const openWorktreeInApp = (wtPath: string) => runOp(async () => {
@@ -86,7 +86,7 @@ const removeWt = (wtPath: string) => state.activeWorktreeId && runOp(async () =>
   await api.removeWorktree(state.activeWorktreeId!, wtPath, forceRemove.value);
   state.repositories = await api.listRepositories();
   await loadAllData();
-  state.bannerNotice = `已移除工作树 ${wtPath}`;
+  state.bannerNotice = `已移除 Worktree 工作区 ${wtPath}`;
 });
 
 const pruneWts = () => state.activeWorktreeId && runOp(async () => {
@@ -130,10 +130,10 @@ const runLfsOp = (action: "pull" | "fetch" | "prune") => state.activeWorktreeId 
 </script>
 
 <template>
-  <UiDialog title="工作树与特殊仓库管理" :width="760" @close="closeModal">
+  <UiDialog title="Worktree 与特殊仓库管理" :width="760" @close="closeModal">
     <template #subheader>
       <div class="tab-bar">
-        <button class="tab-btn" :class="{ active: activeTab === 'worktrees' }" @click="activeTab = 'worktrees'">工作树 ({{ state.worktrees.length }})</button>
+        <button class="tab-btn" :class="{ active: activeTab === 'worktrees' }" @click="activeTab = 'worktrees'">Worktree ({{ state.worktrees.length }})</button>
         <button class="tab-btn" :class="{ active: activeTab === 'special' }" @click="activeTab = 'special'">特殊仓库与排除规则</button>
       </div>
     </template>
@@ -142,8 +142,8 @@ const runLfsOp = (action: "pull" | "fetch" | "prune") => state.activeWorktreeId 
 
     <template v-if="activeTab === 'worktrees'">
       <div class="wt-toolbar">
-        <label class="inline-check"><input v-model="forceRemove" type="checkbox" /><span>允许强制移除脏/锁定工作树 (--force)</span></label>
-        <button class="btn" @click="pruneWts">清理失效工作树 (Prune)</button>
+        <label class="inline-check"><input v-model="forceRemove" type="checkbox" /><span>允许强制移除脏/锁定 Worktree 工作区 (--force)</span></label>
+        <button class="btn" @click="pruneWts">清理失效 Worktree (Prune)</button>
       </div>
 
       <div class="wt-list">
@@ -153,7 +153,7 @@ const runLfsOp = (action: "pull" | "fetch" | "prune") => state.activeWorktreeId 
             <div class="wt-badges">
               <span v-if="wt.branch" class="badge mono">{{ wt.branch }}</span>
               <span v-else-if="wt.isDetached" class="badge">分离 HEAD</span>
-              <span v-if="wt.isMain" class="badge">主工作树</span>
+              <span v-if="wt.isMain" class="badge">主工作区</span>
               <span v-if="wt.isLocked" class="badge warn">已锁定</span>
               <span v-if="wt.isPrunable" class="badge err">目录已缺失 (可清理)</span>
             </div>
@@ -167,13 +167,13 @@ const runLfsOp = (action: "pull" | "fetch" | "prune") => state.activeWorktreeId 
       </div>
 
       <div class="section-box">
-        <div class="strong">新建工作树</div>
-        <div class="folder-pick"><input v-model="newWtPath" class="input" placeholder="目标工作树目录路径…" /><button class="btn" @click="pickNewWorktreeFolder">浏览…</button></div>
+        <div class="strong">新建 Worktree 工作区</div>
+        <div class="folder-pick"><input v-model="newWtPath" class="input" placeholder="目标 Worktree 目录路径…" /><button class="btn" @click="pickNewWorktreeFolder">浏览…</button></div>
         <div class="add-row">
           <input v-model="newWtBranch" class="input" placeholder="分支名称（如 feat/wt-work）" />
           <label class="inline-check"><input v-model="createNewBranch" type="checkbox" /><span>新建分支 (-b)</span></label>
           <label class="inline-check"><input v-model="openWtAfter" type="checkbox" /><span>创建后加入列表</span></label>
-          <button class="btn btn-primary" :disabled="busy || !newWtPath.trim() || !newWtBranch.trim()" @click="createWorktree">创建工作树</button>
+          <button class="btn btn-primary" :disabled="busy || !newWtPath.trim() || !newWtBranch.trim()" @click="createWorktree">创建 Worktree</button>
         </div>
       </div>
     </template>

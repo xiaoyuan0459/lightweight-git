@@ -2,6 +2,8 @@
 
 [方案首页](README.md) · [开发与验收](engineering.md)
 
+> 说明：本文是历史实测记录，测量时项目名为 Rebased Lite，可执行文件为 `rebased-lite.exe`，数据目录环境变量为 `REBASED_LITE_DATA_DIR`。自 0.2.1 起分别更名为 `lightweight-git.exe` 与 `LIGHTWEIGHT_GIT_DATA_DIR`，下文保留原始记录。
+
 2026-12-14 · Windows 10.0.26300 x64 · Release 构建 (`rebased-lite.exe`) · 采样脚本 [`measure-memory.mjs`](../scripts/measure-memory.mjs)
 
 ## 1. 测试环境与采样口径

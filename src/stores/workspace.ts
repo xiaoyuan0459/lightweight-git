@@ -10,7 +10,7 @@ import { normalizeLocale, setLocale } from "../i18n/index";
 import { accountsState, loadAccountProfiles, loadRepoCredentialState } from "./accounts";
 import { openConflictTab } from "./tabs";
 
-let focusSeq = 0, logSeq = 0, detailSeq = 0, compareSeq = 0, statusSeq = 0;
+let focusSeq = 0, logSeq = 0, detailSeq = 0, compareSeq = 0, statusSeq = 0, identitySeq = 0, authorsSeq = 0;
 let focusQueue = Promise.resolve();
 let unlistenStale: (() => void) | null = null;
 let draftTimer: ReturnType<typeof setTimeout> | null = null;
@@ -24,9 +24,18 @@ export function clearDraftDirty() { draftDirty = false; }
 export async function handleGitOpResult(res: GitOpResult) {
   await refreshActiveRepo();
   if (res.status === "conflict") {
-    state.bannerError = res.summary;
-    if (res.conflictedFiles.length > 0) await openConflictTab(res.conflictedFiles[0]);
-  } else state.bannerNotice = res.summary;
+    state.leftPaneOpen = true;
+    state.leftSubTab = "changes";
+    if (res.conflictedFiles.length > 0) {
+      state.bannerError = res.summary;
+      await openConflictTab(res.conflictedFiles[0]);
+    } else {
+      state.bannerNotice = res.summary;
+    }
+  } else {
+    state.bannerError = null;
+    state.bannerNotice = res.summary;
+  }
 }
 
 export async function initializeWorkspace() {
@@ -68,6 +77,49 @@ async function refreshRepoSummaryFromEvent(worktreeId: string) {
   } catch { /* surfaced in overview */ }
 }
 
+export async function loadLogAuthors(worktreeId = state.activeWorktreeId, force = false) {
+  const seq = ++authorsSeq;
+  if (!worktreeId || !state.tauriAvailable) {
+    state.logAuthors = [];
+    state.logAuthorsLoading = false;
+    state.logAuthorsWorktreeId = null;
+    return [];
+  }
+  if (!force && state.logAuthorsWorktreeId === worktreeId && state.logAuthors.length > 0) {
+    return state.logAuthors;
+  }
+  state.logAuthorsLoading = true;
+  try {
+    const list = await api.listLogAuthors(worktreeId);
+    if (seq === authorsSeq && state.activeWorktreeId === worktreeId) {
+      state.logAuthors = markRaw(list);
+      state.logAuthorsWorktreeId = worktreeId;
+    }
+    return list;
+  } catch {
+    return state.logAuthors;
+  } finally {
+    if (seq === authorsSeq) state.logAuthorsLoading = false;
+  }
+}
+
+export async function loadRepoUserIdentity(worktreeId = state.activeWorktreeId) {
+  const seq = ++identitySeq;
+  if (!worktreeId || !state.tauriAvailable) {
+    state.repoUserIdentity = null;
+    return null;
+  }
+  try {
+    const res = await api.readRepoUserIdentity(worktreeId);
+    if (seq === identitySeq && state.activeWorktreeId === worktreeId) {
+      state.repoUserIdentity = res ?? null;
+    }
+    return res ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export async function focusRepository(worktreeId: string) {
   const seq = ++focusSeq;
   state.bannerError = null;
@@ -100,7 +152,8 @@ export async function focusRepository(worktreeId: string) {
       selectedCommitOid: vs.selectedCommitOid ?? null, selectedParentIndex: vs.selectedParentIndex ?? 0, logScrollTop: vs.logScrollTop ?? 0,
       paneLeftPct: vs.paneLeftPct ?? 20, paneRightPct: vs.paneRightPct ?? 23,
       checkedFiles: restoredFiles, checkedHunks: restoredHunks, checkedLines: vs.checkedLines ? structuredClone(vs.checkedLines) : {},
-      commitMessage: res.draft?.message ?? "", amendMode: res.draft?.amend ?? false, savedNonAmendDraft: null,
+      commitMessage: res.draft?.message ?? "", amendMode: res.draft?.amend ?? false, commitNoVerify: false, savedNonAmendDraft: null,
+      repoUserIdentity: null, logAuthors: [], logAuthorsLoading: false, logAuthorsWorktreeId: null,
     });
     if (res.pendingRecoveries.length > 0) {
       const checked = await api.checkRecovery(worktreeId);
@@ -120,6 +173,7 @@ export async function focusRepository(worktreeId: string) {
     state.diagnostics = diagnostics;
     if (seq === focusSeq && state.tauriAvailable) {
       void loadRepoCredentialState(worktreeId);
+      void loadRepoUserIdentity(worktreeId);
       if (!accountsState.profilesLoaded) void loadAccountProfiles();
     }
   } catch (err) { if (seq === focusSeq) setError(err); }
@@ -132,6 +186,7 @@ export async function refreshActiveRepo() {
   await refreshActiveStatusAndBranches(gen);
   if (state.viewGen !== gen) return;
   const newHead = state.status?.branchOid ?? null;
+  if (prevHead && newHead && prevHead !== newHead) state.logAuthorsWorktreeId = null;
   if (state.logScrollTop > 80 && prevHead && newHead && prevHead !== newHead) state.newCommitsAvailable = true;
   else await reloadLog(gen);
   if (state.viewGen !== gen) return;
@@ -139,6 +194,7 @@ export async function refreshActiveRepo() {
   if (state.viewGen !== gen) return;
   state.repositories = repos;
   state.diagnostics = diagnostics;
+  void loadRepoUserIdentity(state.activeWorktreeId);
 }
 
 export async function refreshActiveStatusAndBranches(expectedGen: number) {

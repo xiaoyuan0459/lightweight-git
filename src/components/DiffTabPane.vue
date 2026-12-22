@@ -1,8 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { useVirtualizer } from "@tanstack/vue-virtual";
 import { DropdownMenuItem, DropdownMenuSeparator } from "reka-ui";
 import { api } from "../api/tauri";
 import type { DiffHunk, DiffLine } from "../api/types";
+import {
+  buildDiffVirtualRows, type DiffVirtualHunkRow, type DiffVirtualSplitRow, type DiffVirtualUnifiedRow,
+  findDiffSearchMatches,
+} from "../utils/diffVirtual";
 import { applyHighlightRanges, computeIntralineDiff, type HighlightRange, type StyledSegment } from "../utils/intralineDiff";
 import { tokenizeLine } from "../utils/syntaxHighlight";
 import {
@@ -22,14 +27,26 @@ const blockHistOpen = ref(false);
 const blockStartLine = ref(1);
 const blockEndLine = ref(20);
 const activeHunkIdx = ref(0);
-const hunkRefs = ref<HTMLElement[]>([]);
+const diffScrollRef = ref<HTMLDivElement | null>(null);
 const searchOpen = ref(false);
 const searchInputRef = ref<HTMLInputElement | null>(null);
 const searchQuery = ref("");
 const activeMatchIdx = ref(0);
 const stageLineSelection = ref<Record<string, number[]>>({});
 
-watch(() => props.tab.diff, () => { stageLineSelection.value = {}; activeHunkIdx.value = 0; });
+const MAX_SEG_CACHE = 2500;
+let cachedDiffIdentity: unknown = null;
+const splitSegCache = new Map<string, { firstSegs: StyledSegment[]; secondSegs: StyledSegment[] }>();
+const unifiedSegCache = new Map<string, StyledSegment[]>();
+
+function ensureSegCacheForCurrentDiff() {
+  if (cachedDiffIdentity !== props.tab.diff) {
+    cachedDiffIdentity = props.tab.diff;
+    splitSegCache.clear();
+    unifiedSegCache.clear();
+  }
+}
+
 watch(searchQuery, () => { activeMatchIdx.value = 0; });
 watch(() => state.triggerDiffSearchTick, () => {
   searchOpen.value = true;
@@ -38,8 +55,8 @@ watch(() => state.triggerDiffSearchTick, () => {
 
 const targetBadge = computed(() => ({
   worktreeVsHead: "HEAD ↔ 工作区",
-  indexVsHead: "HEAD ↔ 暂存区",
-  worktreeVsIndex: "暂存区 ↔ 工作区",
+  indexVsHead: "HEAD ↔ 索引区",
+  worktreeVsIndex: "索引区 ↔ 工作区",
   untracked: "未跟踪新文件",
   commitVsParent: "历史提交（只读）",
   revisionRange: "版本比较（只读）",
@@ -228,97 +245,153 @@ function buildSegments(text: string | undefined, filePath: string, useSyntax: bo
   return out;
 }
 
-interface RenderedSplitRow {
-  first: DiffLine | null; firstIdx: number | null; firstLn: number | null; firstSelectKind: "delete" | "add"; firstSegs: StyledSegment[];
-  second: DiffLine | null; secondIdx: number | null; secondLn: number | null; secondSelectKind: "delete" | "add"; secondSegs: StyledSegment[];
+const flatDiffData = computed(() => {
+  const diff = props.tab.diff;
+  if (!diff || diff.isBinary || diff.isTruncated || diff.hunks.length === 0) {
+    return { rows: [], hunkRowIndices: [] };
+  }
+  return buildDiffVirtualRows(diff.hunks, viewMode.value, swapSides.value);
+});
+
+const flatDiffRows = computed(() => flatDiffData.value.rows);
+const hunkRowIndices = computed(() => flatDiffData.value.hunkRowIndices);
+
+const diffVirtualizer = useVirtualizer(computed(() => ({
+  count: flatDiffRows.value.length,
+  getScrollElement: () => diffScrollRef.value,
+  estimateSize: (i: number) => flatDiffRows.value[i]?.kind === "hunk" ? 30 : 19,
+  overscan: 18,
+  getItemKey: (i: number) => flatDiffRows.value[i]?.key ?? i,
+})));
+
+const measureDiffRow = (el: unknown) => {
+  if (el instanceof HTMLElement) {
+    diffVirtualizer.value.measureElement(el);
+  }
+};
+
+watch(() => props.tab.diff, (nextDiff, prevDiff) => {
+  cachedDiffIdentity = nextDiff;
+  splitSegCache.clear();
+  unifiedSegCache.clear();
+  stageLineSelection.value = {};
+  activeHunkIdx.value = 0;
+  activeMatchIdx.value = 0;
+  const targetChanged = nextDiff?.path !== prevDiff?.path || nextDiff?.target.kind !== prevDiff?.target.kind;
+  void nextTick(() => {
+    if (targetChanged && diffScrollRef.value) diffScrollRef.value.scrollTop = 0;
+    diffVirtualizer.value.measure();
+  });
+});
+
+watch([viewMode, swapSides], () => {
+  activeMatchIdx.value = 0;
+  void nextTick(() => diffVirtualizer.value.measure());
+});
+
+function segmentsForLine(
+  line: DiffLine | null,
+  pairedOld: DiffLine | null,
+  pairedNew: DiffLine | null,
+  path: string,
+  useSyntax: boolean,
+  showWs: boolean,
+): StyledSegment[] {
+  if (!line) return [];
+  if (pairedOld && pairedNew) {
+    const intra = computeIntralineDiff(pairedOld.text, pairedNew.text);
+    const isDelete = line.kind === "delete";
+    return buildSegments(
+      line.text,
+      path,
+      useSyntax,
+      showWs,
+      isDelete ? intra.oldRanges : intra.newRanges,
+      isDelete ? "word-del" : "word-add",
+    );
+  }
+  return buildSegments(line.text, path, useSyntax, showWs);
 }
 
-const renderedHunks = computed(() => {
-  const diff = props.tab.diff;
-  if (!diff) return { split: {} as Record<string, RenderedSplitRow[]>, unified: {} as Record<string, StyledSegment[][]> };
+function getSplitSegments(row: DiffVirtualSplitRow): { firstSegs: StyledSegment[]; secondSegs: StyledSegment[] } {
+  ensureSegCacheForCurrentDiff();
   const useSyntax = state.settings.syntaxHighlighting !== false;
   const showWs = Boolean(state.settings.showWhitespace);
   const path = props.tab.target.path;
-  const swapped = swapSides.value;
-  const split: Record<string, RenderedSplitRow[]> = {};
-  const unified: Record<string, StyledSegment[][]> = {};
+  const cacheKey = `${useSyntax ? 1 : 0}:${showWs ? 1 : 0}:${path}:${row.key}`;
+  const hit = splitSegCache.get(cacheKey);
+  if (hit) return hit;
 
-  for (const hunk of diff.hunks) {
-    const sRows: RenderedSplitRow[] = [];
-    const uSegs: StyledSegment[][] = new Array(hunk.lines.length);
-    const dels: Array<{ line: DiffLine; idx: number }> = [];
-    const adds: Array<{ line: DiffLine; idx: number }> = [];
-
-    const flush = () => {
-      const max = Math.max(dels.length, adds.length);
-      for (let i = 0; i < max; i += 1) {
-        const d = dels[i];
-        const a = adds[i];
-        const intra = d && a ? computeIntralineDiff(d.line.text, a.line.text) : null;
-        const dSegs = d ? buildSegments(d.line.text, path, useSyntax, showWs, intra?.oldRanges, "word-del") : [];
-        const aSegs = a ? buildSegments(a.line.text, path, useSyntax, showWs, intra?.newRanges, "word-add") : [];
-        if (d) uSegs[d.idx] = dSegs;
-        if (a) uSegs[a.idx] = aSegs;
-        sRows.push(swapped
-          ? { first: a?.line ?? null, firstIdx: a?.idx ?? null, firstLn: a?.line.newLine ?? null, firstSelectKind: "add", firstSegs: aSegs, second: d?.line ?? null, secondIdx: d?.idx ?? null, secondLn: d?.line.oldLine ?? null, secondSelectKind: "delete", secondSegs: dSegs }
-          : { first: d?.line ?? null, firstIdx: d?.idx ?? null, firstLn: d?.line.oldLine ?? null, firstSelectKind: "delete", firstSegs: dSegs, second: a?.line ?? null, secondIdx: a?.idx ?? null, secondLn: a?.line.newLine ?? null, secondSelectKind: "add", secondSegs: aSegs });
-      }
-      dels.length = 0;
-      adds.length = 0;
-    };
-
-    for (let idx = 0; idx < hunk.lines.length; idx += 1) {
-      const line = hunk.lines[idx];
-      if (line.kind === "delete") dels.push({ line, idx });
-      else if (line.kind === "add") adds.push({ line, idx });
-      else {
-        flush();
-        const segs = buildSegments(line.text, path, useSyntax, showWs);
-        uSegs[idx] = segs;
-        sRows.push(swapped
-          ? { first: line, firstIdx: idx, firstLn: line.newLine, firstSelectKind: "add", firstSegs: segs, second: line, secondIdx: idx, secondLn: line.oldLine, secondSelectKind: "delete", secondSegs: segs }
-          : { first: line, firstIdx: idx, firstLn: line.oldLine, firstSelectKind: "delete", firstSegs: segs, second: line, secondIdx: idx, secondLn: line.newLine, secondSelectKind: "add", secondSegs: segs });
-      }
-    }
-    flush();
-    split[hunk.id] = sRows;
-    unified[hunk.id] = uSegs;
+  if (row.first && row.first === row.second) {
+    const segs = buildSegments(row.first.text, path, useSyntax, showWs);
+    const entry = { firstSegs: segs, secondSegs: segs };
+    if (splitSegCache.size >= MAX_SEG_CACHE) splitSegCache.clear();
+    splitSegCache.set(cacheKey, entry);
+    return entry;
   }
-  return { split, unified };
-});
+
+  const intra = row.pairedOld && row.pairedNew ? computeIntralineDiff(row.pairedOld.text, row.pairedNew.text) : null;
+  const segsForSide = (line: DiffLine | null) => {
+    if (!line) return [];
+    if (!intra) return buildSegments(line.text, path, useSyntax, showWs);
+    const isDel = line.kind === "delete";
+    return buildSegments(
+      line.text,
+      path,
+      useSyntax,
+      showWs,
+      isDel ? intra.oldRanges : intra.newRanges,
+      isDel ? "word-del" : "word-add",
+    );
+  };
+
+  const entry = { firstSegs: segsForSide(row.first), secondSegs: segsForSide(row.second) };
+  if (splitSegCache.size >= MAX_SEG_CACHE) splitSegCache.clear();
+  splitSegCache.set(cacheKey, entry);
+  return entry;
+}
+
+function getUnifiedSegments(row: DiffVirtualUnifiedRow): StyledSegment[] {
+  ensureSegCacheForCurrentDiff();
+  const useSyntax = state.settings.syntaxHighlighting !== false;
+  const showWs = Boolean(state.settings.showWhitespace);
+  const path = props.tab.target.path;
+  const cacheKey = `${useSyntax ? 1 : 0}:${showWs ? 1 : 0}:${path}:${row.key}`;
+  const hit = unifiedSegCache.get(cacheKey);
+  if (hit) return hit;
+
+  const segs = segmentsForLine(row.line, row.pairedOld, row.pairedNew, path, useSyntax, showWs);
+  if (unifiedSegCache.size >= MAX_SEG_CACHE) unifiedSegCache.clear();
+  unifiedSegCache.set(cacheKey, segs);
+  return segs;
+}
 
 const normSearch = computed(() => searchQuery.value.trim().toLowerCase());
 const matchesSearch = (text: string | undefined) => Boolean(normSearch.value && text && text.toLowerCase().includes(normSearch.value));
 
-const totalMatches = computed(() => {
-  const q = normSearch.value;
-  if (!q || !props.tab.diff) return 0;
-  let count = 0;
-  for (const hunk of props.tab.diff.hunks) {
-    if (viewMode.value === "split") {
-      for (const r of renderedHunks.value.split[hunk.id] ?? []) {
-        if (r.first && r.first.text.toLowerCase().includes(q)) count += 1;
-        if (r.second && r.second !== r.first && r.second.text.toLowerCase().includes(q)) count += 1;
-      }
-    } else {
-      for (const line of hunk.lines) if (line.text.toLowerCase().includes(q)) count += 1;
-    }
-  }
-  return count;
-});
+const searchHits = computed(() => findDiffSearchMatches(flatDiffRows.value, searchQuery.value));
+const totalMatches = computed(() => searchHits.value.length);
+const activeHit = computed(() => searchHits.value[activeMatchIdx.value] ?? null);
+
+function isActiveHit(rowIndex: number, side: "first" | "second" | "unified"): boolean {
+  const hit = activeHit.value;
+  return Boolean(hit && hit.rowIndex === rowIndex && hit.side === side);
+}
 
 function jumpSearchMatch(delta: number) {
-  const els = Array.from(document.querySelectorAll(".diff-pane .code-match")) as HTMLElement[];
-  if (els.length === 0) return;
-  activeMatchIdx.value = (activeMatchIdx.value + delta + els.length) % els.length;
-  els[activeMatchIdx.value]?.scrollIntoView({ block: "center" });
+  const hits = searchHits.value;
+  if (hits.length === 0) return;
+  activeMatchIdx.value = (activeMatchIdx.value + delta + hits.length) % hits.length;
+  const target = hits[activeMatchIdx.value];
+  if (target) diffVirtualizer.value.scrollToIndex(target.rowIndex, { align: "center" });
 }
 
 function jumpHunk(delta: number) {
-  const total = props.tab.diff?.hunks.length ?? 0;
+  const total = hunkRowIndices.value.length;
   if (total === 0) return;
   activeHunkIdx.value = Math.max(0, Math.min(total - 1, activeHunkIdx.value + delta));
-  hunkRefs.value[activeHunkIdx.value]?.scrollIntoView({ block: "nearest" });
+  const rowIndex = hunkRowIndices.value[activeHunkIdx.value];
+  if (rowIndex !== undefined) diffVirtualizer.value.scrollToIndex(rowIndex, { align: "start" });
 }
 
 function openSelectedBlockHistory() {
@@ -352,7 +425,7 @@ onUnmounted(() => {
         <span class="badge">{{ targetBadge }}</span>
         <div v-if="!tab.diff?.readOnly && tab.target.kind !== 'untracked'" class="pair-switcher">
           <button
-            v-for="[k, lbl] in ([['indexVsHead', 'HEAD ↔ 暂存区'], ['worktreeVsIndex', '暂存区 ↔ 工作区'], ['worktreeVsHead', 'HEAD ↔ 工作区']] as const)"
+            v-for="[k, lbl] in ([['indexVsHead', 'HEAD ↔ 索引区'], ['worktreeVsIndex', '索引区 ↔ 工作区'], ['worktreeVsHead', 'HEAD ↔ 工作区']] as const)"
             :key="k"
             class="seg-btn"
             :class="{ active: tab.target.kind === k }"
@@ -365,7 +438,7 @@ onUnmounted(() => {
 
       <div class="diff-tools">
         <button v-if="canEditStageLines && totalSelectedStageLines > 0" class="mini-action primary-mini" @click="applyStageLinesSelection()">
-          {{ tab.target.kind === "worktreeVsIndex" ? `+ 暂存所选行 (${totalSelectedStageLines})` : `− 取消暂存所选行 (${totalSelectedStageLines})` }}
+          {{ tab.target.kind === "worktreeVsIndex" ? `+ 加入所选行 (${totalSelectedStageLines})` : `− 移出所选行 (${totalSelectedStageLines})` }}
         </button>
         <UiTooltip text="上一个文件" shortcut="Alt+Shift+←" side="bottom">
           <button class="icon-btn sm" aria-label="上一个文件" @click="stepDiffFile(-1)"><Icons name="arrow-left" :size="14" /></button>
@@ -401,7 +474,7 @@ onUnmounted(() => {
           </template>
           <DropdownMenuItem class="ui-menu-item" @select="openFileHistoryTab(tab.target.path)">查看文件历史</DropdownMenuItem>
           <DropdownMenuItem class="ui-menu-item" @select="blockHistOpen = !blockHistOpen">查看选区行历史 (-L)…</DropdownMenuItem>
-          <DropdownMenuItem class="ui-menu-item" @select="openBlameTab(tab.target.path, tab.target.kind === 'commitVsParent' ? tab.target.commitOid : null)">查看逐行追溯 (Blame)</DropdownMenuItem>
+          <DropdownMenuItem class="ui-menu-item" @select="openBlameTab(tab.target.path, tab.target.kind === 'commitVsParent' ? tab.target.commitOid : null)">查看代码追溯 (Blame)</DropdownMenuItem>
           <template v-if="!tab.diff?.readOnly">
             <DropdownMenuSeparator class="ui-menu-sep" />
             <DropdownMenuItem class="ui-menu-item" @select="state.activeWorktreeId && api.revealInFileManager(state.activeWorktreeId, tab.target.path).catch(setError)">在文件管理器中显示</DropdownMenuItem>
@@ -449,7 +522,7 @@ onUnmounted(() => {
 
     <div v-if="tab.loading" class="placeholder">正在读取差异内容…</div>
     <div v-else-if="tab.error" class="placeholder error">{{ tab.error }}</div>
-    <div v-else-if="tab.diff" class="diff-scroll">
+    <div v-else-if="tab.diff" ref="diffScrollRef" class="diff-scroll">
       <div v-if="tab.diff.isBinary || tab.diff.isTruncated" class="guard-card">
         <div class="strong">{{ tab.diff.isBinary ? "二进制文件" : "超大文件安全截断保护" }}</div>
         <div class="muted">体积：{{ (tab.diff.fileSizeBytes / 1024).toFixed(1) }} KiB · 行数：{{ tab.diff.lineCount }}</div>
@@ -462,66 +535,145 @@ onUnmounted(() => {
 
       <div v-else-if="tab.diff.hunks.length === 0" class="placeholder">文件内容无差异（仅模式变化或空文件）</div>
 
-      <div v-for="(hunk, idx) in tab.diff.hunks" :key="hunk.id" :ref="(el) => { if (el) hunkRefs[idx] = el as HTMLElement; }" class="hunk-block">
-        <div class="hunk-header">
-          <div class="hunk-meta">
-            <label v-if="canEditCheckboxLines" class="inline-check strong">
-              <input type="checkbox" :checked="isHunkChecked(hunk)" :indeterminate="isHunkIndeterminate(hunk)" @change="toggleHunkCheckbox(hunk)" />
-              <span>选入本次提交</span>
-            </label>
-            <button v-if="!tab.diff.readOnly && effectiveCommitMode === 'stage' && tab.target.kind === 'worktreeVsIndex'" class="mini-action" @click="stageSingleHunk(hunk.id)">+ 暂存此块</button>
-            <button v-if="canEditStageLines && tab.target.kind === 'worktreeVsIndex' && (stageLineSelection[hunk.id]?.length ?? 0) > 0" class="mini-action primary-mini" @click="applyStageLinesSelection(hunk.id)">+ 暂存所选行 ({{ stageLineSelection[hunk.id]?.length ?? 0 }})</button>
-            <button v-if="!tab.diff.readOnly && effectiveCommitMode === 'stage' && tab.target.kind === 'indexVsHead'" class="mini-action" @click="unstageSingleHunk(hunk.id)">− 取消暂存此块</button>
-            <button v-if="canEditStageLines && tab.target.kind === 'indexVsHead' && (stageLineSelection[hunk.id]?.length ?? 0) > 0" class="mini-action primary-mini" @click="applyStageLinesSelection(hunk.id)">− 取消暂存所选行 ({{ stageLineSelection[hunk.id]?.length ?? 0 }})</button>
-            <span class="mono muted">{{ hunk.header }}</span>
-          </div>
+      <div v-else class="diff-vlist" :style="{ height: `${diffVirtualizer.getTotalSize()}px` }">
+        <div
+          v-for="vItem in diffVirtualizer.getVirtualItems()"
+          :key="String(vItem.key)"
+          :ref="measureDiffRow"
+          :data-index="vItem.index"
+          class="diff-vrow"
+          :style="{ transform: `translateY(${vItem.start}px)` }"
+        >
+          <template v-if="flatDiffRows[vItem.index]?.kind === 'hunk'">
+            <div
+              v-for="row in [flatDiffRows[vItem.index] as DiffVirtualHunkRow]"
+              :key="row.key"
+              class="hunk-header"
+              :class="{ 'has-top': row.hunkIdx > 0 }"
+            >
+              <div class="hunk-meta">
+                <label v-if="canEditCheckboxLines" class="inline-check strong">
+                  <input
+                    type="checkbox"
+                    :checked="isHunkChecked(row.hunk)"
+                    :indeterminate="isHunkIndeterminate(row.hunk)"
+                    @change="toggleHunkCheckbox(row.hunk)"
+                  />
+                  <span>选入本次提交</span>
+                </label>
+                <button
+                  v-if="!tab.diff.readOnly && effectiveCommitMode === 'stage' && tab.target.kind === 'worktreeVsIndex'"
+                  class="mini-action"
+                  @click="stageSingleHunk(row.hunk.id)"
+                >+ 将此块加入索引</button>
+                <button
+                  v-if="canEditStageLines && tab.target.kind === 'worktreeVsIndex' && (stageLineSelection[row.hunk.id]?.length ?? 0) > 0"
+                  class="mini-action primary-mini"
+                  @click="applyStageLinesSelection(row.hunk.id)"
+                >+ 加入所选行 ({{ stageLineSelection[row.hunk.id]?.length ?? 0 }})</button>
+                <button
+                  v-if="!tab.diff.readOnly && effectiveCommitMode === 'stage' && tab.target.kind === 'indexVsHead'"
+                  class="mini-action"
+                  @click="unstageSingleHunk(row.hunk.id)"
+                >− 将此块移出索引</button>
+                <button
+                  v-if="canEditStageLines && tab.target.kind === 'indexVsHead' && (stageLineSelection[row.hunk.id]?.length ?? 0) > 0"
+                  class="mini-action primary-mini"
+                  @click="applyStageLinesSelection(row.hunk.id)"
+                >− 移出所选行 ({{ stageLineSelection[row.hunk.id]?.length ?? 0 }})</button>
+                <span class="mono muted">{{ row.hunk.header }}</span>
+              </div>
+            </div>
+          </template>
+
+          <template v-else-if="flatDiffRows[vItem.index]?.kind === 'split'">
+            <div
+              v-for="row in [flatDiffRows[vItem.index] as DiffVirtualSplitRow]"
+              :key="row.key"
+              class="diff-split-row mono"
+              :class="{ 'has-chk': canSelectLines }"
+            >
+              <div v-if="canSelectLines" class="line-chk">
+                <input
+                  v-if="row.first && row.first.kind === row.firstSelectKind"
+                  type="checkbox"
+                  :checked="isLineChecked(row.hunk.id, row.firstIdx)"
+                  @change="toggleLineCheckbox(row.hunk, row.firstIdx)"
+                />
+              </div>
+              <div class="ln" :class="row.first ? `ln-${row.first.kind}` : 'ln-empty'">{{ row.firstLn ?? "" }}</div>
+              <div
+                class="code"
+                :class="[
+                  row.first ? `code-${row.first.kind}` : 'code-empty',
+                  matchesSearch(row.first?.text) ? 'code-match' : '',
+                  isActiveHit(vItem.index, 'first') ? 'code-match-active' : '',
+                ]"
+              >
+                <template v-for="(seg, sIdx) in getSplitSegments(row).firstSegs" :key="sIdx">
+                  <span v-if="seg.cls" :class="seg.cls">{{ seg.text }}</span>
+                  <template v-else>{{ seg.text }}</template>
+                </template>
+              </div>
+              <div v-if="canSelectLines" class="line-chk">
+                <input
+                  v-if="row.second && row.second.kind === row.secondSelectKind"
+                  type="checkbox"
+                  :checked="isLineChecked(row.hunk.id, row.secondIdx)"
+                  @change="toggleLineCheckbox(row.hunk, row.secondIdx)"
+                />
+              </div>
+              <div class="ln" :class="row.second ? `ln-${row.second.kind}` : 'ln-empty'">{{ row.secondLn ?? "" }}</div>
+              <div
+                class="code"
+                :class="[
+                  row.second ? `code-${row.second.kind}` : 'code-empty',
+                  row.second !== row.first && matchesSearch(row.second?.text) ? 'code-match' : '',
+                  isActiveHit(vItem.index, 'second') ? 'code-match-active' : '',
+                ]"
+              >
+                <template v-for="(seg, sIdx) in getSplitSegments(row).secondSegs" :key="sIdx">
+                  <span v-if="seg.cls" :class="seg.cls">{{ seg.text }}</span>
+                  <template v-else>{{ seg.text }}</template>
+                </template>
+              </div>
+            </div>
+          </template>
+
+          <template v-else-if="flatDiffRows[vItem.index]?.kind === 'unified'">
+            <div
+              v-for="row in [flatDiffRows[vItem.index] as DiffVirtualUnifiedRow]"
+              :key="row.key"
+              class="diff-unified-row mono"
+              :class="{ 'has-chk': canSelectLines }"
+            >
+              <div v-if="canSelectLines" class="line-chk">
+                <input
+                  v-if="row.line.kind === 'add' || row.line.kind === 'delete'"
+                  type="checkbox"
+                  :checked="isLineChecked(row.hunk.id, row.lineIdx)"
+                  @change="toggleLineCheckbox(row.hunk, row.lineIdx)"
+                />
+              </div>
+              <div class="ln">{{ row.line.oldLine ?? "" }}</div>
+              <div class="ln">{{ row.line.newLine ?? "" }}</div>
+              <div class="prefix">{{ row.line.kind === "add" ? "+" : row.line.kind === "delete" ? "-" : " " }}</div>
+              <div
+                class="code unified"
+                :class="[
+                  `code-${row.line.kind}`,
+                  matchesSearch(row.line.text) ? 'code-match' : '',
+                  isActiveHit(vItem.index, 'unified') ? 'code-match-active' : '',
+                ]"
+              >
+                <template v-for="(seg, sIdx) in getUnifiedSegments(row)" :key="sIdx">
+                  <span v-if="seg.cls" :class="seg.cls">{{ seg.text }}</span>
+                  <template v-else>{{ seg.text }}</template>
+                </template>
+              </div>
+            </div>
+          </template>
         </div>
-
-        <table v-if="viewMode === 'split'" class="diff-table mono" :class="{ 'has-chk': canSelectLines }">
-          <tbody>
-            <tr v-for="(pair, rIdx) in renderedHunks.split[hunk.id] ?? []" :key="rIdx">
-              <td v-if="canSelectLines" class="line-chk">
-                <input v-if="pair.first && pair.first.kind === pair.firstSelectKind" type="checkbox" :checked="isLineChecked(hunk.id, pair.firstIdx)" @change="toggleLineCheckbox(hunk, pair.firstIdx)" />
-              </td>
-              <td class="ln" :class="pair.first ? `ln-${pair.first.kind}` : 'ln-empty'">{{ pair.firstLn ?? "" }}</td>
-              <td class="code" :class="[pair.first ? `code-${pair.first.kind}` : 'code-empty', matchesSearch(pair.first?.text) ? 'code-match' : '']">
-                <template v-for="(seg, sIdx) in pair.firstSegs" :key="sIdx">
-                  <span v-if="seg.cls" :class="seg.cls">{{ seg.text }}</span>
-                  <template v-else>{{ seg.text }}</template>
-                </template>
-              </td>
-              <td v-if="canSelectLines" class="line-chk">
-                <input v-if="pair.second && pair.second.kind === pair.secondSelectKind" type="checkbox" :checked="isLineChecked(hunk.id, pair.secondIdx)" @change="toggleLineCheckbox(hunk, pair.secondIdx)" />
-              </td>
-              <td class="ln" :class="pair.second ? `ln-${pair.second.kind}` : 'ln-empty'">{{ pair.secondLn ?? "" }}</td>
-              <td class="code" :class="[pair.second ? `code-${pair.second.kind}` : 'code-empty', pair.second !== pair.first && matchesSearch(pair.second?.text) ? 'code-match' : '']">
-                <template v-for="(seg, sIdx) in pair.secondSegs" :key="sIdx">
-                  <span v-if="seg.cls" :class="seg.cls">{{ seg.text }}</span>
-                  <template v-else>{{ seg.text }}</template>
-                </template>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-
-        <table v-else class="diff-table mono">
-          <tbody>
-            <tr v-for="(line, lIdx) in hunk.lines" :key="lIdx">
-              <td v-if="canSelectLines" class="line-chk">
-                <input v-if="line.kind === 'add' || line.kind === 'delete'" type="checkbox" :checked="isLineChecked(hunk.id, lIdx)" @change="toggleLineCheckbox(hunk, lIdx)" />
-              </td>
-              <td class="ln">{{ line.oldLine ?? "" }}</td>
-              <td class="ln">{{ line.newLine ?? "" }}</td>
-              <td class="prefix">{{ line.kind === "add" ? "+" : line.kind === "delete" ? "-" : " " }}</td>
-              <td class="code unified" :class="[`code-${line.kind}`, matchesSearch(line.text) ? 'code-match' : '']">
-                <template v-for="(seg, sIdx) in renderedHunks.unified[hunk.id]?.[lIdx] ?? []" :key="sIdx">
-                  <span v-if="seg.cls" :class="seg.cls">{{ seg.text }}</span>
-                  <template v-else>{{ seg.text }}</template>
-                </template>
-              </td>
-            </tr>
-          </tbody>
-        </table>
       </div>
     </div>
   </section>
@@ -541,16 +693,35 @@ onUnmounted(() => {
 .tool-sep { width: 1px; height: 14px; background: var(--border-subtle); margin: 0 3px; flex-shrink: 0; }
 .diff-search-bar { display: flex; align-items: center; gap: 6px; padding: 5px 10px; background: var(--bg-surface); border-bottom: 1px solid var(--border-subtle); }
 .diff-search-input { width: 240px; height: 24px; }
-.diff-scroll { flex: 1; overflow: auto; user-select: text; }
+.diff-scroll { flex: 1; overflow: auto; user-select: text; position: relative; }
+.diff-vlist { position: relative; width: 100%; }
+.diff-vrow { position: absolute; top: 0; left: 0; width: 100%; }
 .guard-card { margin: 28px auto; max-width: 520px; padding: 18px; background: var(--bg-surface); border: 1px solid var(--border-control); border-radius: 10px; display: flex; flex-direction: column; gap: 8px; }
 .guard-reason { color: var(--status-warning); }
-.hunk-block { border-bottom: 1px solid var(--border-subtle); }
 .hunk-header { padding: 5px 10px; background: var(--bg-surface); border-bottom: 1px solid var(--border-subtle); }
+.hunk-header.has-top { border-top: 1px solid var(--border-subtle); }
 .hunk-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.line-chk { width: 24px; text-align: center; vertical-align: middle; padding: 0; user-select: none; }
-.code { width: calc(50% - 46px); }
-.diff-table.has-chk .code:not(.unified) { width: calc(50% - 70px); }
-.code.unified { width: auto; }
-.code-match { outline: 1px solid var(--status-warning); background: rgba(228, 173, 95, 0.2); }
+.diff-split-row {
+  display: grid;
+  grid-template-columns: 46px minmax(0, 1fr) 46px minmax(0, 1fr);
+  font-size: 12px;
+  line-height: 1.48;
+}
+.diff-split-row.has-chk {
+  grid-template-columns: 24px 46px minmax(0, 1fr) 24px 46px minmax(0, 1fr);
+}
+.diff-unified-row {
+  display: grid;
+  grid-template-columns: 46px 46px 18px minmax(0, 1fr);
+  font-size: 12px;
+  line-height: 1.48;
+}
+.diff-unified-row.has-chk {
+  grid-template-columns: 24px 46px 46px 18px minmax(0, 1fr);
+}
+.line-chk { display: flex; align-items: center; justify-content: center; user-select: none; }
+.code { min-width: 0; }
+.code-match { outline: 1px solid rgba(228, 173, 95, 0.55); background: rgba(228, 173, 95, 0.2); }
+.code-match-active { outline: 1px solid var(--status-warning); background: rgba(228, 173, 95, 0.38); }
 .line-num-in { width: 72px; height: 24px; }
 </style>

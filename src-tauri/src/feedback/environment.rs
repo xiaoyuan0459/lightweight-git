@@ -97,7 +97,7 @@ impl Environment {
             Err(_) => "unknown",
         };
         format!(
-            "Rebased Lite {} ({build})\nOS: {} {}\nCPU: {} ({cores} logical)\nGit: {}\nWebView: {}",
+            "Lightweight Git {} ({build})\nOS: {} {}\nCPU: {} ({cores} logical)\nGit: {}\nWebView: {}",
             self.version,
             self.os,
             self.system,

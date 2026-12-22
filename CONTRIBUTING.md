@@ -1,6 +1,6 @@
 # 贡献指南
 
-感谢你考虑参与 Rebased Lite。本项目是一个独立的轻量级 Git 桌面客户端，任何 bug 报告、文档修正和功能改进都有帮助。
+感谢你考虑参与 Lightweight Git（轻量 Git）。本项目是一个独立的轻量级 Git 桌面客户端，界面与工作流参考了 [Rebased](https://github.com/xiaoyuan0459/Rebased)，任何 bug 报告、文档修正和功能改进都有帮助。
 
 ## 环境准备
 
@@ -34,7 +34,7 @@ cargo test --workspace
 
 ```sh
 node scripts/generate-fixture.mjs --profile full --out .bench-fixture
-node scripts/measure-memory.mjs --bin target/release/rebased-lite.exe --mode 20-repos --repos-file .bench-fixture/repos.txt --visit-all --settle 60 --duration 120 --rounds 5 --out .bench-output
+node scripts/measure-memory.mjs --bin target/release/lightweight-git.exe --mode 20-repos --repos-file .bench-fixture/repos.txt --visit-all --settle 60 --duration 120 --rounds 5 --out .bench-output
 ```
 
 ## 提交与 Pull Request

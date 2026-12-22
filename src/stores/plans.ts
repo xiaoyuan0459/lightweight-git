@@ -52,7 +52,7 @@ export const openCommitPreview = (andPush: boolean) => {
   state.bannerError = null;
   return openGuardedModal(async (wtId) => {
     const mode = effectiveCommitMode.value;
-    const request = { kind: "commit", worktreeId: wtId, mode, selections: mode === "checkbox" ? buildCheckboxSelections() : [], message: state.commitMessage, amend: state.amendMode, andPush };
+    const request = { kind: "commit", worktreeId: wtId, mode, selections: mode === "checkbox" ? buildCheckboxSelections() : [], message: state.commitMessage, amend: state.amendMode, andPush, noVerify: state.commitNoVerify };
     const plan = await api.planRaw(request);
     return { kind: "operationPreview", plan, planRequest: request, errorText: null, errorCode: null };
   });
@@ -63,7 +63,7 @@ export const openUpdateFfPreview = () => openGuardedModal(async (wtId) => {
   return { kind: "operationPreview", plan: await api.planRaw(request), planRequest: request, errorText: null };
 });
 
-export const openPushPreview = (targetCommitOid?: string | null, forceWithLease = false) => {
+export const openPushPreview = (targetCommitOid?: string | null, forceWithLease = false, noVerify = false) => {
   const st = state.status;
   if (!st) return Promise.resolve();
   return openGuardedModal(async (wtId) => {
@@ -74,6 +74,7 @@ export const openPushPreview = (targetCommitOid?: string | null, forceWithLease 
       localBranch: st.branchHead,
       setUpstream: !st.upstream,
       forceWithLease,
+      noVerify,
       targetCommitOid: targetCommitOid ?? null,
     };
     return { kind: "operationPreview", errorText: null, planRequest: request, plan: await api.planRaw(request) };
@@ -95,11 +96,11 @@ export const openWorktreesModal = (tab: "worktrees" | "special" = "worktrees") =
 export const uncommitLatest = () => runNoticeAction(async (wtId) => {
   const out = await api.uncommitHead(wtId);
   if (!state.commitMessage.trim() && out.previousMessage.trim()) { state.commitMessage = out.previousMessage; markDraftDirty(); await persistDraftNow(); }
-  return `已撤销提交 ${out.previousShortOid}，改动保留在暂存区`;
+  return `已撤销提交 ${out.previousShortOid}，改动保留在索引区`;
 });
 
-export const createFixupForCommit = (targetOid: string) => runNoticeAction(async (wtId) => `已创建修正提交 (Fixup) ${await api.createFixupCommit(wtId, targetOid)}`);
-export const quickStashSilently = (paths: string[]) => runNoticeAction(async (wtId) => (await api.stashSave(wtId, "", true, paths)) || "已静默保存到储藏 (Stash)");
+export const createFixupForCommit = (targetOid: string) => runNoticeAction(async (wtId) => `已创建 Fixup 提交 ${await api.createFixupCommit(wtId, targetOid)}`);
+export const quickStashSilently = (paths: string[]) => runNoticeAction(async (wtId) => (await api.stashSave(wtId, "", true, paths)) || "已静默暂存改动 (Stash)");
 export const quickShelveSilently = (paths: string[]) => paths.length === 0 ? Promise.resolve() : runNoticeAction(async (wtId) => `已静默搁置到 ${(await api.shelveChanges(wtId, "", paths)).name}`);
 export const copyPatchToClipboard = (paths: string[]) => runNoticeAction(async (wtId) => { await navigator.clipboard.writeText(await api.createPatch(wtId, paths)); return "已将当前变更补丁复制到剪贴板"; }, false);
 export const openRemoteReviewInBrowser = () => runNoticeAction(async (wtId) => {
@@ -206,18 +207,18 @@ export async function confirmAndExecutePlan(planId: string) {
         state.bannerNotice = `原工作区的本地提交 ${res.commitOutcome.shortHead} 已完成；未推送`;
         return;
       }
-      Object.assign(state, { commitMessage: "", amendMode: false, savedNonAmendDraft: null, checkedFiles: {}, checkedHunks: {}, checkedLines: {} });
+      Object.assign(state, { commitMessage: "", amendMode: false, commitNoVerify: false, savedNonAmendDraft: null, checkedFiles: {}, checkedHunks: {}, checkedLines: {} });
       clearDraftDirty();
       await persistCurrentViewState();
       if (sameModal()) await refreshActiveRepo();
       if (!sameModal()) return;
       if (res.stage === "commit_done_ready_push" && res.pushPendingAfterCommit) {
-        state.modal = { kind: "pushPending", pushPending: { worktreeId, viewGen, branch, preview: res.pushPendingAfterCommit, newCommitOid: res.commitOutcome.shortHead, setUpstream: !res.pushPendingAfterCommit.hasUpstream, pushError: null } };
+        state.modal = { kind: "pushPending", pushPending: { worktreeId, viewGen, branch, preview: res.pushPendingAfterCommit, newCommitOid: res.commitOutcome.shortHead, setUpstream: !res.pushPendingAfterCommit.hasUpstream, noVerify: false, pushError: null } };
       } else if (res.stage === "commit_done_push_failed") {
         const msg = res.error ?? "推送准备失败，请检查远端配置后单独重试推送";
         state.bannerNotice = `本地提交 ${res.commitOutcome.shortHead} 已完成（不会重复提交）`;
         state.bannerError = msg;
-        state.modal = { kind: "pushPending", pushPending: { worktreeId, viewGen, branch, preview: null, newCommitOid: res.commitOutcome.shortHead, setUpstream: true, pushError: msg } };
+        state.modal = { kind: "pushPending", pushPending: { worktreeId, viewGen, branch, preview: null, newCommitOid: res.commitOutcome.shortHead, setUpstream: true, noVerify: false, pushError: msg } };
       } else { state.bannerNotice = `已提交 ${res.commitOutcome.shortHead}`; state.modal = { kind: "none" }; }
       return;
     }

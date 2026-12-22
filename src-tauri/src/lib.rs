@@ -21,7 +21,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            let env_data_dir = std::env::var_os("REBASED_LITE_DATA_DIR").map(PathBuf::from);
+            let env_data_dir = std::env::var_os("LIGHTWEIGHT_GIT_DATA_DIR").map(PathBuf::from);
             let data_dir = match env_data_dir.clone() {
                 Some(dir) => dir,
                 None => app.path().app_data_dir()?,
@@ -45,7 +45,7 @@ pub fn run() {
             let workspace = Arc::new(WorkspaceManager::new(storage, GitRunner::new(), on_stale)?);
 
             // Optional headless/benchmark seed list without touching repository directories.
-            if let Some(seed_file) = std::env::var_os("REBASED_LITE_SEED_REPOS_FILE") {
+            if let Some(seed_file) = std::env::var_os("LIGHTWEIGHT_GIT_SEED_REPOS_FILE") {
                 if let Ok(content) = std::fs::read_to_string(seed_file) {
                     let mut seeded_ids = Vec::new();
                     for line in content.lines().map(str::trim).filter(|l| !l.is_empty()) {
@@ -53,7 +53,7 @@ pub fn run() {
                             seeded_ids.push(rec.worktree_id);
                         }
                     }
-                    if std::env::var_os("REBASED_LITE_BENCH_VISIT_ALL").as_deref() == Some(std::ffi::OsStr::new("1")) {
+                    if std::env::var_os("LIGHTWEIGHT_GIT_BENCH_VISIT_ALL").as_deref() == Some(std::ffi::OsStr::new("1")) {
                         tauri::async_runtime::block_on(async {
                             for id in &seeded_ids {
                                 let _ = workspace.refresh_snapshot(id, workspace::TaskPriority::Background).await;
@@ -77,7 +77,7 @@ pub fn run() {
             let initial_theme = if is_light { tauri::Theme::Light } else { tauri::Theme::Dark };
 
             let mut win_builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                .title("Rebased Lite")
+                .title("Lightweight Git")
                 .inner_size(1360.0, 840.0)
                 .min_inner_size(960.0, 600.0)
                 .background_color(bg_color)
@@ -103,7 +103,7 @@ pub fn run() {
         })
         .invoke_handler(command_handler())
         .run(tauri::generate_context!())
-        .expect("error while running Rebased Lite");
+        .expect("error while running Lightweight Git");
 }
 
 fn command_handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static {
@@ -129,6 +129,7 @@ fn command_handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> boo
         commands::expand_untracked_dir,
         commands::read_log,
         commands::read_log_next_page,
+        commands::list_log_authors,
         commands::read_commit_detail,
         commands::read_diff,
         commands::list_branches,
@@ -178,6 +179,7 @@ fn command_handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> boo
         commands::read_conflict_sides,
         commands::resolve_conflict,
         commands::list_stashes,
+        commands::read_stash_detail,
         commands::stash_save,
         commands::stash_apply,
         commands::stash_pop,
@@ -236,6 +238,14 @@ fn command_handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> boo
         commands::set_default_changelist,
         commands::read_gpg_config,
         commands::write_gpg_config,
+        commands::read_repo_user_identity,
+        commands::write_repo_user_identity,
+        commands::list_repo_hooks,
+        commands::read_repo_hook,
+        commands::write_repo_hook,
+        commands::set_repo_hook_enabled,
+        commands::delete_repo_hook,
+        commands::set_repo_hooks_path,
         commands::get_remote_review_url,
         commands::launch_external_diff,
         commands::open_external_url,

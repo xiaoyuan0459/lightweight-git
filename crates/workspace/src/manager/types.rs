@@ -90,6 +90,8 @@ pub enum OperationPlanRequest {
         message: String,
         amend: bool,
         and_push: bool,
+        #[serde(default)]
+        no_verify: bool,
     },
     Push {
         worktree_id: String,
@@ -98,6 +100,8 @@ pub enum OperationPlanRequest {
         set_upstream: bool,
         #[serde(default)]
         force_with_lease: bool,
+        #[serde(default)]
+        no_verify: bool,
         #[serde(default)]
         expected_remote_oid: Option<String>,
         #[serde(default)]

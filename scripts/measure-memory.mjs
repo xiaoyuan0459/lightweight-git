@@ -236,7 +236,7 @@ for ($i = 0; $i -lt ${durationSec}; $i++) {
 } | ConvertTo-Json -Compress -Depth 5
 `;
 
-  const tmpScript = path.join(os.tmpdir(), `rebased-lite-winmem-${rootPid}.ps1`);
+  const tmpScript = path.join(os.tmpdir(), `lightweight-git-winmem-${rootPid}.ps1`);
   fs.writeFileSync(tmpScript, script, "utf8");
   try {
     const out = execFileSync("powershell", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", tmpScript], {
@@ -376,17 +376,17 @@ async function cleanupDirWithRetry(dir) {
 }
 
 async function runRound(opts, roundIndex) {
-  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), `rebased-lite-bench-r${roundIndex}-`));
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), `lightweight-git-bench-r${roundIndex}-`));
   const webviewDir = path.join(dataDir, "webview");
   const env = {
     ...process.env,
-    REBASED_LITE_DATA_DIR: dataDir,
+    LIGHTWEIGHT_GIT_DATA_DIR: dataDir,
   };
   if (opts.mode === "20-repos" && opts.reposFile) {
-    env.REBASED_LITE_SEED_REPOS_FILE = opts.reposFile;
+    env.LIGHTWEIGHT_GIT_SEED_REPOS_FILE = opts.reposFile;
   }
   if (opts.visitAll) {
-    env.REBASED_LITE_BENCH_VISIT_ALL = "1";
+    env.LIGHTWEIGHT_GIT_BENCH_VISIT_ALL = "1";
   }
 
   const child = spawn(opts.bin, [], { env, stdio: "ignore" });
@@ -482,7 +482,7 @@ async function main() {
   fs.writeFileSync(path.join(opts.out, "report.json"), JSON.stringify(report, null, 2));
 
   const mdLines = [
-    `# Rebased Lite 内存基线报告 (${envVersions.os})`,
+    `# Lightweight Git 内存基线报告 (${envVersions.os})`,
     "",
     `- Git: \`${envVersions.gitVersion}\` · WebView2: \`${envVersions.webviewVersion}\``,
     `- 模式: \`${opts.mode}\` (visitAll=${opts.visitAll}) · 静置: ${opts.settle}s · 采样: ${opts.duration}s (1 Hz) · 轮次: ${opts.rounds}`,

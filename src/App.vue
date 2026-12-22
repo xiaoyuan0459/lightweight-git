@@ -15,6 +15,7 @@ import TopToolbar from "./components/TopToolbar.vue";
 import UiTooltip from "./components/ui/UiTooltip.vue";
 import { useShortcuts } from "./composables/useShortcuts";
 import { useSplitter } from "./composables/useSplitter";
+import { shouldAllowNativeContextMenu } from "./utils/overlayGuard";
 import {
   activeCenterTab, closeDiffTab, initializeWorkspace, loadOperationLogs, openAdditionalLogTab,
   openRepositoryDialog, openWorktreesModal, persistCurrentViewState, state,
@@ -107,8 +108,20 @@ const gridLayoutStyle = computed(() => {
 });
 
 const onResize = () => { windowWidth.value = window.innerWidth; };
-onMounted(() => { window.addEventListener("resize", onResize); void initializeWorkspace(); });
-onUnmounted(() => { window.removeEventListener("resize", onResize); });
+const onGlobalContextMenu = (event: MouseEvent) => {
+  if (!shouldAllowNativeContextMenu(event)) {
+    event.preventDefault();
+  }
+};
+onMounted(() => {
+  window.addEventListener("resize", onResize);
+  window.addEventListener("contextmenu", onGlobalContextMenu);
+  void initializeWorkspace();
+});
+onUnmounted(() => {
+  window.removeEventListener("resize", onResize);
+  window.removeEventListener("contextmenu", onGlobalContextMenu);
+});
 
 function beginDrag(side: "left" | "right" | "bottom", event: PointerEvent) {
   const span = side === "bottom" ? (mainAreaRef.value?.clientHeight ?? window.innerHeight) : (mainAreaRef.value?.clientWidth ?? window.innerWidth);
@@ -153,6 +166,11 @@ async function toggleConsoleStripe() {
   if (state.consoleOpen) await loadOperationLogs();
 }
 
+async function openBannerConsole() {
+  state.consoleOpen = true;
+  await loadOperationLogs();
+}
+
 async function toggleDetailLayout() {
   state.settings.detailLayout = state.settings.detailLayout === "bottom" ? "right" : "bottom";
   if (state.tauriAvailable) await api.updateSettings(state.settings);
@@ -171,25 +189,31 @@ function openMoreTools() {
 
       <div v-if="state.bannerError" class="banner banner-error">
         <div class="banner-text">
-          <Icons name="alert" :size="14" />
-          <span>{{ state.bannerError }}</span>
+          <Icons name="alert" :size="14" style="flex-shrink: 0" />
+          <span class="banner-msg" :title="state.bannerError">{{ state.bannerError }}</span>
         </div>
-        <UiTooltip text="关闭提示" side="bottom">
-          <button class="icon-btn" aria-label="关闭提示" @click="state.bannerError = null">
-            <Icons name="close" :size="13" />
-          </button>
-        </UiTooltip>
+        <div class="banner-actions">
+          <button class="banner-link" type="button" @click="openBannerConsole">控制台</button>
+          <UiTooltip text="关闭提示" side="bottom">
+            <button class="icon-btn" aria-label="关闭提示" @click="state.bannerError = null">
+              <Icons name="close" :size="13" />
+            </button>
+          </UiTooltip>
+        </div>
       </div>
       <div v-else-if="state.bannerNotice" class="banner banner-notice">
         <div class="banner-text">
-          <Icons name="check" :size="14" />
-          <span>{{ state.bannerNotice }}</span>
+          <Icons name="check" :size="14" style="flex-shrink: 0" />
+          <span class="banner-msg" :title="state.bannerNotice">{{ state.bannerNotice }}</span>
         </div>
-        <UiTooltip text="关闭提示" side="bottom">
-          <button class="icon-btn" aria-label="关闭提示" @click="state.bannerNotice = null">
-            <Icons name="close" :size="13" />
-          </button>
-        </UiTooltip>
+        <div class="banner-actions">
+          <button class="banner-link" type="button" @click="openBannerConsole">控制台</button>
+          <UiTooltip text="关闭提示" side="bottom">
+            <button class="icon-btn" aria-label="关闭提示" @click="state.bannerNotice = null">
+              <Icons name="close" :size="13" />
+            </button>
+          </UiTooltip>
+        </div>
       </div>
 
       <div class="workspace-shell">
@@ -232,10 +256,10 @@ function openMoreTools() {
                 <Icons name="repo" :size="16" />
               </button>
             </UiTooltip>
-            <UiTooltip text="工作树与特殊仓库管理" side="right">
+            <UiTooltip text="Worktree 与特殊仓库管理" side="right">
               <button
                 class="stripe-btn"
-                aria-label="工作树与特殊仓库管理"
+                aria-label="Worktree 与特殊仓库管理"
                 @click="openMoreTools"
               >
                 <Icons name="more-h" :size="16" />
@@ -463,6 +487,41 @@ function openMoreTools() {
   align-items: center;
   gap: 8px;
   min-width: 0;
+  flex: 1;
+}
+
+.banner-msg {
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  word-break: break-word;
+  line-height: 1.4;
+}
+
+.banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.banner-link {
+  border: none;
+  background: transparent;
+  color: inherit;
+  opacity: 0.8;
+  font-size: 11.5px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+  text-decoration: underline;
+  white-space: nowrap;
+}
+
+.banner-link:hover {
+  opacity: 1;
+  background: var(--bg-hover);
 }
 
 .banner-error {

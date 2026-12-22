@@ -43,6 +43,7 @@ button, input, select, textarea {
 .auth-message,
 .auth-host,
 .diff-table .code,
+.diff-vlist .code,
 .console-line,
 .commit-message,
 .commit-subject,
@@ -410,7 +411,7 @@ select.input {
   flex-shrink: 0;
 }
 
-.field { display: flex; flex-direction: column; gap: 5px; }
+.field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .inline-check { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; }
 
 .info-dot {

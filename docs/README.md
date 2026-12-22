@@ -1,4 +1,4 @@
-# 轻量 Git 客户端 · 需求与开发方案
+# 轻量 Git（Lightweight Git）· 需求与开发方案
 
 2026-12-14 · 评审稿 · [xiaoyuan0459/Rebased](https://github.com/xiaoyuan0459/Rebased) · 独立客户端方案
 

@@ -214,7 +214,7 @@ impl Report {
             options.mode(0o600);
         }
         for n in 1..=10_000 {
-            let name = format!("Rebased-Lite-diagnostics-{n:03}.txt");
+            let name = format!("Lightweight-Git-diagnostics-{n:03}.txt");
             let mut file = match options.open(directory.join(&name)) {
                 Ok(file) => file,
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,

@@ -5,7 +5,7 @@
 export const TECHNICAL_TERM_WHITELIST = [
   "Git",
   "GitHub",
-  "Rebased Lite",
+  "Lightweight Git",
   "SQLite",
   "SSH",
   "GPG",
@@ -57,7 +57,7 @@ export interface ContextualTermRule {
 export const CONTEXTUAL_GLOSSARY: readonly ContextualTermRule[] = [
   { term: "Commit", context: "Tab / history noun", zhCN: "提交", enUS: "Commit" },
   { term: "Commit", context: "Preview modal confirm button", zhCN: "确认提交", enUS: "Commit" },
-  { term: "Amend", context: "Checkbox next to commit composer", zhCN: "修补 (Amend)", enUS: "Amend" },
-  { term: "Stash", context: "Left pane tab & Git stash action", zhCN: "储藏", enUS: "Stash" },
+  { term: "Amend", context: "Checkbox next to commit composer", zhCN: "修改上次提交", enUS: "Amend" },
+  { term: "Stash", context: "Left pane tab & Git stash action", zhCN: "暂存", enUS: "Stash" },
   { term: "Shelf", context: "Left pane tab & local patch shelf", zhCN: "搁置", enUS: "Shelf" },
 ];

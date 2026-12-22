@@ -1,16 +1,23 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
+import { useVirtualizer } from "@tanstack/vue-virtual";
 import { ContextMenuContent, ContextMenuItem, ContextMenuPortal, ContextMenuRoot, ContextMenuTrigger } from "reka-ui";
 import type { AffectedFile, DiffTarget } from "../api/types";
 import {
   openBlameTab, openCombinedDiffTab, openDiffTab, openFileHistoryTab, selectCommit, state,
 } from "../stores/appStore";
-import { buildCompactFileTree, collectFolderKeys, flattenFileTree } from "../utils/fileTree";
+import { buildCompactFileTree, collectFolderKeys, type FlatTreeRow, flattenFileTree } from "../utils/fileTree";
 import { markOverlayDismissed } from "../utils/overlayGuard";
 import FileIcon from "./FileIcon.vue";
 import Icons from "./Icons.vue";
 import UiTooltip from "./ui/UiTooltip.vue";
 
+type DetailVirtualRow =
+  | { kind: "root"; key: string; count: number }
+  | { kind: "folder"; key: string; treeRow: FlatTreeRow<AffectedFile> }
+  | { kind: "file"; key: string; treeRow: FlatTreeRow<AffectedFile>; item: AffectedFile };
+
+const filesListRef = ref<HTMLDivElement | null>(null);
 const selectedFilePath = ref<string | null>(null);
 const groupByFolder = ref(true);
 const collapsedFolders = ref<Record<string, boolean>>({});
@@ -32,6 +39,37 @@ const treeNodes = computed(() =>
   buildCompactFileTree(displayedFiles.value, (f) => f.path, { compactMiddle: true, groupByFolder: groupByFolder.value }),
 );
 const flatRows = computed(() => flattenFileTree(treeNodes.value, collapsedFolders.value, "detail"));
+
+const detailVirtualRows = computed<DetailVirtualRow[]>(() => {
+  if (displayedFiles.value.length === 0) return [];
+  const rows: DetailVirtualRow[] = [{ kind: "root", key: "detail:root", count: displayedFiles.value.length }];
+  if (!rootCollapsed.value) {
+    for (const row of flatRows.value) {
+      if (row.kind === "folder") rows.push({ kind: "folder", key: `fld:${row.key}`, treeRow: row });
+      else if (row.item) rows.push({ kind: "file", key: `file:${row.key}`, treeRow: row, item: row.item });
+    }
+  }
+  return rows;
+});
+
+const detailVirtualizer = useVirtualizer(computed(() => ({
+  count: detailVirtualRows.value.length,
+  getScrollElement: () => filesListRef.value,
+  estimateSize: () => 24,
+  overscan: 12,
+  getItemKey: (i: number) => detailVirtualRows.value[i]?.key ?? i,
+})));
+
+watch(() => [detail.value?.oid, comparison.value?.targetOid, comparison.value?.baseOid], () => {
+  void nextTick(() => {
+    if (filesListRef.value) filesListRef.value.scrollTop = 0;
+    detailVirtualizer.value.measure();
+  });
+});
+
+watch(detailVirtualRows, () => {
+  void nextTick(() => detailVirtualizer.value.measure());
+});
 
 function expandAllFolders() {
   rootCollapsed.value = false;
@@ -87,15 +125,24 @@ function fileStatusClass(status: string): string {
   return "st-M";
 }
 
-function handleFileKeyDown(event: KeyboardEvent, file: AffectedFile) {
+function handleFileKeyDown(event: KeyboardEvent, file: AffectedFile, rowIndex: number) {
   if (event.key === "Enter") { event.preventDefault(); void openHistoricalDiff(file); return; }
   if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-    const cur = event.currentTarget as HTMLElement | null;
-    const container = cur?.closest(".files-list");
-    if (!cur || !container) return;
-    const items = Array.from(container.querySelectorAll<HTMLElement>(".file-item[tabindex='0']"));
-    const next = items[items.indexOf(cur) + (event.key === "ArrowDown" ? 1 : -1)];
-    if (next) { event.preventDefault(); next.focus(); next.click(); }
+    const delta = event.key === "ArrowDown" ? 1 : -1;
+    const rows = detailVirtualRows.value;
+    let nextIdx = -1;
+    for (let i = rowIndex + delta; i >= 0 && i < rows.length; i += delta) {
+      if (rows[i].kind === "file") { nextIdx = i; break; }
+    }
+    if (nextIdx >= 0) {
+      event.preventDefault();
+      const target = rows[nextIdx] as Extract<DetailVirtualRow, { kind: "file" }>;
+      selectedFilePath.value = target.item.path;
+      detailVirtualizer.value.scrollToIndex(nextIdx, { align: "auto" });
+      void nextTick(() => {
+        filesListRef.value?.querySelector<HTMLElement>(`[data-detail-idx="${nextIdx}"]`)?.focus();
+      });
+    }
   }
 }
 
@@ -179,43 +226,65 @@ function formatMetaTime(ts: number): string {
       <div class="ctx-guard" @contextmenu.capture="onDetailContextCapture">
         <ContextMenuRoot>
           <ContextMenuTrigger as-child>
-            <div class="files-list" role="tree">
-              <div v-if="displayedFiles.length > 0" class="tree-row root-row" @click="rootCollapsed = !rootCollapsed">
-                <Icons :name="rootCollapsed ? 'chevron-right' : 'chevron-down'" :size="12" class="chev-ico" />
-                <Icons name="folder" :size="15" class="folder-ico" />
-                <span class="root-label">{{ displayedFiles.length }} 个文件</span>
-              </div>
-
-              <template v-if="!rootCollapsed">
-                <template v-for="row in flatRows" :key="row.key">
-                  <div v-if="row.kind === 'folder'" class="tree-row folder-row" @click="collapsedFolders[row.key] = !collapsedFolders[row.key]">
-                    <span v-for="lvl in row.depth + 1" :key="lvl" class="indent-guide" />
-                    <Icons :name="collapsedFolders[row.key] ? 'chevron-right' : 'chevron-down'" :size="12" class="chev-ico" />
-                    <Icons name="folder" :size="15" class="folder-ico" />
-                    <span class="folder-name">{{ row.name }}</span>
-                    <span class="file-count">{{ row.fileCount }} 个文件</span>
-                  </div>
-
-                  <div
-                    v-else-if="row.item"
-                    :data-ctx-path="row.item.path"
-                    class="tree-row file-item"
-                    :class="{ selected: selectedFilePath === row.item.path }"
-                    role="listitem"
-                    tabindex="0"
-                    @click="selectedFilePath = row.item.path"
-                    @dblclick="openHistoricalDiff(row.item)"
-                    @keydown="handleFileKeyDown($event, row.item)"
-                  >
-                    <span v-for="lvl in row.depth + 1" :key="lvl" class="indent-guide" />
-                    <FileIcon :path="row.item.path" :size="15" class="file-ico" />
-                    <span class="file-path" :class="fileStatusClass(row.item.status)" :title="row.item.path">{{ row.name }}</span>
-                    <span v-if="!groupByFolder && row.parentFolder" class="file-dir">{{ row.parentFolder }}</span>
-                  </div>
-                </template>
-              </template>
-
+            <div ref="filesListRef" class="files-list" role="tree">
               <div v-if="displayedFiles.length === 0" class="empty-files">无文件变化</div>
+              <div v-else class="detail-vlist" :style="{ height: `${detailVirtualizer.getTotalSize()}px` }">
+                <div
+                  v-for="vItem in detailVirtualizer.getVirtualItems()"
+                  :key="String(vItem.key)"
+                  class="detail-vrow"
+                  :style="{ transform: `translateY(${vItem.start}px)` }"
+                >
+                  <template v-if="detailVirtualRows[vItem.index]?.kind === 'root'">
+                    <div
+                      v-for="vrow in [detailVirtualRows[vItem.index] as Extract<DetailVirtualRow, { kind: 'root' }>]"
+                      :key="vrow.key"
+                      class="tree-row root-row"
+                      @click="rootCollapsed = !rootCollapsed"
+                    >
+                      <Icons :name="rootCollapsed ? 'chevron-right' : 'chevron-down'" :size="12" class="chev-ico" />
+                      <Icons name="folder" :size="15" class="folder-ico" />
+                      <span class="root-label">{{ vrow.count }} 个文件</span>
+                    </div>
+                  </template>
+
+                  <template v-else-if="detailVirtualRows[vItem.index]?.kind === 'folder'">
+                    <div
+                      v-for="vrow in [detailVirtualRows[vItem.index] as Extract<DetailVirtualRow, { kind: 'folder' }>]"
+                      :key="vrow.key"
+                      class="tree-row folder-row"
+                      @click="collapsedFolders[vrow.treeRow.key] = !collapsedFolders[vrow.treeRow.key]"
+                    >
+                      <span v-for="lvl in vrow.treeRow.depth + 1" :key="lvl" class="indent-guide" />
+                      <Icons :name="collapsedFolders[vrow.treeRow.key] ? 'chevron-right' : 'chevron-down'" :size="12" class="chev-ico" />
+                      <Icons name="folder" :size="15" class="folder-ico" />
+                      <span class="folder-name">{{ vrow.treeRow.name }}</span>
+                      <span class="file-count">{{ vrow.treeRow.fileCount }} 个文件</span>
+                    </div>
+                  </template>
+
+                  <template v-else-if="detailVirtualRows[vItem.index]?.kind === 'file'">
+                    <div
+                      v-for="vrow in [detailVirtualRows[vItem.index] as Extract<DetailVirtualRow, { kind: 'file' }>]"
+                      :key="vrow.key"
+                      :data-ctx-path="vrow.item.path"
+                      :data-detail-idx="vItem.index"
+                      class="tree-row file-item"
+                      :class="{ selected: selectedFilePath === vrow.item.path }"
+                      role="listitem"
+                      tabindex="0"
+                      @click="selectedFilePath = vrow.item.path"
+                      @dblclick="openHistoricalDiff(vrow.item)"
+                      @keydown="handleFileKeyDown($event, vrow.item, vItem.index)"
+                    >
+                      <span v-for="lvl in vrow.treeRow.depth + 1" :key="lvl" class="indent-guide" />
+                      <FileIcon :path="vrow.item.path" :size="15" class="file-ico" />
+                      <span class="file-path" :class="fileStatusClass(vrow.item.status)" :title="vrow.item.path">{{ vrow.treeRow.name }}</span>
+                      <span v-if="!groupByFolder && vrow.treeRow.parentFolder" class="file-dir">{{ vrow.treeRow.parentFolder }}</span>
+                    </div>
+                  </template>
+                </div>
+              </div>
             </div>
           </ContextMenuTrigger>
 
@@ -229,7 +298,7 @@ function formatMetaTime(ts: number): string {
             >
               <ContextMenuItem class="ui-menu-item" @select="openHistoricalDiff(ctxFile)">查看差异</ContextMenuItem>
               <ContextMenuItem class="ui-menu-item" @select="openFileHistoryTab(ctxFile.path)">查看文件历史</ContextMenuItem>
-              <ContextMenuItem class="ui-menu-item" @select="openBlameTab(ctxFile.path, detail?.oid ?? null)">逐行追溯 (Blame)</ContextMenuItem>
+              <ContextMenuItem class="ui-menu-item" @select="openBlameTab(ctxFile.path, detail?.oid ?? null)">代码追溯 (Blame)</ContextMenuItem>
               <ContextMenuItem class="ui-menu-item" @select="copyText(ctxFile.path, `已复制路径 ${ctxFile.path}`)">复制相对路径</ContextMenuItem>
             </ContextMenuContent>
           </ContextMenuPortal>
@@ -340,6 +409,19 @@ function formatMetaTime(ts: number): string {
   min-height: 0;
   overflow-y: auto;
   padding: 6px 0;
+  position: relative;
+}
+
+.detail-vlist {
+  position: relative;
+  width: 100%;
+}
+
+.detail-vrow {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
 }
 
 .tree-row {

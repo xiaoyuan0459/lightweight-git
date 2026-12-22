@@ -5,13 +5,16 @@ import type { GpgConfig } from "../api/types";
 import { formatCombo, SHORTCUT_DEFINITIONS } from "../composables/useShortcuts";
 import { applyTheme, effectiveCommitMode, extractMessage, refreshCherryPickedHighlights, setLocale, state, switchCommitMode, t } from "../stores/appStore";
 import AccountCredentialsSection from "./AccountCredentialsSection.vue";
+import GitHooksSection from "./GitHooksSection.vue";
 import Icons from "./Icons.vue";
+import RepoIdentitySection from "./RepoIdentitySection.vue";
 import UiDialog from "./ui/UiDialog.vue";
 import UiTooltip from "./ui/UiTooltip.vue";
 
-type SectionKey = "git" | "log" | "signing" | "accounts" | "appearance" | "shortcuts" | "storage";
+type SectionKey = "git" | "hooks" | "log" | "signing" | "accounts" | "appearance" | "shortcuts" | "storage";
 const sections = computed<Array<[SectionKey, string]>>(() => [
   ["git", t("settings.section.git")],
+  ["hooks", t("settings.section.hooks")],
   ["log", t("settings.section.log")],
   ["signing", t("settings.section.signing")],
   ["accounts", t("settings.section.accounts")],
@@ -139,7 +142,7 @@ async function clearWorkspaceCaches() {
 </script>
 
 <template>
-  <UiDialog :title="t('settings.title')" :width="740" :height="500" no-body-padding :prevent-escape="Boolean(capturingId)" @close="close">
+  <UiDialog :title="t('settings.title')" :width="820" :height="560" no-body-padding :prevent-escape="Boolean(capturingId)" @close="close">
     <div class="settings-body">
       <nav class="settings-nav">
         <button v-for="[key, label] in sections" :key="key" class="nav-btn" :class="{ active: activeSection === key }" @click="activeSection = key">
@@ -151,7 +154,7 @@ async function clearWorkspaceCaches() {
         <template v-if="activeSection === 'git'">
           <div class="h-row">
             <h4>提交方式</h4>
-            <UiTooltip text="切换模式只改界面展示与执行策略，绝不自动写入或清空 Git 真实暂存区" side="top">
+            <UiTooltip text="切换模式只改界面展示与执行策略，绝不自动写入或清空 Git 真实索引区" side="top">
               <span class="info-dot" tabindex="0" aria-label="提交方式说明"><Icons name="info" :size="13" /></span>
             </UiTooltip>
           </div>
@@ -159,20 +162,26 @@ async function clearWorkspaceCaches() {
           <div class="field">
             <div class="strong">全局默认模式</div>
             <label class="inline-check"><input type="radio" name="globalMode" :checked="state.settings.defaultCommitMode === 'checkbox'" @change="switchCommitMode('checkbox', 'global')" /><span>勾选提交（临时索引）</span></label>
-            <label class="inline-check"><input type="radio" name="globalMode" :checked="state.settings.defaultCommitMode === 'stage'" @change="switchCommitMode('stage', 'global')" /><span>Git 暂存区模式（真实索引）</span></label>
+            <label class="inline-check"><input type="radio" name="globalMode" :checked="state.settings.defaultCommitMode === 'stage'" @change="switchCommitMode('stage', 'global')" /><span>Git 索引区模式（真实索引）</span></label>
           </div>
 
           <div v-if="state.activeWorktreeId" class="field">
             <div class="strong">当前仓库覆盖</div>
             <div class="btn-row">
               <button class="btn" :class="{ 'btn-primary': effectiveCommitMode === 'checkbox' }" @click="switchCommitMode('checkbox', 'workspace')">本仓库使用勾选模式</button>
-              <button class="btn" :class="{ 'btn-primary': effectiveCommitMode === 'stage' }" @click="switchCommitMode('stage', 'workspace')">本仓库使用暂存区模式</button>
+              <button class="btn" :class="{ 'btn-primary': effectiveCommitMode === 'stage' }" @click="switchCommitMode('stage', 'workspace')">本仓库使用索引区模式</button>
             </div>
           </div>
 
           <label class="inline-check"><input v-model="state.settings.singleClickPreview" type="checkbox" @change="saveSettings" /><span>单击变更文件时同步预览差异</span></label>
           <label class="inline-check"><input type="checkbox" :checked="state.settings.syntaxHighlighting !== false" @change="state.settings.syntaxHighlighting = ($event.target as HTMLInputElement).checked; saveSettings()" /><span>差异内容语法高亮</span></label>
           <label class="inline-check"><input v-model="state.settings.showWhitespace" type="checkbox" @change="saveSettings" /><span>差异中显示空格与制表符标记</span></label>
+
+          <RepoIdentitySection class="section-gap" />
+        </template>
+
+        <template v-else-if="activeSection === 'hooks'">
+          <GitHooksSection />
         </template>
 
         <template v-else-if="activeSection === 'log'">
@@ -187,7 +196,7 @@ async function clearWorkspaceCaches() {
           <label class="inline-check"><input v-model="state.settings.compactRefs" type="checkbox" @change="saveSettings" /><span>紧凑显示分支/标签徽章</span></label>
           <label class="inline-check"><input v-model="state.settings.alignRefLabels" type="checkbox" @change="saveSettings" /><span>分支/标签徽章右对齐</span></label>
           <label class="inline-check"><input v-model="state.settings.preferCommitDate" type="checkbox" @change="saveSettings" /><span>日期列优先显示提交时间</span></label>
-          <label class="inline-check"><input v-model="state.settings.highlightCherryPicked" type="checkbox" @change="toggleCherryPickSetting" /><span>高亮已拣选提交</span></label>
+          <label class="inline-check"><input v-model="state.settings.highlightCherryPicked" type="checkbox" @change="toggleCherryPickSetting" /><span>高亮已 Cherry-Pick 提交</span></label>
           <label class="field-row">
             <span>提交详情面板位置</span>
             <select v-model="state.settings.detailLayout" class="input" @change="saveSettings">

@@ -1,6 +1,7 @@
 use crate::error::{redact_secrets, GitResult};
 use crate::identity::RepoIdentity;
 use crate::process::{require_trusted, short_oid, validate_branch_name, validate_ref_arg, CancelToken, GitRunner};
+use crate::summary::{map_command_error, summarize_push_output};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -109,12 +110,13 @@ pub fn create_branch(r: &GitRunner, id: &RepoIdentity, name: &str, start: Option
     if let Some(sp) = start.map(str::trim).filter(|s| !s.is_empty()) {
         args.push(validate_ref_arg(sp, "Start point")?);
     }
-    r.write(&id.worktree_root, &args)?;
+    r.write(&id.worktree_root, &args).map_err(map_command_error)?;
     Ok(())
 }
 
 pub fn checkout_branch(r: &GitRunner, id: &RepoIdentity, name: &str) -> GitResult<()> {
-    r.write(&id.worktree_root, &["checkout", validate_ref_arg(name, "Target branch")?])?;
+    r.write(&id.worktree_root, &["checkout", validate_ref_arg(name, "Target branch")?])
+        .map_err(map_command_error)?;
     Ok(())
 }
 pub fn checkout_remote_branch(r: &GitRunner, id: &RepoIdentity, rem: &str, loc: &str) -> GitResult<()> {
@@ -127,7 +129,8 @@ pub fn checkout_remote_branch(r: &GitRunner, id: &RepoIdentity, rem: &str, loc: 
             "--track",
             validate_ref_arg(rem, "Remote reference")?,
         ],
-    )?;
+    )
+    .map_err(map_command_error)?;
     Ok(())
 }
 pub fn rename_branch(r: &GitRunner, id: &RepoIdentity, old: &str, new: &str) -> GitResult<()> {
@@ -140,7 +143,8 @@ pub fn rename_branch(r: &GitRunner, id: &RepoIdentity, old: &str, new: &str) -> 
             validate_branch_name(old, "Old branch name")?,
             validate_branch_name(new, "New branch name")?,
         ],
-    )?;
+    )
+    .map_err(map_command_error)?;
     Ok(())
 }
 pub fn delete_local_branch(r: &GitRunner, id: &RepoIdentity, name: &str, force: bool) -> GitResult<()> {
@@ -152,7 +156,8 @@ pub fn delete_local_branch(r: &GitRunner, id: &RepoIdentity, name: &str, force: 
             "--",
             validate_branch_name(name, "Branch name")?,
         ],
-    )?;
+    )
+    .map_err(map_command_error)?;
     Ok(())
 }
 pub fn add_remote(r: &GitRunner, id: &RepoIdentity, name: &str, url: &str) -> GitResult<()> {
@@ -228,12 +233,13 @@ pub fn create_tag(r: &GitRunner, id: &RepoIdentity, name: &str, target: Option<&
     if let Some(t) = target.map(str::trim).filter(|t| !t.is_empty()) {
         args.push(validate_ref_arg(t, "Target revision")?);
     }
-    r.write(&id.worktree_root, &args)?;
+    r.write(&id.worktree_root, &args).map_err(map_command_error)?;
     Ok(())
 }
 
 pub fn delete_tag(r: &GitRunner, id: &RepoIdentity, name: &str) -> GitResult<()> {
-    r.write(&id.worktree_root, &["tag", "-d", "--", validate_branch_name(name, "Tag name")?])?;
+    r.write(&id.worktree_root, &["tag", "-d", "--", validate_branch_name(name, "Tag name")?])
+        .map_err(map_command_error)?;
     Ok(())
 }
 
@@ -241,13 +247,10 @@ pub fn push_tag(r: &GitRunner, id: &RepoIdentity, remote: &str, name: &str, trus
     require_trusted(trusted)?;
     let (rem, tag) = (validate_ref_arg(remote, "Remote name")?, validate_branch_name(name, "Tag name")?);
     let msg = redact_secrets(
-        r.write(&id.worktree_root, &["push", "--", rem, &format!("refs/tags/{tag}")])?
+        r.write(&id.worktree_root, &["push", "--", rem, &format!("refs/tags/{tag}")])
+            .map_err(map_command_error)?
             .stderr_lossy()
             .trim(),
     );
-    Ok(if msg.is_empty() {
-        format!("已推送标签 {tag} 到 {rem}")
-    } else {
-        msg
-    })
+    Ok(summarize_push_output(rem, tag, true, &msg))
 }

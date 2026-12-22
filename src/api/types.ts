@@ -73,6 +73,51 @@ export interface AppSettings {
 }
 
 export interface GpgConfig { commitGpgSign: boolean; signingKey: string; gpgFormat: string; gpgProgram: string; gpgAvailable: boolean; }
+export interface RepoUserIdentityConfig {
+  localName: string | null;
+  localEmail: string | null;
+  globalName: string | null;
+  globalEmail: string | null;
+  effectiveName: string | null;
+  effectiveEmail: string | null;
+  nameSource: "local" | "global" | "inherited" | "unset" | string;
+  emailSource: "local" | "global" | "inherited" | "unset" | string;
+}
+export interface UpdateRepoUserIdentityInput {
+  name: string;
+  email: string;
+}
+export interface GitHookSummary {
+  name: string;
+  category: "commit" | "push" | "workflow" | "other" | string;
+  exists: boolean;
+  enabled: boolean;
+  hasSample: boolean;
+  isStandard: boolean;
+  sizeBytes: number;
+  path: string;
+}
+export interface RepoHooksOverview {
+  localHooksPath: string | null;
+  globalHooksPath: string | null;
+  effectiveHooksPath: string | null;
+  hooksPathSource: "local" | "global" | "inherited" | "default" | string;
+  resolvedHooksDir: string;
+  dirExists: boolean;
+  insideWorktree: boolean;
+  externalUntrustedBlocked: boolean;
+  trusted: boolean;
+  hooks: GitHookSummary[];
+}
+export interface GitHookDetail {
+  name: string;
+  exists: boolean;
+  enabled: boolean;
+  hasSample: boolean;
+  content: string;
+  sampleContent: string | null;
+  path: string;
+}
 export interface RemoteReviewUrl { provider: string; repoUrl: string; compareUrl: string; }
 export interface RemoteInfo { name: string; fetchUrl: string | null; pushUrl: string | null; }
 export interface FetchOutcome { remote: string; summary: string; }
@@ -107,6 +152,11 @@ export interface BranchInfo {
 export interface LogFilter {
   text: string | null; branch: string | null; author: string | null; path: string | null;
   since: string | null; until: string | null; matchCase: boolean; useRegex?: boolean;
+}
+export interface LogAuthor {
+  name: string;
+  email: string;
+  commitCount: number;
 }
 
 export interface RefDecoration { name: string; kind: "head" | "localBranch" | "remoteBranch" | "tag"; }
@@ -161,7 +211,9 @@ export interface ConflictSides {
 }
 export type ConflictResolution = { kind: "acceptOurs" } | { kind: "acceptTheirs" } | { kind: "saveContent"; content: string };
 
-export interface StashEntry { reference: string; oid: string; message: string; createdAt: number; }
+export interface StashEntry { reference: string; oid: string; message: string; branch?: string | null; subject?: string; createdAt: number; }
+export interface StashFileItem { path: string; oldPath: string | null; status: string; isUntracked: boolean; }
+export interface StashDetail { reference: string; oid: string; baseOid: string; untrackedOid: string | null; files: StashFileItem[]; }
 export interface StashApplyOutcome { hadConflicts: boolean; stashPreserved: boolean; conflictedFiles: string[]; summary: string; }
 export interface ShelvedUntrackedFile { path: string; contentHex: string; }
 export interface ShelfSummary { id: string; worktreeId: string; name: string; filePaths: string[]; createdAt: number; }
@@ -173,7 +225,7 @@ export interface BatchCommitTarget { worktreeId: string; mode: CommitMode; messa
 export interface PlannedFileSummary { path: string; scope: string; hunkCount: number | null; }
 export interface CommitPlanData {
   mode: CommitMode; repoId: string; worktreeId: string; message: string;
-  amend: boolean; selections: PathSelection[]; previewFiles: PlannedFileSummary[];
+  amend: boolean; noVerify?: boolean; selections: PathSelection[]; previewFiles: PlannedFileSummary[];
 }
 export interface PushPreview { headOid: string;
   endpointId: string;

@@ -3,9 +3,9 @@ import { hasTauriRuntime } from "../api/tauri";
 import type {
   AppLocale, AppSettings, BatchItemOutcome, BlameLine, BlobPreview, BranchInfo, ChangelistRecord, CommitDetail,
   CommitMessageHistoryEntry, CommitMode, CommitRow, ConflictSides, DiagnosticsSnapshot, DiffResult, DiffTarget,
-  FileChangeEntry, InteractiveRebasePlan, LogFilter, OperationLogRecord, OperationPlanSummary, PushPreview,
+  FileChangeEntry, InteractiveRebasePlan, LogAuthor, LogFilter, OperationLogRecord, OperationPlanSummary, PushPreview,
   RebaseAction, RecoveryDiagnosis, RecoveryRecord, RemoteInfo, RepoCapabilities, RepoIdentity, RepoOverviewItem,
-  RepoStatus, ResetPreview, RevisionComparison, ShelfEntry, ShelfSummary, SnapshotDetail, StashEntry, TagInfo,
+  RepoStatus, RepoUserIdentityConfig, ResetPreview, RevisionComparison, ShelfEntry, ShelfSummary, SnapshotDetail, StashEntry, TagInfo,
   TreeEntry, WorktreeInfo,
 } from "../api/types";
 
@@ -43,7 +43,7 @@ export interface ModalState {
     | "renameShelf" | "githubPr" | "feedback";
   plan?: OperationPlanSummary | null;
   planRequest?: Record<string, unknown> | null;
-  pushPending?: { worktreeId: string; viewGen: number; branch: string | null; preview: PushPreview | null; newCommitOid: string; setUpstream: boolean; pushError?: string | null } | null;
+  pushPending?: { worktreeId: string; viewGen: number; branch: string | null; preview: PushPreview | null; newCommitOid: string; setUpstream: boolean; noVerify?: boolean; pushError?: string | null } | null;
   batchOutcomes?: BatchItemOutcome[];
   batchRows?: OperationPlanSummary["batchPreflight"];
   batchExecuted?: boolean;
@@ -71,7 +71,7 @@ export interface ModalState {
   changelistName?: string;
   targetShelfId?: string;
   targetShelfName?: string;
-  settingsSection?: "git" | "log" | "signing" | "accounts" | "appearance" | "shortcuts" | "storage";
+  settingsSection?: "git" | "hooks" | "log" | "signing" | "accounts" | "appearance" | "shortcuts" | "storage";
   prTab?: "list" | "create";
   errorText?: string | null;
   errorCode?: string | null;
@@ -95,7 +95,11 @@ export const state = reactive({
   checkedLines: {} as Record<string, Record<string, number[]>>, stashes: [] as StashEntry[], shelves: [] as ShelfSummary[],
   changelists: [] as ChangelistRecord[], tags: [] as TagInfo[], cherryPickedOids: {} as Record<string, boolean>,
   repoCapabilities: null as RepoCapabilities | null, worktrees: [] as WorktreeInfo[],
-  leftSubTab: "changes" as "changes" | "stash" | "shelf", commitMessage: "", amendMode: false,
+  leftSubTab: "changes" as "changes" | "stash" | "shelf", commitMessage: "", amendMode: false, commitNoVerify: false,
+  repoUserIdentity: null as RepoUserIdentityConfig | null,
+  logAuthors: [] as LogAuthor[],
+  logAuthorsLoading: false,
+  logAuthorsWorktreeId: null as string | null,
   savedNonAmendDraft: null as string | null, commitModeOverrides: {} as Record<string, CommitMode>,
   batchSelectedIds: {} as Record<string, boolean>, expandedOverviewIds: {} as Record<string, boolean>,
   activeTaskId: null as string | null, activeTaskLabel: null as string | null, lastRefreshLabel: "尚未刷新",

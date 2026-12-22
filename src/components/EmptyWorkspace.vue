@@ -11,10 +11,10 @@ function initialOf(name: string): string {
   <div class="empty-root">
     <div class="empty-card island">
       <div class="empty-header">
-        <Icons name="rebased" :size="44" />
+        <Icons name="brand" :size="44" />
         <div>
-          <h2>Rebased Lite</h2>
-          <p class="subtitle">轻量独立 Git 客户端</p>
+          <h2>Lightweight Git</h2>
+          <p class="subtitle">轻量 Git 客户端</p>
         </div>
       </div>
 

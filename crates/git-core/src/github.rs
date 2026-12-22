@@ -288,7 +288,7 @@ pub fn sync_branch_with_upstream(
     let status = read_status(runner, id, false, cancel)?;
     if status.entries.iter().any(|e| !e.is_untracked && !e.is_ignored) {
         return Err(GitError::Validation {
-            message: "工作区存在未提交的已跟踪修改，请先提交、储藏或搁置后再同步上游分支".into(),
+            message: "工作区存在未提交的已跟踪修改，请先提交、暂存或搁置后再同步上游分支".into(),
         });
     }
     if status.detached || status.unborn {

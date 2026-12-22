@@ -140,6 +140,7 @@ function makeDefaultHandlers(overrides: Record<string, (args: Record<string, unk
       entries: [],
     }),
     list_branches: () => [],
+    list_log_authors: () => [],
     list_stashes: () => [],
     list_shelves: () => [],
     list_changelists: () => [],
@@ -239,7 +240,12 @@ function resetStoreState() {
     checkedLines: {},
     commitMessage: "",
     amendMode: false,
+    commitNoVerify: false,
     savedNonAmendDraft: null,
+    repoUserIdentity: null,
+    logAuthors: [],
+    logAuthorsLoading: false,
+    logAuthorsWorktreeId: null,
     bannerError: null,
     bannerNotice: null,
     modal: { kind: "none" },
@@ -711,4 +717,132 @@ test("AUTH_REQUIRED prompt rejects with the original error when cancelled", asyn
   cancelGitAuth();
   await assert.rejects(pending, (err: { code?: string }) => err.code === "AUTH_REQUIRED");
   assert.equal(authPrompt.open, false);
+});
+
+test("noVerify flags flow into commit and push plans and reset after commit", async () => {
+  const planRequests: Array<Record<string, unknown>> = [];
+  const { handlers } = makeDefaultHandlers({
+    read_repo_user_identity: () => ({
+      localName: "Local Dev",
+      localEmail: "local@example.invalid",
+      globalName: "Global Dev",
+      globalEmail: "global@example.invalid",
+      effectiveName: "Local Dev",
+      effectiveEmail: "local@example.invalid",
+      nameSource: "local",
+      emailSource: "local",
+    }),
+    read_status: () => ({
+      branchOid: "1".repeat(40),
+      branchHead: "main",
+      detached: false,
+      unborn: false,
+      upstream: "origin/main",
+      ahead: 1,
+      behind: 0,
+      ongoingOp: "none",
+      stateFingerprint: "fp-nv",
+      entries: [
+        {
+          path: "a.txt",
+          origPath: null,
+          indexStatus: "unmodified",
+          worktreeStatus: "modified",
+          isStaged: false,
+          isUnstaged: true,
+          isMixed: false,
+          isUntracked: false,
+          isConflict: false,
+        },
+      ],
+    }),
+    plan_operation: ({ request }) => {
+      const req = request as Record<string, unknown>;
+      planRequests.push(req);
+      return {
+        planId: "plan-nv",
+        kind: req.kind,
+        worktreeId: "wt1",
+        trusted: true,
+        warnings: [],
+        batchPreflight: [],
+        commitPreview: req.kind === "commit" ? { mode: "checkbox", repoId: "r", worktreeId: "wt1", message: "msg", amend: false, noVerify: Boolean(req.noVerify), selections: [], previewFiles: [] } : null,
+        andPush: false,
+        pushPreview: req.kind === "push" ? { headOid: "1".repeat(40), endpointId: "ep", remote: "origin", localBranch: "main", remoteBranch: "main", outgoingCommits: [], outgoingCount: 0, hasUpstream: true, expectedRemoteOid: null, canForceWithLease: false, targetCommitOid: null } : null,
+      };
+    },
+    execute_plan: () => ({
+      taskId: "t-nv",
+      planId: "plan-nv",
+      stage: "commit_done",
+      commitOutcome: {
+        newHead: "2".repeat(40),
+        shortHead: "2222222",
+        newTree: "3".repeat(40),
+        committedPaths: ["a.txt"],
+        mode: "checkbox",
+        recoveryId: "rec-nv",
+        syncedIndex: true,
+        warning: null,
+      },
+      pushOutcome: null,
+      updateOutcome: null,
+      batchItems: [],
+      pushPendingAfterCommit: null,
+      error: null,
+      finished: true,
+    }),
+  });
+  mockIPC((cmd, args = {}) => handlers[cmd]?.(args as Record<string, unknown>) ?? null, { shouldMockEvents: true });
+
+  await store.focusRepository("wt1");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(store.state.repoUserIdentity?.effectiveName, "Local Dev");
+  assert.equal(store.state.commitNoVerify, false);
+
+  store.state.checkedFiles = { "a.txt": true };
+  store.state.commitMessage = "bypass hook";
+  store.state.commitNoVerify = true;
+  await store.openCommitPreview(false);
+  assert.equal(planRequests[0]?.kind, "commit");
+  assert.equal(planRequests[0]?.noVerify, true);
+
+  await store.confirmAndExecutePlan("plan-nv");
+  assert.equal(store.state.commitNoVerify, false);
+
+  await store.openPushPreview(null, false, true);
+  assert.equal(planRequests[1]?.kind, "push");
+  assert.equal(planRequests[1]?.noVerify, true);
+});
+
+test("loadLogAuthors populates cache and handleGitOpResult opens left pane on empty-pick pause", async () => {
+  const { handlers } = makeDefaultHandlers({
+    list_log_authors: ({ worktreeId }) => [
+      { name: "Alice", email: "alice@example.com", commitCount: 5 },
+      { name: worktreeId === "wt1" ? "Bob" : "Cara", email: "dev@example.com", commitCount: 2 },
+    ],
+  });
+  mockIPC((cmd, args = {}) => handlers[cmd]?.(args as Record<string, unknown>) ?? null, { shouldMockEvents: true });
+
+  await store.focusRepository("wt1");
+  const first = await store.loadLogAuthors("wt1");
+  assert.equal(first.length, 2);
+  assert.equal(store.state.logAuthors[0]?.name, "Alice");
+  assert.equal(store.state.logAuthorsWorktreeId, "wt1");
+
+  await store.focusRepository("wt2");
+  assert.equal(store.state.logAuthors.length, 0);
+  assert.equal(store.state.logAuthorsWorktreeId, null);
+
+  store.state.leftPaneOpen = false;
+  await store.handleGitOpResult({
+    status: "conflict",
+    ongoingOp: "cherryPick",
+    conflictedFiles: [],
+    summary: "该提交的改动已存在（空 Cherry-Pick），请点击「跳过」或「中止」完成操作",
+  });
+  assert.equal(store.state.leftPaneOpen, true);
+  assert.equal(store.state.leftSubTab, "changes");
+  assert.equal(store.state.bannerNotice, "该提交的改动已存在（空 Cherry-Pick），请点击「跳过」或「中止」完成操作");
+  assert.equal(store.state.bannerError, null);
 });
