@@ -17,6 +17,7 @@ struct ReviewContext {
 
 impl WorkspaceManager {
     async fn review_context(&self, wt: &str, provider: ReviewProvider, expected: Option<String>) -> WorkspaceResult<ReviewContext> {
+        self.require_repo_vault_unlocked(wt)?;
         self.run_read(wt, TaskPriority::Active, None, "Review context", move |r, id, untrusted, cancel| {
             require_trusted(!untrusted)?;
             let workflow = inspect_fork_workflow(&r, &id, false, Some(&cancel))?;

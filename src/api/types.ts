@@ -70,6 +70,7 @@ export interface AppSettings {
   preferCommitDate?: boolean; detailLayout?: "right" | "bottom"; highlightCherryPicked?: boolean;
   syntaxHighlighting?: boolean; showWhitespace?: boolean; externalDiffTool?: string;
   keybindings: Record<string, string>; locale?: AppLocale;
+  preferredCredentialStore?: "os_manager" | "vault" | string;
 }
 
 export interface GpgConfig { commitGpgSign: boolean; signingKey: string; gpgFormat: string; gpgProgram: string; gpgAvailable: boolean; }
@@ -259,15 +260,28 @@ export interface BatchPreflightItem {
 }
 export interface BatchAuthChallenge { host: string; protocol: string; method: string; repoPath?: string | null; }
 export type AuthKind = "fine_grained_pat" | "classic_pat" | "password" | "ssh";
+export type CredentialStorageMode = "vault" | "session" | "os_manager";
+export interface VaultStatus {
+  initialized: boolean;
+  unlocked: boolean;
+  entryCount: number | null;
+  vaultPath: string;
+}
+export interface VaultImportResult {
+  importedCount: number | null;
+  locked: boolean;
+  status: VaultStatus;
+}
 export interface AccountProfileView {
   id: string; label: string; protocol: string; host: string; username: string;
   pathScope: string | null; authKind: AuthKind | string;
-  storedInOsManager: boolean; hasSessionSecret: boolean; createdAt: number; updatedAt: number;
+  storedInOsManager: boolean; storedInVault: boolean; hasSessionSecret: boolean; createdAt: number; updatedAt: number;
 }
 export interface SaveAccountProfileInput {
   id?: string | null; label: string; protocol?: string | null; host: string; username: string;
   pathScope?: string | null; authKind?: AuthKind | string | null; secret?: string | null;
-  rememberInOsManager?: boolean | null; bindWorktreeId?: string | null;
+  rememberInOsManager?: boolean | null; storageMode?: CredentialStorageMode | null; vaultPassword?: string | null;
+  bindWorktreeId?: string | null;
 }
 export interface RepoCredentialConfig {
   remoteName: string | null; remoteUrl: string | null; protocol: string; host: string;
@@ -277,6 +291,7 @@ export interface RepoCredentialConfig {
 export interface RepoCredentialState {
   config: RepoCredentialConfig;
   boundAccountId: string | null; boundAccountLabel: string | null; boundUsername: string | null;
+  boundAccountInVault: boolean; vaultLocked: boolean;
   hasActiveSessionCredential: boolean; activeSessionUsername: string | null;
 }
 export interface GitHubRepoRef { host: string; owner: string; repo: string; remoteName: string; }

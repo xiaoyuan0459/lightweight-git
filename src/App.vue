@@ -12,6 +12,7 @@ import Icons from "./components/Icons.vue";
 import StatusBar from "./components/StatusBar.vue";
 import ToastHost from "./components/ToastHost.vue";
 import TopToolbar from "./components/TopToolbar.vue";
+import VaultUnlockModal from "./components/VaultUnlockModal.vue";
 import UiTooltip from "./components/ui/UiTooltip.vue";
 import { useShortcuts } from "./composables/useShortcuts";
 import { useSplitter } from "./composables/useSplitter";
@@ -452,6 +453,7 @@ function openMoreTools() {
       <GitHubPrModal v-if="state.modal.kind === 'githubPr'" />
       <FeedbackModal v-if="state.modal.kind === 'feedback'" />
       <GitAuthModal />
+      <VaultUnlockModal />
       <ToastHost />
     </div>
   </TooltipProvider>

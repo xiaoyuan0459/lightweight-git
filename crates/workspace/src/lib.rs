@@ -10,7 +10,7 @@ pub use github_api::{CreatePullRequestInput, CreatedPullRequest, GitHubPullReque
 pub use manager::{
     AccountProfileView, BatchCommitTarget, BatchItemOutcome, BatchItemStatus, BatchPreflightItem, BlockHistoryParams, DiagnosticsSnapshot,
     DiffChunk, FocusRepoResult, LogChunk, OperationPlanRequest, OperationPlanSummary, PlanKind, PlanProgressEvent, RepoCredentialState,
-    RepoOverviewItem, SaveAccountProfileInput, SnapshotDetail, WatchChangeResult, WorkspaceManager,
+    RepoOverviewItem, SaveAccountProfileInput, SnapshotDetail, VaultImportResult, VaultStatus, WatchChangeResult, WorkspaceManager,
 };
 pub use scheduler::TaskPriority;
 

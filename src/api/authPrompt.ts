@@ -2,7 +2,7 @@ import { reactive } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { t } from "../i18n/index.ts";
 import { localizeError } from "../i18n/errorMessages.ts";
-import type { AuthKind } from "./types";
+import type { AuthKind, CredentialStorageMode } from "./types";
 
 export interface GitAuthChallenge {
   host: string;
@@ -58,6 +58,8 @@ export const authPrompt = reactive({
   saveProfile: false,
   profileLabel: "",
   authKind: "fine_grained_pat" as AuthKind,
+  storageMode: "session" as CredentialStorageMode,
+  vaultPassword: "",
   busy: false,
 });
 
@@ -87,6 +89,8 @@ export function promptForGitAuth(err: AuthRequiredError, attempt = 0, context?: 
     authPrompt.saveProfile = false;
     authPrompt.profileLabel = "";
     authPrompt.authKind = "fine_grained_pat";
+    authPrompt.storageMode = "session";
+    authPrompt.vaultPassword = "";
   }
   return new Promise<void>((resolve, reject) => {
     pending = { resolve, reject, original: err };
@@ -94,6 +98,7 @@ export function promptForGitAuth(err: AuthRequiredError, attempt = 0, context?: 
 }
 
 export async function submitGitAuth(password: string): Promise<void> {
+  if (authPrompt.busy) return;
   const current = pending;
   if (!current) return;
   const isSsh = authPrompt.method === "ssh";
@@ -112,35 +117,57 @@ export async function submitGitAuth(password: string): Promise<void> {
   authPrompt.error = null;
   try {
     if (!isSsh) {
+      const mode = authPrompt.storageMode;
       const payload: Record<string, unknown> = {
         host: authPrompt.host,
         protocol: authPrompt.protocol,
         username,
         password,
-        remember: authPrompt.remember,
+        remember: mode === "os_manager" ? true : authPrompt.remember,
       };
       if (authPrompt.worktreeId) payload.worktreeId = authPrompt.worktreeId;
       if (authPrompt.repoPath) payload.repoPath = authPrompt.repoPath;
-      if (authPrompt.saveProfile) {
+      if (mode === "vault") {
+        payload.remember = false;
+        payload.storageMode = "vault";
+        payload.saveProfile = true;
+        payload.profileLabel = authPrompt.profileLabel.trim() || `${username}@${authPrompt.host}`;
+        payload.authKind = authPrompt.authKind;
+        if (authPrompt.vaultPassword) payload.vaultPassword = authPrompt.vaultPassword;
+      } else if (mode === "os_manager") {
+        payload.storageMode = "os_manager";
+        if (authPrompt.saveProfile) {
+          payload.saveProfile = true;
+          payload.profileLabel = authPrompt.profileLabel.trim() || `${username}@${authPrompt.host}`;
+          payload.authKind = authPrompt.authKind;
+        }
+      } else if (authPrompt.saveProfile) {
         payload.saveProfile = true;
         payload.profileLabel = authPrompt.profileLabel.trim() || `${username}@${authPrompt.host}`;
         payload.authKind = authPrompt.authKind;
       }
       await invoke("set_git_credentials", payload);
     }
+    if (pending !== current) return;
     pending = null;
+    authPrompt.vaultPassword = "";
     authPrompt.open = false;
     authPrompt.busy = false;
     current.resolve();
   } catch (err) {
-    authPrompt.busy = false;
-    authPrompt.error = localizeError(err);
+    authPrompt.vaultPassword = "";
+    if (pending === current) {
+      authPrompt.busy = false;
+      authPrompt.error = localizeError(err);
+    }
   }
 }
 
 export function cancelGitAuth(): void {
+  if (authPrompt.busy) return;
   const current = pending;
   pending = null;
+  authPrompt.vaultPassword = "";
   authPrompt.open = false;
   authPrompt.busy = false;
   authPrompt.error = null;

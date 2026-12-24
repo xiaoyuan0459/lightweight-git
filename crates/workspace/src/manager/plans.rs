@@ -155,6 +155,9 @@ impl WorkspaceManager {
                 and_push,
                 no_verify,
             } => {
+                if and_push {
+                    self.require_repo_vault_unlocked(&worktree_id)?;
+                }
                 let rec = self.get_repo_record(&worktree_id)?;
                 require_trusted(rec.trusted)?;
                 let id = self.fast_cached_identity(&rec)?;
@@ -203,6 +206,7 @@ impl WorkspaceManager {
                 expected_remote_oid,
                 target_commit_oid,
             } => {
+                self.require_repo_vault_unlocked(&worktree_id)?;
                 let rec = self.get_repo_record(&worktree_id)?;
                 let id = self.fast_cached_identity(&rec)?;
                 let (runner, id_c, tc) = (self.runner.clone(), id.clone(), target_commit_oid.clone());
@@ -263,6 +267,7 @@ impl WorkspaceManager {
                 })
             }
             OperationPlanRequest::UpdateFf { worktree_id } => {
+                self.require_repo_vault_unlocked(&worktree_id)?;
                 let rec = self.get_repo_record(&worktree_id)?;
                 let id = self.fast_cached_identity(&rec)?;
                 let snapshot = self
@@ -291,6 +296,9 @@ impl WorkspaceManager {
                 })
             }
             OperationPlanRequest::BatchFetch { worktree_ids } => {
+                for wt in &worktree_ids {
+                    self.require_repo_vault_unlocked(wt)?;
+                }
                 let items = self.load_batch_records(&worktree_ids)?.into_iter().map(|r| (r, ())).collect();
                 let (pf, tg) = self
                     .preflight_batch(
@@ -388,6 +396,9 @@ impl WorkspaceManager {
                 ))
             }
             OperationPlanRequest::BatchPush { worktree_ids } => {
+                for wt in &worktree_ids {
+                    self.require_repo_vault_unlocked(wt)?;
+                }
                 let items = self.load_batch_records(&worktree_ids)?.into_iter().map(|r| (r, ())).collect();
                 let (pf, tg) = self
                     .preflight_batch(
@@ -516,6 +527,7 @@ impl WorkspaceManager {
             }
             StoredPlan::Rewrite { .. } => Err(stale("改写计划必须在对应的确认窗口执行").into()),
             StoredPlan::Push { identity, plan } => {
+                self.require_repo_vault_unlocked(&identity.worktree_id)?;
                 let action = if plan.force_label() { "push_force_lease" } else { "push" };
                 let res = self
                     .run_write(
@@ -532,6 +544,7 @@ impl WorkspaceManager {
                 Ok(evt)
             }
             StoredPlan::UpdateFf { identity, snapshot } => {
+                self.require_repo_vault_unlocked(&identity.worktree_id)?;
                 let trusted = self.get_repo_record(&identity.worktree_id)?.trusted;
                 require_trusted(trusted)?;
                 let lock = self.write_locks.lock_for(&identity.repo_id);
@@ -555,6 +568,9 @@ impl WorkspaceManager {
                 Ok(evt)
             }
             StoredPlan::BatchFetch { targets } => {
+                for (id, _) in &targets {
+                    self.require_repo_vault_unlocked(&id.worktree_id)?;
+                }
                 let sem = Arc::new(tokio::sync::Semaphore::new(2));
                 let handles: Vec<_> = targets
                     .into_iter()
@@ -663,6 +679,9 @@ impl WorkspaceManager {
                 Ok(evt)
             }
             StoredPlan::BatchPush { targets } => {
+                for (id, _, _) in &targets {
+                    self.require_repo_vault_unlocked(&id.worktree_id)?;
+                }
                 let packed = targets.into_iter().map(|(id, push, it)| (id, it, push)).collect();
                 let outcomes = self
                     .exec_batch_seq(packed, false, "推送结果未知，请核对远端", |r, st, id, t, push| {

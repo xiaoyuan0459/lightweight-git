@@ -109,6 +109,7 @@ export const state = reactive({
     showTagNames: true, compactRefs: false, alignRefLabels: false, preferCommitDate: false,
     detailLayout: "right", highlightCherryPicked: false, syntaxHighlighting: true,
     showWhitespace: false, externalDiffTool: "", keybindings: {}, locale: "zh-CN" as AppLocale,
+    preferredCredentialStore: "os_manager",
   } as AppSettings,
   paneLeftPct: 20, paneRightPct: 23, leftPaneOpen: true, rightPaneOpen: true, branchesSidebarOpen: false,
   includeIgnored: false, commitMessageHistory: [] as CommitMessageHistoryEntry[],

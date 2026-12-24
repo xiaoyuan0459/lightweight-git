@@ -41,6 +41,10 @@ Prebuilt Windows (NSIS / MSI), macOS (DMG) and Linux (DEB / AppImage) installers
 
 On Windows, use the interactive setup wizard to choose the application folder. NSIS installs for the current user and offers a directory page. In the MSI wizard, select **Change** on the destination screen. Use a writable folder. Silent deployments and maintenance mode can skip this step.
 
+On Windows, whenever the application directory is writable, runtime data (`state.sqlite3`, `credentials.vault`, `diagnostics/`, and the `webview/` cache) is stored alongside the executable in `<install_dir>\data`. Release builds also perform a safe, one-time migration from legacy `%APPDATA%` data on first launch. Read-only install locations (such as `Program Files`) automatically fall back to `%APPDATA%`, and setting `LIGHTWEIGHT_GIT_DATA_DIR` always overrides the data directory.
+
+In **Settings → Accounts & Credentials**, alongside your system Git `credential.helper`, you can enable the cross-platform **Built-in Encrypted Vault**: encrypted with a user-defined password (`Argon2id + AES-256-GCM`) per account in `<data_dir>/credentials.vault` to isolate multiple projects on the same IP/port, with support for rotating the encryption password and exporting/importing `.lgvault` encrypted files across devices (requiring the encryption password to unlock before use).
+
 > Starting with 0.2.1, the app name, executable, and installer identity are unified as Lightweight Git; release assets from 0.1.0 and 0.2.0 keep their original names.
 
 ## Reporting bugs

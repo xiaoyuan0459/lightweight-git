@@ -1,6 +1,7 @@
 import { markRaw } from "vue";
 import { api } from "../api/tauri";
 import { isAuthRequired, promptForGitAuth } from "../api/authPrompt";
+import { isVaultLocked, promptForVaultUnlock } from "../api/vaultPrompt";
 import type { BatchItemOutcome, BatchCommitTarget, PathSelection, RebaseAction } from "../api/types";
 import { effectiveCommitMode, extractMessage, setError, state, type ModalState } from "./state";
 import { clearDraftDirty, markDraftDirty, persistCurrentViewState, persistDraftNow, refreshActiveRepo } from "./workspace";
@@ -255,12 +256,18 @@ export async function confirmAndExecutePlan(planId: string) {
     if (isLatest()) state.repositories = repos;
   } catch (err) {
     const request = originModal.planRequest;
-    if (!isAuthRequired(err) || !request || !sameModal()) {
+    const authErr = isAuthRequired(err) ? err : null;
+    const vaultErr = isVaultLocked(err) ? err : null;
+    if ((!authErr && !vaultErr) || !request || !sameModal()) {
       reportPlanError(err);
       return;
     }
     try {
-      await promptForGitAuth(err, 0, { worktreeId, repoPath: err.auth?.repoPath });
+      if (vaultErr) {
+        await promptForVaultUnlock(vaultErr);
+      } else if (authErr) {
+        await promptForGitAuth(authErr, 0, { worktreeId, repoPath: authErr.auth?.repoPath });
+      }
       if (!sameModal()) return;
       // Credentials can change while the branch, endpoint or lease moves. Never execute a replacement plan here.
       const fresh = await api.planRaw(request);
@@ -269,10 +276,28 @@ export async function confirmAndExecutePlan(planId: string) {
       if (original && original.endpointId !== fresh.pushPreview?.endpointId) {
         throw new Error("认证期间推送地址发生变化，请核对远端配置后重新预览。");
       }
-      state.modal = {
-        kind: "operationPreview", plan: fresh, planRequest: request,
-        reviewNote: "登录后已重新生成预览，尚未执行。请再次核对来源、目标及远端提交。",
-      };
+      if (originModal.kind === "batchFetch") {
+        state.modal = {
+          kind: "batchFetch",
+          plan: fresh,
+          planRequest: request,
+          batchWriteMode: originModal.batchWriteMode,
+          batchOutcomes: [],
+          batchRunning: false,
+          batchExecuted: false,
+          errorText: null,
+          reviewNote: vaultErr
+            ? "保险库已解锁并重新生成批量预览，尚未执行。请再次核对各仓库状态。"
+            : "登录后已重新生成批量预览，尚未执行。请再次核对各仓库状态。",
+        };
+      } else {
+        state.modal = {
+          kind: "operationPreview", plan: fresh, planRequest: request,
+          reviewNote: vaultErr
+            ? "保险库已解锁并重新生成预览，尚未执行。请再次核对来源、目标及远端提交。"
+            : "登录后已重新生成预览，尚未执行。请再次核对来源、目标及远端提交。",
+        };
+      }
     } catch (error) {
       reportPlanError(error);
     }

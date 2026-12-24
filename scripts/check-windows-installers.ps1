@@ -25,6 +25,15 @@ foreach ($file in $wizard) {
     $directory = $source.IndexOf('!insertmacro MUI_PAGE_DIRECTORY')
     $install = $source.IndexOf('!insertmacro MUI_PAGE_INSTFILES')
     if ($directory -lt 0 -or $directory -ge $install) { throw 'NSIS must show a destination page before installing.' }
+    if ($source -notmatch '(?im)^\s*!include\b[^\r\n]*hooks\.nsh') {
+        throw 'NSIS must include src-tauri/nsis/hooks.nsh.'
+    }
+}
+
+$hooksPath = Join-Path $PSScriptRoot '..\src-tauri\nsis\hooks.nsh'
+$hooksSource = Get-Content -LiteralPath $hooksPath -Raw
+if ($hooksSource -notmatch 'NSIS_HOOK_POSTINSTALL' -or $hooksSource -notmatch 'NSIS_HOOK_POSTUNINSTALL' -or $hooksSource -notmatch '\$INSTDIR\\data') {
+    throw 'NSIS hooks must define post-install and post-uninstall handlers for $INSTDIR\data.'
 }
 
 function Assert-InstallerRow($Database, [string]$Query) {

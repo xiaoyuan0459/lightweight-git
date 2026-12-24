@@ -1,8 +1,14 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import type * as T from "./types";
 import { isAuthRequired, promptForGitAuth } from "./authPrompt.ts";
+import { isVaultLocked, promptForVaultUnlock } from "./vaultPrompt.ts";
+
+export interface DialogFilter {
+  name: string;
+  extensions: string[];
+}
 
 export function hasTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -14,12 +20,25 @@ export async function pickFolder(title: string): Promise<string | null> {
   return typeof picked === "string" ? picked : null;
 }
 
+export async function pickFile(title: string, filters?: DialogFilter[]): Promise<string | null> {
+  if (!hasTauriRuntime()) return null;
+  const picked = await openDialog({ directory: false, multiple: false, title, filters });
+  return typeof picked === "string" ? picked : null;
+}
+
+export async function saveFile(title: string, defaultPath?: string, filters?: DialogFilter[]): Promise<string | null> {
+  if (!hasTauriRuntime()) return null;
+  const picked = await saveDialog({ title, defaultPath, filters });
+  return typeof picked === "string" ? picked : null;
+}
+
 const MAX_AUTH_ATTEMPTS = 3;
 
 /**
  * Invokes a Tauri command. Credential challenges from Git open the in-app login dialog and retry
- * the same command transparently. `execute_plan` plans are single-use, so those are retried by
- * `confirmAndExecutePlan` after re-planning instead.
+ * the same command transparently. Locked-vault errors open the unlock dialog and retry as well.
+ * `execute_plan` plans are single-use, so those are retried by `confirmAndExecutePlan` after
+ * re-planning instead.
  */
 const cmd = async <R>(name: string, args?: Record<string, unknown>): Promise<R> => {
   let attempt = 0;
@@ -31,6 +50,11 @@ const cmd = async <R>(name: string, args?: Record<string, unknown>): Promise<R> 
         attempt += 1;
         const worktreeId = args && typeof args.worktreeId === "string" ? args.worktreeId : null;
         await promptForGitAuth(err, attempt - 1, worktreeId ? { worktreeId } : undefined);
+        continue;
+      }
+      if (name !== "execute_plan" && isVaultLocked(err) && attempt < MAX_AUTH_ATTEMPTS) {
+        attempt += 1;
+        await promptForVaultUnlock(err);
         continue;
       }
       throw err;
@@ -225,6 +249,18 @@ export const api = {
   openExternalUrl: (url: string) => cmd<void>("open_external_url", { url }),
   revealInFileManager: (worktreeId: string, relPath: string) => cmd<void>("reveal_in_file_manager", { worktreeId, relPath }),
 
+  getVaultStatus: () => cmd<T.VaultStatus>("get_vault_status"),
+  initializeVault: (masterPassword: string) => invoke<T.VaultStatus>("initialize_vault", { masterPassword }),
+  unlockVault: (masterPassword: string) => invoke<T.VaultStatus>("unlock_vault", { masterPassword }),
+  lockVault: () => cmd<T.VaultStatus>("lock_vault"),
+  changeVaultPassword: (currentPassword: string, newPassword: string) =>
+    invoke<T.VaultStatus>("change_vault_password", { currentPassword, newPassword }),
+  resetVault: () => cmd<T.VaultStatus>("reset_vault"),
+  validateCredentialVaultFile: (srcPath: string) =>
+    cmd<void>("validate_credential_vault_file", { srcPath }),
+  exportCredentialVault: (destPath: string) => cmd<string>("export_credential_vault", { destPath }),
+  importCredentialVault: (srcPath: string, importPassword: string | null = null, localPassword: string | null = null) =>
+    invoke<T.VaultImportResult>("import_credential_vault", { srcPath, importPassword, localPassword }),
   listAccountProfiles: () => cmd<T.AccountProfileView[]>("list_account_profiles"),
   saveAccountProfile: (input: T.SaveAccountProfileInput) => cmd<T.AccountProfileView>("save_account_profile", { input }),
   deleteAccountProfile: (accountId: string, purgeOsCredential = false) =>

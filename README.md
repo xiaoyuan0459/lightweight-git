@@ -41,6 +41,10 @@ Lightweight Git（轻量 Git）是一个独立的桌面 Git 客户端，使用 T
 
 在 Windows 上，请使用交互式安装向导选择应用目录。NSIS 为当前用户安装并提供目录选择页；MSI 向导请在目标位置页面点击**更改**并选择可写目录。静默部署与维护模式可以跳过此步骤。
 
+在 Windows 上，只要安装目录或便携二进制所在目录可写，应用数据（`state.sqlite3`、`credentials.vault`、`diagnostics/` 与 `webview/` 缓存）就会直接保存在程序目录旁边的 `<install_dir>\data` 中；对于从旧版 `%APPDATA%` 升级的发行版，首次启动会自动将旧数据一次性迁移到 `<install_dir>\data`。若程序安装在只读目录（例如 `Program Files`），应用会自动回退到 `%APPDATA%`；也可以通过环境变量 `LIGHTWEIGHT_GIT_DATA_DIR` 显式指定数据目录。
+
+在 **设置 → 账户与凭证** 中，除了使用系统 Git `credential.helper`，还可以启用跨平台**软件自带加密保险库**：由用户自行设置加密密码（`Argon2id + AES-256-GCM`），按账户独立加密保存在 `<data_dir>/credentials.vault` 中，彻底隔离同一 IP（含端口）下的多个项目，并支持修改加密密码与导出/跨设备导入 `.lgvault` 加密凭证文件（导入后仍需输入加密密码解锁方可使用）。
+
 > 0.2.1 起应用名称、可执行文件与安装包标识统一为 Lightweight Git；0.1.0 与 0.2.0 的发布资产仍保留原名称。
 
 ## 问题反馈

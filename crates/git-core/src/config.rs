@@ -2,7 +2,9 @@ use crate::diff::MAX_DIFF_BYTES;
 use crate::error::{redact_secrets, GitError, GitResult};
 use crate::fingerprint::read_head_oid;
 use crate::identity::RepoIdentity;
-use crate::process::{normalize_cred_path, require_trusted, validate_credential_field, validate_ref_arg, CancelToken, GitRunner};
+use crate::process::{
+    normalize_authority_host, normalize_cred_path, require_trusted, validate_credential_field, validate_ref_arg, CancelToken, GitRunner,
+};
 use crate::refs::{list_remotes, pick_default_remote};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -394,19 +396,9 @@ pub fn parse_remote_target(remote_url: &str) -> Option<(String, String, Option<S
                 Some((a, p)) => (a, normalize_cred_path(Some(p))),
                 None => (rest, None),
             };
-            let host_port = authority.rsplit('@').next().unwrap_or(authority);
-            let host = host_port
-                .split(':')
-                .next()
-                .unwrap_or(host_port)
-                .trim()
-                .trim_end_matches('.')
-                .to_ascii_lowercase();
-            if host.is_empty() || host.chars().any(char::is_whitespace) {
-                return None;
-            }
-            let proto = scheme.trim_end_matches("://").to_string();
-            return Some((proto, host, path_opt));
+            let proto = scheme.trim_end_matches("://");
+            let host = normalize_authority_host(proto, authority)?;
+            return Some((proto.to_string(), host, path_opt));
         }
     }
     if let Some((left, right)) = raw.split_once(':') {
@@ -578,6 +570,18 @@ mod tests {
         assert_eq!(
             parse_remote_target("https://user:secret@github.com/Org/Repo.git"),
             Some(("https".into(), "github.com".into(), Some("Org/Repo.git".into())))
+        );
+        assert_eq!(
+            parse_remote_target("http://192.168.1.10:8080/team/app.git"),
+            Some(("http".into(), "192.168.1.10:8080".into(), Some("team/app.git".into())))
+        );
+        assert_eq!(
+            parse_remote_target("https://github.com:443/org/repo.git"),
+            Some(("https".into(), "github.com".into(), Some("org/repo.git".into())))
+        );
+        assert_eq!(
+            parse_remote_target("http://192.168.1.10:80/org/repo.git"),
+            Some(("http".into(), "192.168.1.10".into(), Some("org/repo.git".into())))
         );
         assert_eq!(
             parse_remote_target("git@github.com:owner/my-repo.git"),

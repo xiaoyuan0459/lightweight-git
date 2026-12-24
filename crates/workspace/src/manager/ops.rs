@@ -397,6 +397,7 @@ impl WorkspaceManager {
     }
 
     pub async fn lfs_pull(&self, wt: &str) -> WorkspaceResult<String> {
+        self.require_repo_vault_unlocked(wt)?;
         self.run_write(wt, false, Some(("lfs_pull", Clone::clone)), "LFS pull", |r, id, t| {
             lfs_pull(&r, &id, t)
         })
@@ -404,6 +405,7 @@ impl WorkspaceManager {
     }
 
     pub async fn lfs_fetch(&self, wt: &str) -> WorkspaceResult<String> {
+        self.require_repo_vault_unlocked(wt)?;
         self.run_write(wt, false, Some(("lfs_fetch", Clone::clone)), "LFS fetch", |r, id, t| {
             lfs_fetch(&r, &id, t)
         })
@@ -545,6 +547,7 @@ impl WorkspaceManager {
     }
 
     pub async fn fetch_single_repo(&self, wt: &str, remote: Option<String>) -> WorkspaceResult<FetchOutcome> {
+        self.require_repo_vault_unlocked(wt)?;
         self.run_write(
             wt,
             false,
@@ -745,6 +748,7 @@ impl WorkspaceManager {
     }
 
     pub async fn push_tag(&self, wt: &str, remote: String, name: String) -> WorkspaceResult<String> {
+        self.require_repo_vault_unlocked(wt)?;
         self.run_write(wt, false, Some(("push_tag", Clone::clone)), "Push tag", move |r, id, t| {
             push_tag(&r, &id, &remote, &name, t)
         })
@@ -794,6 +798,7 @@ impl WorkspaceManager {
     }
 
     pub async fn unshallow_repo(&self, wt: &str) -> WorkspaceResult<String> {
+        self.require_repo_vault_unlocked(wt)?;
         self.run_write(wt, true, Some(("unshallow", Clone::clone)), "Unshallow", |r, id, t| {
             unshallow_repo(&r, &id, t)
         })
@@ -801,6 +806,7 @@ impl WorkspaceManager {
     }
 
     pub async fn update_submodules(&self, wt: &str, init: bool, rec: bool) -> WorkspaceResult<String> {
+        self.require_repo_vault_unlocked(wt)?;
         self.run_write(wt, true, Some(("submodule_update", Clone::clone)), "Submodules", move |r, id, t| {
             update_submodules(&r, &id, init, rec, t)
         })

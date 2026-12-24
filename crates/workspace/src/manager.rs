@@ -19,7 +19,9 @@ use git_core::config::{read_repo_credential_config, set_repo_use_http_path, test
 use git_core::diff::MAX_DIFF_BYTES;
 use git_core::github::{inspect_fork_workflow, sync_branch_with_upstream, ForkWorkflowStatus};
 use git_core::identity::{clone_repository, detect_ongoing_op, init_repository, resolve_identity, RepoIdentity};
-use git_core::process::{normalize_cred_path, require_trusted, safe_join_repo_path, validate_credential_field, StoredCredential};
+use git_core::process::{
+    normalize_authority_host, normalize_cred_path, require_trusted, safe_join_repo_path, validate_credential_field, StoredCredential,
+};
 use git_core::status::read_status_with_options;
 use git_core::{CancelToken, GitError, GitResult, GitRunner};
 use guarded::stale;
@@ -29,6 +31,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
+use storage::vault::{CredentialVault, VaultEntry, VaultImportOutcome, VAULT_FILE_NAME};
 use storage::{
     AccountProfileRecord, AppSettings, ChangelistRecord, CommitMessageHistoryEntry, DraftRecord, OperationLogRecord, RepositoryRecord,
     ShelfSummary, ShelvedUntrackedFile, Storage, ViewStateRecord,
@@ -51,6 +54,7 @@ fn spawn_panic<T>(res: Result<T, tokio::task::JoinError>, label: &str) -> Worksp
 pub struct WorkspaceManager {
     runner: GitRunner,
     storage: Arc<Storage>,
+    vault: Arc<CredentialVault>,
     scheduler: Arc<ReadScheduler>,
     write_locks: Arc<RepoWriteLockMap>,
     tasks: Arc<TaskRegistry>,
@@ -82,9 +86,16 @@ impl WorkspaceManager {
         })));
         let existing = storage_arc.list_repositories()?;
         watchers.register_paths_batch(existing.into_iter().map(|r| (r.worktree_id, PathBuf::from(r.path), r.watch_live)));
+        let vault_path = storage_arc
+            .db_path()
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join(VAULT_FILE_NAME);
+        let vault = Arc::new(CredentialVault::new(vault_path));
         Ok(Self {
             runner,
             storage: storage_arc,
+            vault,
             scheduler: Arc::new(ReadScheduler::new()),
             write_locks: Arc::new(RepoWriteLockMap::default()),
             tasks: Arc::new(TaskRegistry::default()),
@@ -132,10 +143,274 @@ impl WorkspaceManager {
             path_scope: rec.path_scope,
             auth_kind: rec.auth_kind,
             stored_in_os_manager: rec.stored_in_os_manager,
+            stored_in_vault: rec.stored_in_vault,
             has_session_secret,
             created_at: rec.created_at,
             updated_at: rec.updated_at,
         }
+    }
+
+    pub fn get_vault_status(&self) -> VaultStatus {
+        self.vault.status()
+    }
+
+    pub fn initialize_vault(&self, master_password: &str) -> WorkspaceResult<VaultStatus> {
+        Ok(self.vault.initialize(master_password)?)
+    }
+
+    pub fn unlock_vault(&self, master_password: &str) -> WorkspaceResult<VaultStatus> {
+        let entries = self.vault.unlock(master_password)?;
+        self.materialize_vault_entries(&entries)?;
+        Ok(self.vault.status())
+    }
+
+    pub fn lock_vault(&self) -> WorkspaceResult<VaultStatus> {
+        let _binding = lock_or_recover(&self.credential_binding_lock);
+        let vault_entries = self.vault.list_entries().unwrap_or_default();
+        let vault_profiles: Vec<AccountProfileRecord> = self
+            .storage
+            .list_account_profiles()?
+            .into_iter()
+            .filter(|p| p.stored_in_vault)
+            .collect();
+        let mut ids = self.vault.lock();
+        for p in &vault_profiles {
+            if !ids.contains(&p.id) {
+                ids.push(p.id.clone());
+            }
+        }
+        for aid in &ids {
+            self.runner.clear_account_credential(aid);
+        }
+        for entry in &vault_entries {
+            self.runner
+                .clear_credentials_matching(&entry.protocol, &entry.host, &entry.username, entry.path_scope.as_deref());
+        }
+        for p in &vault_profiles {
+            self.runner
+                .clear_credentials_matching(&p.protocol, &p.host, &p.username, p.path_scope.as_deref());
+        }
+        for b in self.storage.list_repo_account_bindings()? {
+            if ids.iter().any(|id| id == &b.account_id) {
+                if let Ok((identity, _)) = self.identity_and_trust(&b.worktree_id) {
+                    self.runner.clear_repo_credential(&identity.worktree_root);
+                }
+            }
+        }
+        Ok(self.vault.status())
+    }
+
+    pub fn change_vault_password(&self, current_password: &str, new_password: &str) -> WorkspaceResult<VaultStatus> {
+        let status = self.vault.change_password(current_password, new_password)?;
+        if let Some(entries) = self.vault.list_entries() {
+            self.materialize_vault_entries(&entries)?;
+        }
+        Ok(status)
+    }
+
+    pub fn reset_vault(&self) -> WorkspaceResult<VaultStatus> {
+        let _binding = lock_or_recover(&self.credential_binding_lock);
+        let vault_entries = self.vault.list_entries().unwrap_or_default();
+        let vault_profiles: Vec<AccountProfileRecord> = self
+            .storage
+            .list_account_profiles()?
+            .into_iter()
+            .filter(|p| p.stored_in_vault)
+            .collect();
+        let mut ids = self.vault.reset()?;
+        for p in &vault_profiles {
+            if !ids.contains(&p.id) {
+                ids.push(p.id.clone());
+            }
+        }
+        for aid in &ids {
+            self.runner.clear_account_credential(aid);
+        }
+        for entry in &vault_entries {
+            self.runner
+                .clear_credentials_matching(&entry.protocol, &entry.host, &entry.username, entry.path_scope.as_deref());
+        }
+        for p in &vault_profiles {
+            self.runner
+                .clear_credentials_matching(&p.protocol, &p.host, &p.username, p.path_scope.as_deref());
+        }
+        for b in self.storage.list_repo_account_bindings()? {
+            if ids.iter().any(|id| id == &b.account_id) {
+                if let Ok((identity, _)) = self.identity_and_trust(&b.worktree_id) {
+                    self.runner.clear_repo_credential(&identity.worktree_root);
+                }
+            }
+        }
+        self.storage.clear_all_vault_flags()?;
+        if let Ok(mut settings) = self.storage.load_settings() {
+            if settings.preferred_credential_store == "vault" {
+                settings.preferred_credential_store = "os_manager".into();
+                let _ = self.storage.save_settings(&settings);
+            }
+        }
+        Ok(self.vault.status())
+    }
+
+    pub fn validate_credential_vault_file(&self, src_path: &Path) -> WorkspaceResult<()> {
+        storage::vault::validate_vault_file(src_path)?;
+        Ok(())
+    }
+
+    pub fn export_credential_vault(&self, dest_path: &Path) -> WorkspaceResult<String> {
+        if let Some(entries) = self.vault.list_entries() {
+            let mut updated = Vec::with_capacity(entries.len());
+            for mut entry in entries {
+                if let Ok(Some(profile)) = self.storage.get_account_profile(&entry.account_id) {
+                    entry.label = profile.label;
+                    entry.protocol = profile.protocol;
+                    entry.host = profile.host;
+                    entry.username = profile.username;
+                    entry.path_scope = profile.path_scope;
+                    entry.auth_kind = profile.auth_kind;
+                }
+                updated.push(entry);
+            }
+            self.vault.upsert_entries(updated)?;
+        }
+        self.vault.export_to_path(dest_path)?;
+        Ok(dest_path.display().to_string())
+    }
+
+    pub fn import_credential_vault(
+        &self,
+        src_path: &Path,
+        import_password: Option<&str>,
+        local_password: Option<&str>,
+    ) -> WorkspaceResult<VaultImportResult> {
+        let outcome: VaultImportOutcome = self.vault.import_from_path(src_path, import_password, local_password)?;
+        if !outcome.locked {
+            self.materialize_vault_entries(&outcome.entries)?;
+        }
+        Ok(VaultImportResult {
+            imported_count: outcome.imported_count,
+            locked: outcome.locked,
+            status: self.vault.status(),
+        })
+    }
+
+    fn materialize_vault_entries(&self, entries: &[VaultEntry]) -> WorkspaceResult<()> {
+        let now = Utc::now().timestamp();
+        for entry in entries {
+            let account_id = entry.account_id.trim();
+            if account_id.is_empty() {
+                return Err(WorkspaceError::Validation {
+                    message: "账户 ID 不能为空".into(),
+                });
+            }
+            let username = entry.username.trim().to_string();
+            if username.is_empty() {
+                return Err(WorkspaceError::Validation {
+                    message: "用户名不能为空".into(),
+                });
+            }
+            let protocol = Self::normalize_cred_protocol(Some(&entry.protocol));
+            let host = normalize_authority_host(&protocol, &entry.host).ok_or_else(|| WorkspaceError::Validation {
+                message: "请输入有效的远端主机名（例如 github.com）".into(),
+            })?;
+            let path_scope = normalize_cred_path(entry.path_scope.as_deref());
+            let auth_kind = Self::normalize_auth_kind(Some(&entry.auth_kind));
+            let label = {
+                let trimmed = entry.label.trim();
+                if trimmed.is_empty() {
+                    format!("{username}@{host}")
+                } else {
+                    trimmed.to_string()
+                }
+            };
+            validate_credential_field(&label, "账户标签")?;
+            validate_credential_field(&protocol, "协议")?;
+            validate_credential_field(&host, "主机")?;
+            validate_credential_field(&username, "用户名")?;
+            validate_credential_field(&entry.secret, "访问令牌或密码")?;
+            if let Some(ref p) = path_scope {
+                validate_credential_field(p, "路径作用域")?;
+            }
+
+            let existing = self.storage.get_account_profile(account_id)?;
+            let record = AccountProfileRecord {
+                id: account_id.to_string(),
+                label,
+                protocol: protocol.clone(),
+                host: host.clone(),
+                username: username.clone(),
+                path_scope: path_scope.clone(),
+                auth_kind,
+                stored_in_os_manager: existing.as_ref().is_some_and(|e| e.stored_in_os_manager),
+                stored_in_vault: true,
+                created_at: existing.as_ref().map_or(now, |e| e.created_at),
+                updated_at: now,
+            };
+            self.storage.upsert_account_profile(&record)?;
+            let cred = StoredCredential {
+                protocol,
+                host,
+                path: path_scope,
+                username,
+                password: entry.secret.clone(),
+            };
+            self.runner.set_account_credential(account_id, cred.clone());
+            self.refresh_bound_repos_for_account(&record, &cred);
+        }
+        Ok(())
+    }
+
+    fn ensure_vault_unlocked_with_password(&self, vault_password: Option<&str>) -> WorkspaceResult<()> {
+        if !self.vault.is_locked() {
+            return Ok(());
+        }
+        let pw_opt = vault_password.filter(|s| !s.is_empty());
+        if !self.vault.is_initialized() {
+            let Some(pw) = pw_opt else {
+                return Err(WorkspaceError::Validation {
+                    message: "请先为软件自带加密保险库设置加密密码".into(),
+                });
+            };
+            self.initialize_vault(pw)?;
+            return Ok(());
+        }
+        let Some(pw) = pw_opt else {
+            return Err(WorkspaceError::VaultLocked {
+                account_label: "加密保险库".into(),
+                host: "credentials.vault".into(),
+            });
+        };
+        self.unlock_vault(pw)?;
+        Ok(())
+    }
+
+    pub(super) fn require_repo_vault_unlocked(&self, worktree_id: &str) -> WorkspaceResult<()> {
+        let Ok(Some(account_id)) = self.storage.get_repo_account_binding(worktree_id) else {
+            return Ok(());
+        };
+        let Ok(Some(profile)) = self.storage.get_account_profile(&account_id) else {
+            return Ok(());
+        };
+        if !profile.stored_in_vault {
+            return Ok(());
+        }
+        if let Ok((identity, untrusted)) = self.identity_and_trust(worktree_id) {
+            if self.runner.repo_credential(&identity.worktree_root).is_some() {
+                return Ok(());
+            }
+            if self.vault.is_locked() {
+                return Err(WorkspaceError::VaultLocked {
+                    account_label: profile.label,
+                    host: profile.host,
+                });
+            }
+            self.hydrate_repo_credential(worktree_id, &identity, untrusted);
+        } else if self.vault.is_locked() {
+            return Err(WorkspaceError::VaultLocked {
+                account_label: profile.label,
+                host: profile.host,
+            });
+        }
+        Ok(())
     }
 
     fn refresh_bound_repos_for_account(&self, profile: &AccountProfileRecord, cred: &StoredCredential) {
@@ -171,31 +446,49 @@ impl WorkspaceManager {
             .and_then(|c| c.repo_path);
         let effective_path = profile.path_scope.clone().or(repo_path);
 
-        let resolved = self.runner.account_credential(&account_id).or_else(|| {
-            if untrusted || !profile.stored_in_os_manager {
-                return None;
-            }
-            let filled = self
-                .runner
-                .fill_credential(
-                    Some(&identity.worktree_root),
-                    &profile.protocol,
-                    &profile.host,
-                    profile.path_scope.as_deref(),
-                    Some(&profile.username),
-                )
-                .ok()
-                .flatten()?;
-            self.runner.set_account_credential(&account_id, filled.clone());
-            Some(filled)
-        });
+        let resolved = self
+            .runner
+            .account_credential(&account_id)
+            .or_else(|| {
+                if !profile.stored_in_vault {
+                    return None;
+                }
+                let entry = self.vault.get_entry(&account_id)?;
+                let cred = StoredCredential {
+                    protocol: entry.protocol.clone(),
+                    host: entry.host.clone(),
+                    path: entry.path_scope.clone(),
+                    username: entry.username.clone(),
+                    password: entry.secret.clone(),
+                };
+                self.runner.set_account_credential(&account_id, cred.clone());
+                Some(cred)
+            })
+            .or_else(|| {
+                if untrusted || !profile.stored_in_os_manager {
+                    return None;
+                }
+                let filled = self
+                    .runner
+                    .fill_credential(
+                        Some(&identity.worktree_root),
+                        &profile.protocol,
+                        &profile.host,
+                        profile.path_scope.as_deref(),
+                        Some(&profile.username),
+                    )
+                    .ok()
+                    .flatten()?;
+                self.runner.set_account_credential(&account_id, filled.clone());
+                Some(filled)
+            });
         if let Some(mut cred) = resolved {
             cred.path = effective_path;
             self.runner.set_repo_credential(&identity.worktree_root, cred);
         }
     }
 
-    /// Stores credentials for the current session; optionally saves to the OS credential helper and profile store.
+    /// Stores credentials for the current session; optionally saves to the encrypted vault, OS credential helper, and profile store.
     #[expect(clippy::too_many_arguments, reason = "IPC credential prompt entry point")]
     pub fn set_git_credentials(
         &self,
@@ -209,9 +502,12 @@ impl WorkspaceManager {
         save_profile: bool,
         profile_label: Option<&str>,
         auth_kind: Option<&str>,
+        storage_mode: Option<&str>,
+        vault_password: Option<&str>,
     ) -> WorkspaceResult<()> {
-        let clean_host = host.trim().trim_end_matches('.').to_ascii_lowercase();
         let clean_proto = Self::normalize_cred_protocol(Some(protocol));
+        let clean_host =
+            normalize_authority_host(&clean_proto, host).unwrap_or_else(|| host.trim().trim_end_matches('.').to_ascii_lowercase());
         let clean_user = username.trim().to_string();
         let clean_path = normalize_cred_path(repo_path);
         validate_credential_field(&clean_host, "主机")?;
@@ -220,6 +516,22 @@ impl WorkspaceManager {
         validate_credential_field(password, "密码或访问令牌")?;
         if let Some(ref p) = clean_path {
             validate_credential_field(p, "仓库路径")?;
+        }
+
+        let use_vault = match storage_mode.map(str::trim).filter(|s| !s.is_empty()) {
+            Some("vault") => true,
+            Some("os_manager") | Some("session") | None => false,
+            Some(other) => {
+                return Err(WorkspaceError::Validation {
+                    message: format!("不支持的凭证存储方式：{other}"),
+                })
+            }
+        };
+        let use_os_manager = !use_vault && (remember || matches!(storage_mode.map(str::trim), Some("os_manager")));
+        let effective_save_profile = save_profile || use_vault;
+
+        if use_vault {
+            self.ensure_vault_unlocked_with_password(vault_password)?;
         }
 
         let credential = StoredCredential {
@@ -235,18 +547,7 @@ impl WorkspaceManager {
             .filter(|s| !s.is_empty())
             .and_then(|wt| self.identity_and_trust(wt).ok().map(|(id, _)| (wt.to_string(), id.worktree_root)));
 
-        if remember {
-            let cwd_ref = target_root.as_ref().map(|(_, root)| root.as_path());
-            self.runner.remember_credential(cwd_ref, &credential)?;
-        }
-
-        if let Some((_, ref root)) = target_root {
-            self.runner.set_repo_credential(root, credential.clone());
-        } else {
-            self.runner.set_credential(credential.clone());
-        }
-
-        if save_profile {
+        let existing_profile_info = if effective_save_profile {
             let existing_id = self
                 .storage
                 .list_account_profiles()?
@@ -263,28 +564,79 @@ impl WorkspaceManager {
                 .filter(|s| !s.is_empty())
                 .map(ToOwned::to_owned)
                 .unwrap_or_else(|| format!("{clean_user}@{clean_host}"));
-            let now = Utc::now().timestamp();
             let existing_rec = existing_id
                 .as_deref()
                 .and_then(|id| self.storage.get_account_profile(id).ok().flatten());
+            let record_id = existing_id.unwrap_or_else(|| Uuid::new_v4().to_string());
+            let was_stored_in_vault = existing_rec.as_ref().is_some_and(|e| e.stored_in_vault);
+            if !use_vault && was_stored_in_vault && self.vault.is_locked() {
+                if let Some(pw) = vault_password.filter(|s| !s.is_empty()) {
+                    self.unlock_vault(pw)?;
+                } else {
+                    return Err(WorkspaceError::VaultLocked {
+                        account_label: label,
+                        host: clean_host,
+                    });
+                }
+            }
+            Some((record_id, label, existing_rec, was_stored_in_vault))
+        } else {
+            None
+        };
+
+        if use_os_manager {
+            let cwd_ref = target_root.as_ref().map(|(_, root)| root.as_path());
+            self.runner.remember_credential(cwd_ref, &credential)?;
+        }
+
+        if let Some((record_id, label, existing_rec, was_stored_in_vault)) = existing_profile_info {
+            let now = Utc::now().timestamp();
+            let resolved_auth_kind = Self::normalize_auth_kind(auth_kind);
+            if use_vault {
+                self.vault.upsert_entry(VaultEntry {
+                    account_id: record_id.clone(),
+                    label: label.clone(),
+                    protocol: clean_proto.clone(),
+                    host: clean_host.clone(),
+                    username: clean_user.clone(),
+                    path_scope: clean_path.clone(),
+                    auth_kind: resolved_auth_kind.clone(),
+                    secret: password.to_string(),
+                })?;
+            }
             let record = AccountProfileRecord {
-                id: existing_id.unwrap_or_else(|| Uuid::new_v4().to_string()),
+                id: record_id,
                 label,
                 protocol: clean_proto,
                 host: clean_host,
                 username: clean_user,
                 path_scope: clean_path,
-                auth_kind: Self::normalize_auth_kind(auth_kind),
-                stored_in_os_manager: remember || existing_rec.as_ref().is_some_and(|e| e.stored_in_os_manager),
+                auth_kind: resolved_auth_kind,
+                stored_in_os_manager: use_os_manager || (!use_vault && existing_rec.as_ref().is_some_and(|e| e.stored_in_os_manager)),
+                stored_in_vault: use_vault,
                 created_at: existing_rec.as_ref().map_or(now, |e| e.created_at),
                 updated_at: now,
             };
-            self.runner.set_account_credential(&record.id, credential.clone());
             self.storage.upsert_account_profile(&record)?;
+            if !use_vault && was_stored_in_vault {
+                if let Err(err) = self.vault.remove_entry(&record.id) {
+                    if let Some(ref prev) = existing_rec {
+                        let _ = self.storage.upsert_account_profile(prev);
+                    }
+                    return Err(err.into());
+                }
+            }
+            self.runner.set_account_credential(&record.id, credential.clone());
             if let Some((ref wt, _)) = target_root {
                 self.storage.set_repo_account_binding(wt, Some(&record.id))?;
             }
             self.refresh_bound_repos_for_account(&record, &credential);
+        }
+
+        if let Some((_, ref root)) = target_root {
+            self.runner.set_repo_credential(root, credential);
+        } else {
+            self.runner.set_credential(credential);
         }
         Ok(())
     }
@@ -300,7 +652,7 @@ impl WorkspaceManager {
 
     pub fn save_account_profile(&self, input: SaveAccountProfileInput) -> WorkspaceResult<AccountProfileView> {
         let label = input.label.trim().to_string();
-        let host = input.host.trim().trim_end_matches('.').to_ascii_lowercase();
+        let raw_host = input.host.trim();
         let username = input.username.trim().to_string();
         let protocol = Self::normalize_cred_protocol(input.protocol.as_deref());
         let path_scope = normalize_cred_path(input.path_scope.as_deref());
@@ -311,11 +663,14 @@ impl WorkspaceManager {
                 message: "账户标签不能为空".into(),
             });
         }
-        if host.is_empty() || host.chars().any(char::is_whitespace) || host.contains('/') {
+        if raw_host.is_empty() || raw_host.chars().any(char::is_whitespace) || raw_host.contains('/') || raw_host.contains('@') {
             return Err(WorkspaceError::Validation {
                 message: "请输入有效的远端主机名（例如 github.com）".into(),
             });
         }
+        let host = normalize_authority_host(&protocol, raw_host).ok_or_else(|| WorkspaceError::Validation {
+            message: "请输入有效的远端主机名（例如 github.com）".into(),
+        })?;
         if username.is_empty() {
             return Err(WorkspaceError::Validation {
                 message: "用户名不能为空".into(),
@@ -349,32 +704,164 @@ impl WorkspaceManager {
             .as_deref()
             .and_then(|wt| self.identity_and_trust(wt).ok().map(|(id, _)| id.worktree_root));
 
-        let mut stored_in_os_manager = existing.as_ref().is_some_and(|e| e.stored_in_os_manager);
-        if input.remember_in_os_manager == Some(false) {
-            stored_in_os_manager = false;
-        }
-
-        if let Some(secret) = secret_opt {
-            validate_credential_field(secret, "访问令牌或密码")?;
-            let cred = StoredCredential {
-                protocol: protocol.clone(),
-                host: host.clone(),
-                path: path_scope.clone(),
-                username: username.clone(),
-                password: secret.to_string(),
-            };
-            if input.remember_in_os_manager == Some(true) {
-                self.runner.remember_credential(cwd_opt.as_deref(), &cred)?;
-                stored_in_os_manager = true;
+        let mode = match input.storage_mode.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some("vault") => "vault",
+            Some("os_manager") => "os_manager",
+            Some("session") => "session",
+            Some(other) => {
+                return Err(WorkspaceError::Validation {
+                    message: format!("不支持的凭证存储方式：{other}"),
+                })
             }
-            self.runner.set_account_credential(&profile_id, cred);
-        } else if let Some(mut cached) = self.runner.account_credential(&profile_id) {
-            cached.protocol = protocol.clone();
-            cached.host = host.clone();
-            cached.path = path_scope.clone();
-            cached.username = username.clone();
-            self.runner.set_account_credential(&profile_id, cached);
-        }
+            None => match input.remember_in_os_manager {
+                Some(true) => "os_manager",
+                Some(false) => "session",
+                None => {
+                    if existing.as_ref().is_some_and(|e| e.stored_in_vault) {
+                        "vault"
+                    } else if existing.as_ref().is_some_and(|e| e.stored_in_os_manager) {
+                        "os_manager"
+                    } else {
+                        "session"
+                    }
+                }
+            },
+        };
+
+        let was_stored_in_vault = existing.as_ref().is_some_and(|e| e.stored_in_vault);
+        let mut remove_from_vault_after_save = false;
+
+        let (stored_in_os_manager, stored_in_vault, next_account_cred) = match mode {
+            "vault" => {
+                if auth_kind == "ssh" {
+                    return Err(WorkspaceError::Validation {
+                        message: "SSH 密钥由系统 ssh-agent 管理，不支持存入加密保险库".into(),
+                    });
+                }
+                self.ensure_vault_unlocked_with_password(input.vault_password.as_deref())?;
+                let vault_secret = if let Some(secret) = secret_opt {
+                    validate_credential_field(secret, "访问令牌或密码")?;
+                    secret.to_string()
+                } else if let Some(cached) = self.runner.account_credential(&profile_id) {
+                    cached.password
+                } else if let Some(existing_entry) = self.vault.get_entry(&profile_id) {
+                    existing_entry.secret.clone()
+                } else {
+                    return Err(WorkspaceError::Validation {
+                        message: "存入加密保险库时请提供访问令牌或密码".into(),
+                    });
+                };
+
+                self.vault.upsert_entry(VaultEntry {
+                    account_id: profile_id.clone(),
+                    label: label.clone(),
+                    protocol: protocol.clone(),
+                    host: host.clone(),
+                    username: username.clone(),
+                    path_scope: path_scope.clone(),
+                    auth_kind: auth_kind.clone(),
+                    secret: vault_secret.clone(),
+                })?;
+                let cred = StoredCredential {
+                    protocol: protocol.clone(),
+                    host: host.clone(),
+                    path: path_scope.clone(),
+                    username: username.clone(),
+                    password: vault_secret,
+                };
+                (false, true, Some(cred))
+            }
+            "os_manager" => {
+                if was_stored_in_vault {
+                    if self.vault.is_locked() {
+                        if let Some(pw) = input.vault_password.as_deref().filter(|s| !s.is_empty()) {
+                            self.unlock_vault(pw)?;
+                        } else {
+                            return Err(WorkspaceError::VaultLocked {
+                                account_label: label,
+                                host,
+                            });
+                        }
+                    }
+                    remove_from_vault_after_save = true;
+                }
+                let (in_os, next_cred) = if let Some(secret) = secret_opt {
+                    validate_credential_field(secret, "访问令牌或密码")?;
+                    let cred = StoredCredential {
+                        protocol: protocol.clone(),
+                        host: host.clone(),
+                        path: path_scope.clone(),
+                        username: username.clone(),
+                        password: secret.to_string(),
+                    };
+                    self.runner.remember_credential(cwd_opt.as_deref(), &cred)?;
+                    (true, Some(cred))
+                } else if let Some(mut cached) = self.runner.account_credential(&profile_id) {
+                    cached.protocol = protocol.clone();
+                    cached.host = host.clone();
+                    cached.path = path_scope.clone();
+                    cached.username = username.clone();
+                    self.runner.remember_credential(cwd_opt.as_deref(), &cached)?;
+                    (true, Some(cached))
+                } else if let Some(vault_entry) = was_stored_in_vault.then(|| self.vault.get_entry(&profile_id)).flatten() {
+                    let cred = StoredCredential {
+                        protocol: protocol.clone(),
+                        host: host.clone(),
+                        path: path_scope.clone(),
+                        username: username.clone(),
+                        password: vault_entry.secret.clone(),
+                    };
+                    self.runner.remember_credential(cwd_opt.as_deref(), &cred)?;
+                    (true, Some(cred))
+                } else {
+                    (existing.as_ref().is_some_and(|e| e.stored_in_os_manager), None)
+                };
+                (in_os, false, next_cred)
+            }
+            _ => {
+                if was_stored_in_vault {
+                    if self.vault.is_locked() {
+                        if let Some(pw) = input.vault_password.as_deref().filter(|s| !s.is_empty()) {
+                            self.unlock_vault(pw)?;
+                        } else {
+                            return Err(WorkspaceError::VaultLocked {
+                                account_label: label,
+                                host,
+                            });
+                        }
+                    }
+                    remove_from_vault_after_save = true;
+                }
+                let next_cred = if let Some(secret) = secret_opt {
+                    validate_credential_field(secret, "访问令牌或密码")?;
+                    Some(StoredCredential {
+                        protocol: protocol.clone(),
+                        host: host.clone(),
+                        path: path_scope.clone(),
+                        username: username.clone(),
+                        password: secret.to_string(),
+                    })
+                } else if let Some(mut cached) = self.runner.account_credential(&profile_id) {
+                    cached.protocol = protocol.clone();
+                    cached.host = host.clone();
+                    cached.path = path_scope.clone();
+                    cached.username = username.clone();
+                    Some(cached)
+                } else {
+                    was_stored_in_vault
+                        .then(|| self.vault.get_entry(&profile_id))
+                        .flatten()
+                        .map(|vault_entry| StoredCredential {
+                            protocol: protocol.clone(),
+                            host: host.clone(),
+                            path: path_scope.clone(),
+                            username: username.clone(),
+                            password: vault_entry.secret.clone(),
+                        })
+                };
+                (false, false, next_cred)
+            }
+        };
 
         let record = AccountProfileRecord {
             id: profile_id,
@@ -385,12 +872,21 @@ impl WorkspaceManager {
             path_scope,
             auth_kind,
             stored_in_os_manager,
+            stored_in_vault,
             created_at: existing.as_ref().map_or(now, |e| e.created_at),
             updated_at: now,
         };
         self.storage.upsert_account_profile(&record)?;
-
-        if let Some(cred) = self.runner.account_credential(&record.id) {
+        if remove_from_vault_after_save {
+            if let Err(err) = self.vault.remove_entry(&record.id) {
+                if let Some(ref prev) = existing {
+                    let _ = self.storage.upsert_account_profile(prev);
+                }
+                return Err(err.into());
+            }
+        }
+        if let Some(cred) = next_account_cred {
+            self.runner.set_account_credential(&record.id, cred.clone());
             self.refresh_bound_repos_for_account(&record, &cred);
         }
         if let Some(wt) = bind_wt {
@@ -403,17 +899,28 @@ impl WorkspaceManager {
         let Some(profile) = self.storage.get_account_profile(account_id)? else {
             return Ok(());
         };
-        let bindings = self.storage.list_repo_account_bindings()?;
-        self.runner.clear_account_credential(account_id);
-        for b in bindings.into_iter().filter(|b| b.account_id == account_id) {
-            if let Ok((id, _)) = self.identity_and_trust(&b.worktree_id) {
-                self.runner.clear_repo_credential(&id.worktree_root);
-            }
+        if profile.stored_in_vault && self.vault.is_locked() {
+            return Err(WorkspaceError::VaultLocked {
+                account_label: profile.label,
+                host: profile.host,
+            });
         }
         if purge_os_credential {
             let proto = if profile.protocol == "http" { "http" } else { "https" };
             self.runner
                 .reject_credential(None, proto, &profile.host, profile.path_scope.as_deref(), Some(&profile.username))?;
+        }
+        if profile.stored_in_vault {
+            self.vault.remove_entry(account_id)?;
+        }
+        let bindings = self.storage.list_repo_account_bindings()?;
+        self.runner.clear_account_credential(account_id);
+        self.runner
+            .clear_credentials_matching(&profile.protocol, &profile.host, &profile.username, profile.path_scope.as_deref());
+        for b in bindings.into_iter().filter(|b| b.account_id == account_id) {
+            if let Ok((id, _)) = self.identity_and_trust(&b.worktree_id) {
+                self.runner.clear_repo_credential(&id.worktree_root);
+            }
         }
         self.storage.delete_account_profile(account_id)?;
         Ok(())
@@ -428,11 +935,14 @@ impl WorkspaceManager {
             None => None,
         };
         let active_cred = self.runner.repo_credential(&identity.worktree_root);
+        let vault_locked = self.vault.is_initialized() && self.vault.is_locked();
         Ok(RepoCredentialState {
             config,
             bound_account_id: bound_profile.as_ref().map(|p| p.id.clone()),
             bound_account_label: bound_profile.as_ref().map(|p| p.label.clone()),
             bound_username: bound_profile.as_ref().map(|p| p.username.clone()),
+            bound_account_in_vault: bound_profile.as_ref().is_some_and(|p| p.stored_in_vault),
+            vault_locked,
             has_active_session_credential: active_cred.is_some(),
             active_session_username: active_cred.map(|c| c.username),
         })
@@ -459,24 +969,42 @@ impl WorkspaceManager {
                     .and_then(|c| c.repo_path);
                 let effective_path = profile.path_scope.clone().or(repo_path);
 
-                let resolved = self.runner.account_credential(aid).or_else(|| {
-                    if untrusted || !profile.stored_in_os_manager {
-                        return None;
-                    }
-                    let filled = self
-                        .runner
-                        .fill_credential(
-                            Some(&identity.worktree_root),
-                            &profile.protocol,
-                            &profile.host,
-                            profile.path_scope.as_deref(),
-                            Some(&profile.username),
-                        )
-                        .ok()
-                        .flatten()?;
-                    self.runner.set_account_credential(aid, filled.clone());
-                    Some(filled)
-                });
+                let resolved = self
+                    .runner
+                    .account_credential(aid)
+                    .or_else(|| {
+                        if !profile.stored_in_vault {
+                            return None;
+                        }
+                        let entry = self.vault.get_entry(aid)?;
+                        let cred = StoredCredential {
+                            protocol: entry.protocol.clone(),
+                            host: entry.host.clone(),
+                            path: entry.path_scope.clone(),
+                            username: entry.username.clone(),
+                            password: entry.secret.clone(),
+                        };
+                        self.runner.set_account_credential(aid, cred.clone());
+                        Some(cred)
+                    })
+                    .or_else(|| {
+                        if untrusted || !profile.stored_in_os_manager {
+                            return None;
+                        }
+                        let filled = self
+                            .runner
+                            .fill_credential(
+                                Some(&identity.worktree_root),
+                                &profile.protocol,
+                                &profile.host,
+                                profile.path_scope.as_deref(),
+                                Some(&profile.username),
+                            )
+                            .ok()
+                            .flatten()?;
+                        self.runner.set_account_credential(aid, filled.clone());
+                        Some(filled)
+                    });
                 if let Some(mut cred) = resolved {
                     cred.path = effective_path;
                     self.runner.set_repo_credential(&identity.worktree_root, cred);
@@ -573,6 +1101,7 @@ impl WorkspaceManager {
     }
 
     pub async fn test_repo_remote_auth(&self, worktree_id: &str) -> WorkspaceResult<String> {
+        self.require_repo_vault_unlocked(worktree_id)?;
         self.run_read(
             worktree_id,
             TaskPriority::Active,
@@ -595,6 +1124,7 @@ impl WorkspaceManager {
     }
 
     pub async fn sync_with_upstream(&self, worktree_id: &str, mode: String) -> WorkspaceResult<String> {
+        self.require_repo_vault_unlocked(worktree_id)?;
         self.run_write(
             worktree_id,
             true,

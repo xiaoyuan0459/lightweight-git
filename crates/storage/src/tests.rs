@@ -285,6 +285,7 @@ fn account_profiles_and_repo_bindings_crud_and_cascade_cleanly() {
         path_scope: Some("acme/repo-a.git".into()),
         auth_kind: "fine_grained_pat".into(),
         stored_in_os_manager: true,
+        stored_in_vault: false,
         created_at: 100,
         updated_at: 100,
     };
@@ -297,6 +298,7 @@ fn account_profiles_and_repo_bindings_crud_and_cascade_cleanly() {
         path_scope: None,
         auth_kind: "fine_grained_pat".into(),
         stored_in_os_manager: false,
+        stored_in_vault: false,
         created_at: 101,
         updated_at: 200,
     };
@@ -332,14 +334,108 @@ fn app_settings_defaults_locale_for_legacy_json_and_persists_updates() {
     )
     .unwrap();
     assert_eq!(legacy.locale, "zh-CN");
+    assert_eq!(legacy.preferred_credential_store, "os_manager");
 
     let dir = TempDir::new().unwrap();
     let storage = Storage::open(&dir.path().join("settings.sqlite3")).unwrap();
     let mut cfg = AppSettings::default();
     assert_eq!(cfg.locale, "zh-CN");
+    assert_eq!(cfg.preferred_credential_store, "os_manager");
     cfg.locale = "en-US".into();
+    cfg.preferred_credential_store = "vault".into();
     storage.save_settings(&cfg).unwrap();
 
     let reloaded = storage.load_settings().unwrap();
     assert_eq!(reloaded.locale, "en-US");
+    assert_eq!(reloaded.preferred_credential_store, "vault");
+}
+
+#[test]
+fn exports_wal_snapshot_including_quotes_in_target_path() {
+    use super::{export_sqlite_snapshot, AccountProfileRecord, AppSettings};
+
+    let dir = TempDir::new().unwrap();
+    let src_path = dir.path().join("source.sqlite3");
+    let storage = Storage::open(&src_path).unwrap();
+
+    storage.upsert_repository("wt-1", "repo-1", "/tmp/repo-1", "repo-1", true).unwrap();
+    let settings = AppSettings {
+        locale: "en-US".into(),
+        theme: "light".into(),
+        ..Default::default()
+    };
+    storage.save_settings(&settings).unwrap();
+    storage
+        .upsert_account_profile(&AccountProfileRecord {
+            id: "acc-1".into(),
+            label: "Work".into(),
+            protocol: "https".into(),
+            host: "github.com".into(),
+            username: "alice".into(),
+            path_scope: Some("org/repo".into()),
+            auth_kind: "fine_grained_pat".into(),
+            stored_in_os_manager: true,
+            stored_in_vault: false,
+            created_at: 100,
+            updated_at: 200,
+        })
+        .unwrap();
+
+    let dst_path = dir.path().join("user's data").join("state.sqlite3");
+    export_sqlite_snapshot(&src_path, &dst_path).unwrap();
+
+    drop(storage);
+    let reopened = Storage::open(&dst_path).unwrap();
+    let repos = reopened.list_repositories().unwrap();
+    assert_eq!(repos.len(), 1);
+    assert_eq!(repos[0].worktree_id, "wt-1");
+
+    let loaded_settings = reopened.load_settings().unwrap();
+    assert_eq!(loaded_settings.locale, "en-US");
+    assert_eq!(loaded_settings.theme, "light");
+
+    let profiles = reopened.list_account_profiles().unwrap();
+    assert_eq!(profiles.len(), 1);
+    assert_eq!(profiles[0].username, "alice");
+}
+
+#[test]
+fn migrates_legacy_account_profiles_table_without_stored_in_vault_column() {
+    use super::AccountProfileRecord;
+
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("legacy-accounts.sqlite3");
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE account_profiles (id TEXT PRIMARY KEY, label TEXT NOT NULL, protocol TEXT NOT NULL DEFAULT 'https', host TEXT NOT NULL, username TEXT NOT NULL, path_scope TEXT, auth_kind TEXT NOT NULL DEFAULT 'fine_grained_pat', stored_in_os_manager INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+             INSERT INTO account_profiles (id, label, protocol, host, username, path_scope, auth_kind, stored_in_os_manager, created_at, updated_at)
+             VALUES ('acc-old', 'Old', 'https', 'github.com', 'alice', NULL, 'fine_grained_pat', 1, 10, 20);",
+        )
+        .unwrap();
+    }
+
+    let storage = Storage::open(&db_path).unwrap();
+    let old = storage.get_account_profile("acc-old").unwrap().unwrap();
+    assert!(!old.stored_in_vault);
+    assert!(old.stored_in_os_manager);
+
+    let vault_acc = AccountProfileRecord {
+        id: "acc-vault".into(),
+        label: "Vault".into(),
+        protocol: "http".into(),
+        host: "192.168.1.10:8080".into(),
+        username: "bob".into(),
+        path_scope: None,
+        auth_kind: "fine_grained_pat".into(),
+        stored_in_os_manager: false,
+        stored_in_vault: true,
+        created_at: 30,
+        updated_at: 30,
+    };
+    storage.upsert_account_profile(&vault_acc).unwrap();
+    assert!(storage.get_account_profile("acc-vault").unwrap().unwrap().stored_in_vault);
+
+    storage.clear_all_vault_flags().unwrap();
+    assert!(!storage.get_account_profile("acc-vault").unwrap().unwrap().stored_in_vault);
 }

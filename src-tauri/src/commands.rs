@@ -28,7 +28,8 @@ use workspace::manager::ReviewProvider;
 use workspace::{
     AccountProfileView, BlockHistoryParams, CreatePullRequestInput, CreatedPullRequest, DiagnosticsSnapshot, DiffChunk, FocusRepoResult,
     LogChunk, OperationPlanRequest, OperationPlanSummary, PlanProgressEvent, PullRequestListResult, RepoCredentialState, RepoOverviewItem,
-    SaveAccountProfileInput, SnapshotDetail, TaskPriority, WatchChangeResult, WorkspaceError, WorkspaceManager,
+    SaveAccountProfileInput, SnapshotDetail, TaskPriority, VaultImportResult, VaultStatus, WatchChangeResult, WorkspaceError,
+    WorkspaceManager,
 };
 
 #[cfg(windows)]
@@ -259,6 +260,8 @@ pub async fn set_git_credentials(
     save_profile: Option<bool>,
     profile_label: Option<String>,
     auth_kind: Option<String>,
+    storage_mode: Option<String>,
+    vault_password: Option<String>,
 ) -> CmdResult<()> {
     run_blocking(Arc::clone(&state.workspace), move |ws| {
         ws.set_git_credentials(
@@ -272,6 +275,8 @@ pub async fn set_git_credentials(
             save_profile.unwrap_or(false),
             profile_label.as_deref(),
             auth_kind.as_deref(),
+            storage_mode.as_deref(),
+            vault_password.as_deref(),
         )
     })
     .await
@@ -282,6 +287,16 @@ pub fn clear_git_credentials(state: State<'_, AppState>) -> CmdResult<()> {
     state.workspace.clear_git_credentials();
     Ok(())
 }
+
+blocking_cmd!(get_vault_status() -> VaultStatus => |ws| Ok::<_, WorkspaceError>(ws.get_vault_status()));
+blocking_cmd!(initialize_vault(master_password: String) -> VaultStatus => |ws| ws.initialize_vault(&master_password));
+blocking_cmd!(unlock_vault(master_password: String) -> VaultStatus => |ws| ws.unlock_vault(&master_password));
+blocking_cmd!(lock_vault() -> VaultStatus => |ws| ws.lock_vault());
+blocking_cmd!(change_vault_password(current_password: String, new_password: String) -> VaultStatus => |ws| ws.change_vault_password(&current_password, &new_password));
+blocking_cmd!(reset_vault() -> VaultStatus => |ws| ws.reset_vault());
+blocking_cmd!(validate_credential_vault_file(src_path: String) -> () => |ws| ws.validate_credential_vault_file(&PathBuf::from(src_path.trim())));
+blocking_cmd!(export_credential_vault(dest_path: String) -> String => |ws| ws.export_credential_vault(&PathBuf::from(dest_path.trim())));
+blocking_cmd!(import_credential_vault(src_path: String, import_password: Option<String>, local_password: Option<String>) -> VaultImportResult => |ws| ws.import_credential_vault(&PathBuf::from(src_path.trim()), import_password.as_deref(), local_password.as_deref()));
 
 blocking_cmd!(list_account_profiles() -> Vec<AccountProfileView> => |ws| ws.list_account_profiles());
 blocking_cmd!(save_account_profile(input: SaveAccountProfileInput) -> AccountProfileView => |ws| ws.save_account_profile(input));

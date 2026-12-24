@@ -114,6 +114,7 @@ impl Recorder {
                     | "get_diagnostics"
                     | "list_account_profiles"
                     | "get_repo_credential_state"
+                    | "get_vault_status"
                     | "list_commit_message_history"
             )
         {

@@ -1,3 +1,5 @@
+pub mod vault;
+
 use chrono::Utc;
 use git_core::commit::{CommitMode, RecoveryRecord, RecoveryStatus};
 use git_core::status::RepoStatus;
@@ -106,6 +108,9 @@ fn default_true() -> bool {
 fn default_locale() -> String {
     "zh-CN".into()
 }
+fn default_credential_store() -> String {
+    "os_manager".into()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -135,6 +140,8 @@ pub struct AppSettings {
     pub keybindings: BTreeMap<String, String>,
     #[serde(default = "default_locale")]
     pub locale: String,
+    #[serde(default = "default_credential_store")]
+    pub preferred_credential_store: String,
 }
 
 impl Default for AppSettings {
@@ -155,6 +162,7 @@ impl Default for AppSettings {
             external_diff_tool: String::new(),
             keybindings: BTreeMap::new(),
             locale: default_locale(),
+            preferred_credential_store: default_credential_store(),
         }
     }
 }
@@ -235,6 +243,8 @@ pub struct AccountProfileRecord {
     pub path_scope: Option<String>,
     pub auth_kind: String,
     pub stored_in_os_manager: bool,
+    #[serde(default)]
+    pub stored_in_vault: bool,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -314,6 +324,27 @@ fn ensure_default_changelist_tx(tx: &rusqlite::Transaction<'_>, wt: &str, now: i
 
 const REPO_COLS: &str =
     "worktree_id, repo_id, path, display_name, trusted, is_favorite, watch_live, last_checked_at, snapshot_json, updated_at";
+
+/// Exports a self-contained snapshot of `src` (including any WAL changes) to `dst`.
+pub fn export_sqlite_snapshot(src: &Path, dst: &Path) -> StorageResult<()> {
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    if dst.exists() {
+        std::fs::remove_file(dst)?;
+    }
+    let dst_str = dst.to_str().ok_or_else(|| {
+        StorageError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "target database path is not valid UTF-8",
+        ))
+    })?;
+    let conn = Connection::open(src)?;
+    conn.pragma_update(None, "busy_timeout", 5000i64)?;
+    conn.execute("VACUUM INTO ?1", params![dst_str])?;
+    drop(conn);
+    Ok(())
+}
 
 impl Storage {
     pub fn open(db_path: &Path) -> StorageResult<Self> {
@@ -769,7 +800,7 @@ impl Storage {
     pub fn list_account_profiles(&self) -> StorageResult<Vec<AccountProfileRecord>> {
         query_vec(
             &self.lock_conn(),
-            "SELECT id, label, protocol, host, username, path_scope, auth_kind, stored_in_os_manager, created_at, updated_at FROM account_profiles ORDER BY updated_at DESC, label ASC",
+            "SELECT id, label, protocol, host, username, path_scope, auth_kind, stored_in_os_manager, stored_in_vault, created_at, updated_at FROM account_profiles ORDER BY updated_at DESC, label ASC",
             [],
             |r| {
                 Ok(AccountProfileRecord {
@@ -781,8 +812,9 @@ impl Storage {
                     path_scope: r.get(5)?,
                     auth_kind: r.get(6)?,
                     stored_in_os_manager: r.get::<_, i64>(7)? != 0,
-                    created_at: r.get(8)?,
-                    updated_at: r.get(9)?,
+                    stored_in_vault: r.get::<_, i64>(8)? != 0,
+                    created_at: r.get(9)?,
+                    updated_at: r.get(10)?,
                 })
             },
         )
@@ -791,7 +823,7 @@ impl Storage {
     pub fn get_account_profile(&self, id: &str) -> StorageResult<Option<AccountProfileRecord>> {
         query_opt(
             &self.lock_conn(),
-            "SELECT id, label, protocol, host, username, path_scope, auth_kind, stored_in_os_manager, created_at, updated_at FROM account_profiles WHERE id = ?1",
+            "SELECT id, label, protocol, host, username, path_scope, auth_kind, stored_in_os_manager, stored_in_vault, created_at, updated_at FROM account_profiles WHERE id = ?1",
             params![id],
             |r| {
                 Ok(AccountProfileRecord {
@@ -803,8 +835,9 @@ impl Storage {
                     path_scope: r.get(5)?,
                     auth_kind: r.get(6)?,
                     stored_in_os_manager: r.get::<_, i64>(7)? != 0,
-                    created_at: r.get(8)?,
-                    updated_at: r.get(9)?,
+                    stored_in_vault: r.get::<_, i64>(8)? != 0,
+                    created_at: r.get(9)?,
+                    updated_at: r.get(10)?,
                 })
             },
         )
@@ -812,8 +845,8 @@ impl Storage {
 
     pub fn upsert_account_profile(&self, rec: &AccountProfileRecord) -> StorageResult<()> {
         self.exec_cached(
-            "INSERT INTO account_profiles (id, label, protocol, host, username, path_scope, auth_kind, stored_in_os_manager, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+            "INSERT INTO account_profiles (id, label, protocol, host, username, path_scope, auth_kind, stored_in_os_manager, stored_in_vault, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
              ON CONFLICT(id) DO UPDATE SET
                label = excluded.label,
                protocol = excluded.protocol,
@@ -822,6 +855,7 @@ impl Storage {
                path_scope = excluded.path_scope,
                auth_kind = excluded.auth_kind,
                stored_in_os_manager = excluded.stored_in_os_manager,
+               stored_in_vault = excluded.stored_in_vault,
                updated_at = excluded.updated_at",
             params![
                 rec.id,
@@ -832,9 +866,17 @@ impl Storage {
                 rec.path_scope,
                 rec.auth_kind,
                 i64::from(rec.stored_in_os_manager),
+                i64::from(rec.stored_in_vault),
                 rec.created_at,
                 rec.updated_at,
             ],
+        )
+    }
+
+    pub fn clear_all_vault_flags(&self) -> StorageResult<()> {
+        self.exec_cached(
+            "UPDATE account_profiles SET stored_in_vault = 0, updated_at = ?1 WHERE stored_in_vault != 0",
+            params![Utc::now().timestamp()],
         )
     }
 
@@ -929,7 +971,7 @@ fn migrate(conn: &Connection) -> StorageResult<()> {
          CREATE TABLE IF NOT EXISTS shelves (id TEXT PRIMARY KEY, worktree_id TEXT NOT NULL, name TEXT NOT NULL, patch_text TEXT NOT NULL, untracked_json TEXT NOT NULL, file_paths_json TEXT NOT NULL, created_at INTEGER NOT NULL);
          CREATE TABLE IF NOT EXISTS changelists (id TEXT PRIMARY KEY, worktree_id TEXT NOT NULL, name TEXT NOT NULL, is_default INTEGER NOT NULL DEFAULT 0, files_json TEXT NOT NULL, updated_at INTEGER NOT NULL);
          CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value_json TEXT NOT NULL);
-         CREATE TABLE IF NOT EXISTS account_profiles (id TEXT PRIMARY KEY, label TEXT NOT NULL, protocol TEXT NOT NULL DEFAULT 'https', host TEXT NOT NULL, username TEXT NOT NULL, path_scope TEXT, auth_kind TEXT NOT NULL DEFAULT 'fine_grained_pat', stored_in_os_manager INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS account_profiles (id TEXT PRIMARY KEY, label TEXT NOT NULL, protocol TEXT NOT NULL DEFAULT 'https', host TEXT NOT NULL, username TEXT NOT NULL, path_scope TEXT, auth_kind TEXT NOT NULL DEFAULT 'fine_grained_pat', stored_in_os_manager INTEGER NOT NULL DEFAULT 0, stored_in_vault INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
          CREATE TABLE IF NOT EXISTS repo_account_bindings (worktree_id TEXT PRIMARY KEY, account_id TEXT NOT NULL, updated_at INTEGER NOT NULL, FOREIGN KEY (worktree_id) REFERENCES repositories(worktree_id) ON DELETE CASCADE ON UPDATE CASCADE, FOREIGN KEY (account_id) REFERENCES account_profiles(id) ON DELETE CASCADE);
          CREATE INDEX IF NOT EXISTS idx_recovery_wt_status ON recovery_records(worktree_id, status);
          CREATE INDEX IF NOT EXISTS idx_oplogs_wt_id ON operation_logs(worktree_id, id DESC);
@@ -942,6 +984,15 @@ fn migrate(conn: &Connection) -> StorageResult<()> {
         .any(|col| col == "index_patch");
     if !has_index_patch {
         conn.execute("ALTER TABLE shelves ADD COLUMN index_patch TEXT", [])?;
+    }
+    let has_stored_in_vault = query_vec(conn, "PRAGMA table_info(account_profiles)", [], |r| r.get::<_, String>(1))?
+        .iter()
+        .any(|col| col == "stored_in_vault");
+    if !has_stored_in_vault {
+        conn.execute(
+            "ALTER TABLE account_profiles ADD COLUMN stored_in_vault INTEGER NOT NULL DEFAULT 0",
+            [],
+        )?;
     }
     Ok(())
 }

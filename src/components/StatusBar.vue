@@ -2,9 +2,10 @@
 import { computed, ref } from "vue";
 import { DropdownMenuItem, DropdownMenuSeparator } from "reka-ui";
 import { api } from "../api/tauri";
+import { promptForVaultUnlock } from "../api/vaultPrompt";
 import {
-  accountsState, activeRepoItem, effectiveCommitMode, loadAccountProfiles, openAccountsSettings,
-  state, switchCommitMode, switchRepoAccount, testRepoRemoteAuth, t,
+  accountsState, activeRepoItem, effectiveCommitMode, loadAccountProfiles, loadRepoCredentialState, loadVaultStatus, lockVault,
+  openAccountsSettings, state, switchCommitMode, switchRepoAccount, testRepoRemoteAuth, t,
 } from "../stores/appStore";
 import Icons from "./Icons.vue";
 import { formatOngoingOpShort, normalizeOngoingOp } from "../utils/gitStates";
@@ -32,8 +33,26 @@ const accountDotClass = computed(() => {
 
 function onAccountMenuToggle(open: boolean) {
   accountMenuOpen.value = open;
-  if (open && state.tauriAvailable && !accountsState.profilesLoaded) {
-    void loadAccountProfiles();
+  if (open && state.tauriAvailable) {
+    void loadVaultStatus();
+    if (!accountsState.profilesLoaded) {
+      void loadAccountProfiles();
+    }
+  }
+}
+
+async function onUnlockVaultFromMenu() {
+  try {
+    await promptForVaultUnlock();
+    if (state.tauriAvailable) {
+      await Promise.all([
+        loadVaultStatus(),
+        loadAccountProfiles(),
+        state.activeWorktreeId ? loadRepoCredentialState(state.activeWorktreeId) : Promise.resolve(null),
+      ]);
+    }
+  } catch {
+    // user cancelled unlock prompt
   }
 }
 
@@ -157,6 +176,20 @@ async function copyRepoPath() {
           @select="testRepoRemoteAuth(state.activeWorktreeId!)"
         >
           <span>{{ accountsState.testingAuth ? t("statusbar.testingAuth") : t("statusbar.testAuth") }}</span>
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          v-if="accountsState.vaultStatus?.initialized && !accountsState.vaultStatus.unlocked"
+          class="ui-menu-item"
+          @select="onUnlockVaultFromMenu()"
+        >
+          <span>{{ t("statusbar.unlockVault") }}</span>
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          v-else-if="accountsState.vaultStatus?.initialized && accountsState.vaultStatus.unlocked"
+          class="ui-menu-item"
+          @select="lockVault()"
+        >
+          <span>{{ t("statusbar.lockVault") }}</span>
         </DropdownMenuItem>
         <DropdownMenuItem class="ui-menu-item" @select="openAccountsSettings()">
           <span>{{ t("statusbar.manageAccounts") }}</span>

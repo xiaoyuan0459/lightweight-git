@@ -7,7 +7,7 @@ import {
 } from "../utils/workspaceState";
 import { applyTheme, isStaleError, setError, state } from "./state";
 import { normalizeLocale, setLocale } from "../i18n/index";
-import { accountsState, loadAccountProfiles, loadRepoCredentialState } from "./accounts";
+import { accountsState, loadAccountProfiles, loadRepoCredentialState, loadVaultStatus } from "./accounts";
 import { openConflictTab } from "./tabs";
 
 let focusSeq = 0, logSeq = 0, detailSeq = 0, compareSeq = 0, statusSeq = 0, identitySeq = 0, authorsSeq = 0;
@@ -55,6 +55,7 @@ export async function initializeWorkspace() {
     });
     applyTheme(state.settings.theme);
     setLocale(normalizedLocale);
+    void loadVaultStatus();
     unlistenStale?.();
     unlistenStale = await api.onRepoSummaryStale(({ worktreeId }) => {
       if (worktreeId === state.activeWorktreeId) state.staleActiveSummary = true;

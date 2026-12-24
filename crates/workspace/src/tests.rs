@@ -793,6 +793,8 @@ async fn multi_account_credential_isolation_switch_and_use_http_path_work() {
             auth_kind: Some("fine_grained_pat".into()),
             secret: Some("github_pat_alice_secret".into()),
             remember_in_os_manager: Some(false),
+            storage_mode: None,
+            vault_password: None,
             bind_worktree_id: Some(rec_a.worktree_id.clone()),
         })
         .unwrap();
@@ -809,6 +811,8 @@ async fn multi_account_credential_isolation_switch_and_use_http_path_work() {
             auth_kind: Some("fine_grained_pat".into()),
             secret: None,
             remember_in_os_manager: Some(false),
+            storage_mode: None,
+            vault_password: None,
             bind_worktree_id: Some(rec_b.worktree_id.clone()),
         })
         .unwrap();
@@ -860,6 +864,342 @@ async fn multi_account_credential_isolation_switch_and_use_http_path_work() {
     let after_del = mgr.get_repo_credential_state(&rec_a.worktree_id).unwrap();
     assert_eq!(after_del.bound_account_id, None);
     assert!(!after_del.has_active_session_credential);
+}
+
+#[tokio::test]
+async fn vault_isolates_same_ip_port_projects_locks_and_transfers_across_devices() {
+    use crate::{OperationPlanRequest, SaveAccountProfileInput};
+
+    let temp = TempDir::new().unwrap();
+    let cfg = temp.path().join("empty.gitconfig");
+    fs::write(&cfg, "").unwrap();
+    let runner = test_runner(&cfg);
+
+    let r_a = temp.path().join("repo-ip-a");
+    let r_b = temp.path().join("repo-ip-b");
+    create_sample_repo(&runner, &r_a, "a");
+    create_sample_repo(&runner, &r_b, "b");
+    runner
+        .run_write(
+            Some(&r_a),
+            &["remote", "add", "origin", "http://192.168.1.10:8080/team/proj-a.git"],
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    runner
+        .run_write(
+            Some(&r_b),
+            &["remote", "add", "origin", "http://192.168.1.10:8080/team/proj-b.git"],
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+
+    let storage = Storage::open(&temp.path().join("dev1").join("state.sqlite3")).unwrap();
+    let mgr = WorkspaceManager::new(storage, runner.clone(), Arc::new(|_, _| {})).unwrap();
+    let rec_a = mgr.add_repository(&r_a, true).unwrap();
+    let rec_b = mgr.add_repository(&r_b, true).unwrap();
+
+    assert!(!mgr.get_vault_status().initialized);
+
+    // Save two accounts on the exact same IP:port using vault_password to initialize on first save.
+    let acc_a = mgr
+        .save_account_profile(SaveAccountProfileInput {
+            id: None,
+            label: "IP Account A".into(),
+            protocol: Some("http".into()),
+            host: "192.168.1.10:8080".into(),
+            username: "user-a".into(),
+            path_scope: None,
+            auth_kind: Some("fine_grained_pat".into()),
+            secret: Some("tok-a-1".into()),
+            remember_in_os_manager: None,
+            storage_mode: Some("vault".into()),
+            vault_password: Some("vault-pw-1".into()),
+            bind_worktree_id: Some(rec_a.worktree_id.clone()),
+        })
+        .unwrap();
+    assert!(acc_a.stored_in_vault);
+    assert!(!acc_a.stored_in_os_manager);
+    assert!(acc_a.has_session_secret);
+
+    let acc_b = mgr
+        .save_account_profile(SaveAccountProfileInput {
+            id: None,
+            label: "IP Account B".into(),
+            protocol: Some("http".into()),
+            host: "192.168.1.10:8080".into(),
+            username: "user-b".into(),
+            path_scope: None,
+            auth_kind: Some("fine_grained_pat".into()),
+            secret: Some("tok-b-1".into()),
+            remember_in_os_manager: None,
+            storage_mode: Some("vault".into()),
+            vault_password: None,
+            bind_worktree_id: Some(rec_b.worktree_id.clone()),
+        })
+        .unwrap();
+    assert!(acc_b.stored_in_vault);
+
+    // Editing Account B never alters Account A or Repo A's credential.
+    mgr.save_account_profile(SaveAccountProfileInput {
+        id: Some(acc_b.id.clone()),
+        label: "IP Account B Updated".into(),
+        protocol: Some("http".into()),
+        host: "192.168.1.10:8080".into(),
+        username: "user-b2".into(),
+        path_scope: None,
+        auth_kind: Some("fine_grained_pat".into()),
+        secret: Some("tok-b-2".into()),
+        remember_in_os_manager: None,
+        storage_mode: Some("vault".into()),
+        vault_password: None,
+        bind_worktree_id: None,
+    })
+    .unwrap();
+
+    let st_a = mgr.get_repo_credential_state(&rec_a.worktree_id).unwrap();
+    let st_b = mgr.get_repo_credential_state(&rec_b.worktree_id).unwrap();
+    assert_eq!(st_a.config.host, "192.168.1.10:8080");
+    assert_eq!(st_a.active_session_username.as_deref(), Some("user-a"));
+    assert_eq!(st_b.active_session_username.as_deref(), Some("user-b2"));
+    assert!(st_a.bound_account_in_vault);
+
+    // Locking clears session credentials and blocks remote ops & vault deletions with VAULT_LOCKED,
+    // while local focus_repo & read_status continue working.
+    let locked_st = mgr.lock_vault().unwrap();
+    assert!(locked_st.initialized);
+    assert!(!locked_st.unlocked);
+    assert!(mgr.focus_repo(&rec_a.worktree_id).is_ok());
+    assert!(mgr.read_status(&rec_a.worktree_id, mgr.current_view_gen(), false).await.is_ok());
+
+    let fetch_err = mgr.fetch_single_repo(&rec_a.worktree_id, None).await.unwrap_err();
+    assert_eq!(fetch_err.code(), "VAULT_LOCKED");
+    let plan_err = mgr
+        .plan_operation(OperationPlanRequest::Push {
+            worktree_id: rec_a.worktree_id.clone(),
+            remote: "origin".into(),
+            local_branch: "main".into(),
+            set_upstream: false,
+            force_with_lease: false,
+            no_verify: false,
+            expected_remote_oid: None,
+            target_commit_oid: None,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(plan_err.code(), "VAULT_LOCKED");
+    assert_eq!(mgr.delete_account_profile(&acc_b.id, false).unwrap_err().code(), "VAULT_LOCKED");
+
+    // Password change rotates password and restores access.
+    assert_eq!(
+        mgr.change_vault_password("wrong", "vault-pw-2").unwrap_err().code(),
+        "VAULT_INVALID_PASSWORD"
+    );
+    let rotated = mgr.change_vault_password("vault-pw-1", "vault-pw-2").unwrap();
+    assert!(rotated.unlocked);
+    assert_eq!(
+        mgr.get_repo_credential_state(&rec_a.worktree_id)
+            .unwrap()
+            .active_session_username
+            .as_deref(),
+        Some("user-a")
+    );
+
+    // Deleting Account B leaves Account A untouched.
+    mgr.delete_account_profile(&acc_b.id, false).unwrap();
+    assert_eq!(mgr.list_account_profiles().unwrap().len(), 1);
+    assert_eq!(
+        mgr.get_repo_credential_state(&rec_a.worktree_id)
+            .unwrap()
+            .active_session_username
+            .as_deref(),
+        Some("user-a")
+    );
+
+    // Export from Device 1 and import locked onto fresh Device 2.
+    let export_path = temp.path().join("exported.lgvault");
+    mgr.export_credential_vault(&export_path).unwrap();
+
+    let runner2 = test_runner(&cfg);
+    let storage2 = Storage::open(&temp.path().join("dev2").join("state.sqlite3")).unwrap();
+    let mgr2 = WorkspaceManager::new(storage2, runner2, Arc::new(|_, _| {})).unwrap();
+    let rec2_a = mgr2.add_repository(&r_a, true).unwrap();
+
+    let imp = mgr2.import_credential_vault(&export_path, None, None).unwrap();
+    assert!(imp.locked);
+    assert!(mgr2.list_account_profiles().unwrap().is_empty());
+
+    assert_eq!(mgr2.unlock_vault("wrong-pw").unwrap_err().code(), "VAULT_INVALID_PASSWORD");
+    let unlocked2 = mgr2.unlock_vault("vault-pw-2").unwrap();
+    assert!(unlocked2.unlocked);
+    assert_eq!(unlocked2.entry_count, Some(1));
+
+    let profiles2 = mgr2.list_account_profiles().unwrap();
+    assert_eq!(profiles2.len(), 1);
+    assert_eq!(profiles2[0].username, "user-a");
+    assert!(profiles2[0].stored_in_vault);
+    assert!(profiles2[0].has_session_secret);
+
+    mgr2.switch_repo_account(&rec2_a.worktree_id, Some(&profiles2[0].id)).unwrap();
+    assert_eq!(
+        mgr2.get_repo_credential_state(&rec2_a.worktree_id)
+            .unwrap()
+            .active_session_username
+            .as_deref(),
+        Some("user-a")
+    );
+
+    // Merge import into a vault with a different local password.
+    let runner3 = test_runner(&cfg);
+    let storage3 = Storage::open(&temp.path().join("dev3").join("state.sqlite3")).unwrap();
+    let mgr3 = WorkspaceManager::new(storage3, runner3, Arc::new(|_, _| {})).unwrap();
+    mgr3.initialize_vault("device3-pw").unwrap();
+    mgr3.save_account_profile(SaveAccountProfileInput {
+        id: None,
+        label: "Device 3 Own".into(),
+        protocol: Some("https".into()),
+        host: "github.com".into(),
+        username: "dev3-user".into(),
+        path_scope: None,
+        auth_kind: Some("fine_grained_pat".into()),
+        secret: Some("tok-dev3".into()),
+        remember_in_os_manager: None,
+        storage_mode: Some("vault".into()),
+        vault_password: None,
+        bind_worktree_id: None,
+    })
+    .unwrap();
+    mgr3.lock_vault().unwrap();
+
+    let merged = mgr3
+        .import_credential_vault(&export_path, Some("vault-pw-2"), Some("device3-pw"))
+        .unwrap();
+    assert!(!merged.locked);
+    assert_eq!(merged.imported_count, Some(1));
+    assert_eq!(mgr3.list_account_profiles().unwrap().len(), 2);
+
+    // Reset clears vault and flags while preserving profile metadata.
+    let reset_st = mgr3.reset_vault().unwrap();
+    assert!(!reset_st.initialized);
+    assert!(!reset_st.unlocked);
+    let after_reset = mgr3.list_account_profiles().unwrap();
+    assert_eq!(after_reset.len(), 2);
+    assert!(after_reset.iter().all(|p| !p.stored_in_vault && !p.has_session_secret));
+}
+
+#[tokio::test]
+async fn vault_mode_transitions_and_fallback_cleanup_preserve_integrity() {
+    use crate::SaveAccountProfileInput;
+
+    let temp = TempDir::new().unwrap();
+    let cfg = temp.path().join("empty.gitconfig");
+    fs::write(&cfg, "").unwrap();
+    let runner = test_runner(&cfg);
+
+    let storage = Storage::open(&temp.path().join("state.sqlite3")).unwrap();
+    let mgr = WorkspaceManager::new(storage, runner.clone(), Arc::new(|_, _| {})).unwrap();
+
+    // Save a vault credential without a worktree (clone fallback flow).
+    mgr.set_git_credentials(
+        "192.168.1.50:8080",
+        "http",
+        "clone-user",
+        "vault-secret-1",
+        false,
+        None,
+        None,
+        true,
+        Some("Clone Account"),
+        Some("fine_grained_pat"),
+        Some("vault"),
+        Some("master-pw-1"),
+    )
+    .unwrap();
+    assert!(runner.stored_credential().is_some());
+
+    // Locking vault must clear fallback credentials too.
+    mgr.lock_vault().unwrap();
+    assert!(runner.stored_credential().is_none());
+
+    // Re-unlock restores the account credential; setting clone fallback again and resetting clears it.
+    mgr.unlock_vault("master-pw-1").unwrap();
+    let profiles = mgr.list_account_profiles().unwrap();
+    assert_eq!(profiles.len(), 1);
+    let profile = profiles[0].clone();
+    assert!(profile.stored_in_vault);
+
+    // Migrating a vault account to session with an invalid secret must fail WITHOUT deleting the vault entry.
+    let bad_res = mgr.save_account_profile(SaveAccountProfileInput {
+        id: Some(profile.id.clone()),
+        label: profile.label.clone(),
+        protocol: Some(profile.protocol.clone()),
+        host: profile.host.clone(),
+        username: profile.username.clone(),
+        path_scope: profile.path_scope.clone(),
+        auth_kind: Some(profile.auth_kind.clone()),
+        secret: Some("bad\nsecret".into()),
+        remember_in_os_manager: None,
+        storage_mode: Some("session".into()),
+        vault_password: None,
+        bind_worktree_id: None,
+    });
+    assert!(bad_res.is_err());
+    let still_in_vault = mgr.list_account_profiles().unwrap();
+    assert!(still_in_vault[0].stored_in_vault);
+    mgr.lock_vault().unwrap();
+    mgr.unlock_vault("master-pw-1").unwrap();
+    assert_eq!(runner.account_credential(&profile.id).unwrap().password, "vault-secret-1");
+
+    // Updating the same account via set_git_credentials in "session" mode removes it from the vault,
+    // so subsequent lock/unlock does not resurrect the old vault secret.
+    mgr.set_git_credentials(
+        "192.168.1.50:8080",
+        "http",
+        "clone-user",
+        "session-secret-2",
+        false,
+        None,
+        None,
+        true,
+        Some("Clone Account"),
+        Some("fine_grained_pat"),
+        Some("session"),
+        None,
+    )
+    .unwrap();
+    let after_session = mgr.list_account_profiles().unwrap();
+    assert!(!after_session[0].stored_in_vault);
+    assert!(runner.stored_credential().is_some());
+
+    mgr.lock_vault().unwrap();
+    mgr.unlock_vault("master-pw-1").unwrap();
+    assert_eq!(mgr.get_vault_status().entry_count, Some(0));
+    assert!(!mgr.list_account_profiles().unwrap()[0].stored_in_vault);
+    assert_eq!(runner.account_credential(&profile.id).unwrap().password, "session-secret-2");
+
+    // Save back to vault as fallback and verify reset_vault clears fallback as well.
+    mgr.set_git_credentials(
+        "192.168.1.50:8080",
+        "http",
+        "clone-user",
+        "vault-secret-3",
+        false,
+        None,
+        None,
+        true,
+        Some("Clone Account"),
+        Some("fine_grained_pat"),
+        Some("vault"),
+        None,
+    )
+    .unwrap();
+    assert!(runner.stored_credential().is_some());
+    mgr.reset_vault().unwrap();
+    assert!(runner.stored_credential().is_none());
 }
 
 #[tokio::test]

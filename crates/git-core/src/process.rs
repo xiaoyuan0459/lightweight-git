@@ -92,7 +92,7 @@ impl GitOutput {
     }
 }
 
-const CREDENTIAL_HELPER: &str = r#"!f() { proto=""; host=""; path=""; while IFS= read -r line; do case "$line" in protocol=*) proto="${line#protocol=}";; host=*) host="${line#host=}";; path=*) path="${line#path=}";; "") break;; esac; done; path="${path#/}"; path="${path%.git}"; want="${LIGHTWEIGHT_GIT_CRED_PATH#/}"; want="${want%.git}"; if [ "$host" = "$LIGHTWEIGHT_GIT_CRED_HOST" ] && { [ -z "$LIGHTWEIGHT_GIT_CRED_PROTOCOL" ] || [ "$proto" = "$LIGHTWEIGHT_GIT_CRED_PROTOCOL" ]; } && { [ -z "$want" ] || [ "$path" = "$want" ]; }; then printf 'username=%s\npassword=%s\n' "$LIGHTWEIGHT_GIT_CRED_USERNAME" "$LIGHTWEIGHT_GIT_CRED_PASSWORD"; fi; }; f"#;
+const CREDENTIAL_HELPER: &str = r#"!f() { proto=""; host=""; path=""; while IFS= read -r line; do case "$line" in protocol=*) proto="${line#protocol=}";; host=*) host="${line#host=}";; path=*) path="${line#path=}";; "") break;; esac; done; host="$(printf '%s' "$host" | tr 'A-Z' 'a-z')"; case "$proto:$host" in http:*:80) host="${host%:80}";; https:*:443) host="${host%:443}";; ssh:*:22) host="${host%:22}";; esac; path="${path#/}"; path="${path%.git}"; want="${LIGHTWEIGHT_GIT_CRED_PATH#/}"; want="${want%.git}"; if [ "$host" = "$LIGHTWEIGHT_GIT_CRED_HOST" ] && { [ -z "$LIGHTWEIGHT_GIT_CRED_PROTOCOL" ] || [ "$proto" = "$LIGHTWEIGHT_GIT_CRED_PROTOCOL" ]; } && { [ -z "$want" ] || [ "$path" = "$want" ]; }; then printf 'username=%s\npassword=%s\n' "$LIGHTWEIGHT_GIT_CRED_USERNAME" "$LIGHTWEIGHT_GIT_CRED_PASSWORD"; fi; }; f"#;
 
 pub fn validate_credential_field(val: &str, label: &str) -> GitResult<()> {
     if val.contains('\n') || val.contains('\r') || val.contains('\0') {
@@ -107,6 +107,71 @@ pub fn normalize_cred_path(raw: Option<&str>) -> Option<String> {
     raw.map(|s| s.trim().trim_matches('/'))
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned)
+}
+
+/// Normalizes a URL authority (`[user@]host[:port]`), preserving non-default ports.
+pub fn normalize_authority_host(protocol: &str, authority: &str) -> Option<String> {
+    let host_port = authority.rsplit('@').next().unwrap_or(authority).trim();
+    if host_port.is_empty() || host_port.chars().any(char::is_whitespace) || host_port.contains('/') {
+        return None;
+    }
+    let (raw_host, port_opt) = if host_port.starts_with('[') {
+        let close = host_port.find(']')?;
+        let inner = &host_port[1..close];
+        if inner.is_empty() || inner.contains('[') {
+            return None;
+        }
+        let bracketed = &host_port[..=close];
+        let rest = &host_port[close + 1..];
+        let port = if rest.is_empty() {
+            None
+        } else {
+            let p_str = rest.strip_prefix(':')?;
+            if p_str.is_empty() {
+                None
+            } else if p_str.bytes().all(|b| b.is_ascii_digit()) {
+                let p = p_str.parse::<u16>().ok()?;
+                if p == 0 {
+                    return None;
+                }
+                Some(p)
+            } else {
+                return None;
+            }
+        };
+        (bracketed, port)
+    } else if let Some((h, p_str)) = host_port.rsplit_once(':') {
+        if h.contains(':') {
+            (host_port, None)
+        } else if p_str.is_empty() {
+            (h, None)
+        } else if p_str.bytes().all(|b| b.is_ascii_digit()) {
+            let p = p_str.parse::<u16>().ok()?;
+            if p == 0 {
+                return None;
+            }
+            (h, Some(p))
+        } else {
+            return None;
+        }
+    } else {
+        (host_port, None)
+    };
+
+    let clean_host = raw_host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if clean_host.is_empty() {
+        return None;
+    }
+    let default_port = match protocol.trim().to_ascii_lowercase().as_str() {
+        "http" => Some(80),
+        "https" => Some(443),
+        "ssh" => Some(22),
+        _ => None,
+    };
+    match port_opt {
+        Some(p) if Some(p) != default_port => Some(format!("{clean_host}:{p}")),
+        _ => Some(clean_host),
+    }
 }
 
 #[derive(Clone)]
@@ -231,9 +296,30 @@ impl GitRunner {
     pub fn clear_account_credential(&self, account_id: &str) {
         let mut guard = self.credentials.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(removed) = guard.by_account.remove(account_id) {
-            guard.by_repo.retain(|_, c| {
-                !(c.protocol == removed.protocol && c.host == removed.host && c.username == removed.username && c.path == removed.path)
-            });
+            let matches = |c: &StoredCredential| {
+                c.protocol.eq_ignore_ascii_case(&removed.protocol)
+                    && c.host.eq_ignore_ascii_case(&removed.host)
+                    && c.username == removed.username
+                    && (removed.path.is_none() || c.path == removed.path)
+            };
+            guard.by_repo.retain(|_, c| !matches(c));
+            if guard.fallback.as_ref().is_some_and(matches) {
+                guard.fallback = None;
+            }
+        }
+    }
+
+    pub fn clear_credentials_matching(&self, protocol: &str, host: &str, username: &str, path: Option<&str>) {
+        let mut guard = self.credentials.lock().unwrap_or_else(|e| e.into_inner());
+        let matches = |c: &StoredCredential| {
+            c.protocol.eq_ignore_ascii_case(protocol)
+                && c.host.eq_ignore_ascii_case(host)
+                && c.username == username
+                && (path.is_none() || c.path.as_deref() == path)
+        };
+        guard.by_repo.retain(|_, c| !matches(c));
+        if guard.fallback.as_ref().is_some_and(matches) {
+            guard.fallback = None;
         }
     }
 
@@ -403,6 +489,11 @@ impl GitRunner {
         }
         if parsed_user.is_empty() || parsed_pass.is_empty() {
             return Ok(None);
+        }
+        if let Some(expected_user) = username.map(str::trim).filter(|u| !u.is_empty()) {
+            if parsed_user != expected_user {
+                return Ok(None);
+            }
         }
         Ok(Some(StoredCredential {
             protocol: parsed_proto,
@@ -733,6 +824,7 @@ pub fn is_network_git_command(args: &[&str]) -> bool {
         "fetch" | "push" | "pull" | "clone" | "ls-remote" => true,
         "lfs" => matches!(args.get(i + 1).copied(), Some("pull" | "fetch" | "push")),
         "remote" => matches!(args.get(i + 1).copied(), Some("update")),
+        "submodule" => matches!(args.get(i + 1).copied(), Some("update" | "sync" | "add")),
         _ => false,
     }
 }
@@ -799,22 +891,26 @@ fn extract_remote_target(text: &str) -> (String, String, Option<String>) {
         if let Some(idx) = lower.find(scheme) {
             let rest = &text[idx + scheme.len()..];
             let full_token = rest
-                .split(|c: char| matches!(c, '\'' | '"' | ')' | '>' | ']') || c.is_whitespace())
+                .split(|c: char| matches!(c, '\'' | '"' | ')' | '>') || c.is_whitespace())
                 .next()
                 .unwrap_or("");
-            let (authority, raw_path) = full_token
-                .split_once('/')
-                .map_or((full_token, None), |(a, p)| (a, normalize_cred_path(Some(p))));
-            let host_port = authority.rsplit('@').next().unwrap_or(authority);
-            let host = host_port
-                .split(':')
-                .next()
-                .unwrap_or(host_port)
-                .trim()
-                .trim_end_matches('.')
-                .to_ascii_lowercase();
-            if !host.is_empty() {
-                return (scheme.trim_end_matches("://").to_string(), host, raw_path);
+            let (authority, raw_path) = full_token.split_once('/').map_or((full_token, None), |(a, p)| {
+                (a, normalize_cred_path(Some(p.trim_end_matches([']', ':']))))
+            });
+            let clean_auth_colon = authority.trim_end_matches(':');
+            let clean_auth = if !clean_auth_colon.starts_with('[')
+                || clean_auth_colon
+                    .find(']')
+                    .is_some_and(|c| c + 1 < clean_auth_colon.len() && clean_auth_colon.ends_with(']'))
+            {
+                clean_auth_colon.trim_end_matches(']')
+            } else {
+                clean_auth_colon
+            }
+            .trim_end_matches(':');
+            let proto = scheme.trim_end_matches("://");
+            if let Some(host) = normalize_authority_host(proto, clean_auth) {
+                return (proto.to_string(), host, raw_path);
             }
         }
     }
@@ -1129,8 +1225,76 @@ mod tests {
         assert!(is_network_git_command(&["lfs", "pull"]));
         assert!(!is_network_git_command(&["lfs", "version"]));
         assert!(!is_network_git_command(&["stash", "push"]));
+        assert!(is_network_git_command(&["submodule", "update", "--init"]));
+        assert!(!is_network_git_command(&["submodule", "status"]));
 
         assert!(validate_credential_field("ok-user", "user").is_ok());
         assert!(validate_credential_field("bad\npassword=x", "user").is_err());
+
+        assert_eq!(
+            normalize_authority_host("http", "192.168.1.10:8080").as_deref(),
+            Some("192.168.1.10:8080")
+        );
+        assert_eq!(normalize_authority_host("http", "192.168.1.10:80").as_deref(), Some("192.168.1.10"));
+        assert_eq!(
+            normalize_authority_host("https", "alice@GitHub.COM:443").as_deref(),
+            Some("github.com")
+        );
+        assert_eq!(normalize_authority_host("https", "[]"), None);
+        assert_eq!(normalize_authority_host("http", "[]:8080"), None);
+        assert_eq!(normalize_authority_host("https", "[[::1]]"), None);
+        assert_eq!(normalize_authority_host("http", "192.168.1.10:0"), None);
+        assert_eq!(normalize_authority_host("https", "github.com:0"), None);
+        assert_eq!(normalize_authority_host("http", "[::1]:8080").as_deref(), Some("[::1]:8080"));
+        let (proto, host, path) = extract_remote_target("fatal: Authentication failed for 'http://192.168.1.10:8080/team/proj.git/'");
+        assert_eq!(proto, "http");
+        assert_eq!(host, "192.168.1.10:8080");
+        assert_eq!(path.as_deref(), Some("team/proj.git"));
+
+        let (p1, h1, path1) = extract_remote_target("fatal: unable to access [https://github.com/org/repo.git]: 401");
+        assert_eq!(
+            (p1.as_str(), h1.as_str(), path1.as_deref()),
+            ("https", "github.com", Some("org/repo.git"))
+        );
+        let (p2, h2, path2) = extract_remote_target("fatal: unable to access [https://github.com]");
+        assert_eq!((p2.as_str(), h2.as_str(), path2.as_deref()), ("https", "github.com", None));
+        let (p3, h3, path3) = extract_remote_target("fatal: Authentication failed for 'http://[::1]:8080/team/app.git'");
+        assert_eq!(
+            (p3.as_str(), h3.as_str(), path3.as_deref()),
+            ("http", "[::1]:8080", Some("team/app.git"))
+        );
+
+        let host_cred = StoredCredential {
+            protocol: "https".into(),
+            host: "github.com".into(),
+            path: None,
+            username: "carol".into(),
+            password: "secret".into(),
+        };
+        runner.set_account_credential("acc-carol", host_cred.clone());
+        runner.set_credential(host_cred);
+        runner.set_repo_credential(
+            Path::new("/tmp/repo-carol"),
+            StoredCredential {
+                protocol: "https".into(),
+                host: "github.com".into(),
+                path: Some("org/carol.git".into()),
+                username: "carol".into(),
+                password: "secret".into(),
+            },
+        );
+        runner.clear_account_credential("acc-carol");
+        assert!(runner.stored_credential().is_none());
+        assert!(runner.repo_credential(Path::new("/tmp/repo-carol")).is_none());
+
+        runner.set_credential(StoredCredential {
+            protocol: "https".into(),
+            host: "github.com".into(),
+            path: Some("org/dave.git".into()),
+            username: "dave".into(),
+            password: "secret".into(),
+        });
+        runner.clear_credentials_matching("https", "github.com", "dave", None);
+        assert!(runner.stored_credential().is_none());
     }
 }

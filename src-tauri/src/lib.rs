@@ -1,10 +1,10 @@
 mod commands;
+mod data_dir;
 mod feedback;
 
 use commands::AppState;
 use git_core::GitRunner;
 use serde::Serialize;
-use std::path::PathBuf;
 use std::sync::Arc;
 use storage::Storage;
 use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
@@ -21,12 +21,14 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            let env_data_dir = std::env::var_os("LIGHTWEIGHT_GIT_DATA_DIR").map(PathBuf::from);
-            let data_dir = match env_data_dir.clone() {
-                Some(dir) => dir,
-                None => app.path().app_data_dir()?,
-            };
-            std::fs::create_dir_all(&data_dir)?;
+            let resolved_data_dir = data_dir::resolve_app_data_dir(
+                std::env::var_os("LIGHTWEIGHT_GIT_DATA_DIR").as_deref(),
+                std::env::current_exe().ok().as_deref(),
+                &app.path().app_data_dir()?,
+                app.path().app_local_data_dir().ok().as_deref(),
+                cfg!(all(windows, not(debug_assertions))),
+            )?;
+            let data_dir = resolved_data_dir.path.clone();
 
             let db_path = data_dir.join("state.sqlite3");
             let storage = Storage::open(&db_path)?;
@@ -92,8 +94,7 @@ pub fn run() {
                 win_builder = win_builder.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true);
             }
 
-            if let Some(dir) = env_data_dir {
-                let webview_dir = dir.join("webview");
+            if let Some(webview_dir) = resolved_data_dir.webview_dir() {
                 std::fs::create_dir_all(&webview_dir)?;
                 win_builder = win_builder.data_directory(webview_dir);
             }
@@ -144,6 +145,15 @@ fn command_handler<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> boo
         commands::fetch_single_repo,
         commands::set_git_credentials,
         commands::clear_git_credentials,
+        commands::get_vault_status,
+        commands::initialize_vault,
+        commands::unlock_vault,
+        commands::lock_vault,
+        commands::change_vault_password,
+        commands::reset_vault,
+        commands::validate_credential_vault_file,
+        commands::export_credential_vault,
+        commands::import_credential_vault,
         commands::list_account_profiles,
         commands::save_account_profile,
         commands::delete_account_profile,

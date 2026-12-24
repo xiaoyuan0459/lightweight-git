@@ -7,6 +7,7 @@ use git_core::remote::{PushOutcome, PushPreview, UpdateOutcome};
 use git_core::status::RepoStatus;
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
+pub use storage::vault::VaultStatus;
 use storage::{DraftRecord, RepositoryRecord, ViewStateRecord};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -176,6 +177,14 @@ pub struct BatchAuthChallenge {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct VaultImportResult {
+    pub imported_count: Option<usize>,
+    pub locked: bool,
+    pub status: VaultStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AccountProfileView {
     pub id: String,
     pub label: String,
@@ -185,6 +194,7 @@ pub struct AccountProfileView {
     pub path_scope: Option<String>,
     pub auth_kind: String,
     pub stored_in_os_manager: bool,
+    pub stored_in_vault: bool,
     pub has_session_secret: bool,
     pub created_at: i64,
     pub updated_at: i64,
@@ -202,6 +212,8 @@ pub struct SaveAccountProfileInput {
     pub auth_kind: Option<String>,
     pub secret: Option<String>,
     pub remember_in_os_manager: Option<bool>,
+    pub storage_mode: Option<String>,
+    pub vault_password: Option<String>,
     pub bind_worktree_id: Option<String>,
 }
 
@@ -217,6 +229,8 @@ impl std::fmt::Debug for SaveAccountProfileInput {
             .field("auth_kind", &self.auth_kind)
             .field("secret", &self.secret.as_ref().map(|_| "<redacted>"))
             .field("remember_in_os_manager", &self.remember_in_os_manager)
+            .field("storage_mode", &self.storage_mode)
+            .field("vault_password", &self.vault_password.as_ref().map(|_| "<redacted>"))
             .field("bind_worktree_id", &self.bind_worktree_id)
             .finish()
     }
@@ -229,6 +243,8 @@ pub struct RepoCredentialState {
     pub bound_account_id: Option<String>,
     pub bound_account_label: Option<String>,
     pub bound_username: Option<String>,
+    pub bound_account_in_vault: bool,
+    pub vault_locked: bool,
     pub has_active_session_credential: bool,
     pub active_session_username: Option<String>,
 }

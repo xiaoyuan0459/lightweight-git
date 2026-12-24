@@ -36,6 +36,7 @@ import IndentRight from "@icon-park/vue-next/es/icons/IndentRight";
 import Info from "@icon-park/vue-next/es/icons/Info";
 import Key from "@icon-park/vue-next/es/icons/Key";
 import ListCheckbox from "@icon-park/vue-next/es/icons/ListCheckbox";
+import Lock from "@icon-park/vue-next/es/icons/Lock";
 import MessageOne from "@icon-park/vue-next/es/icons/MessageOne";
 import Moon from "@icon-park/vue-next/es/icons/Moon";
 import More from "@icon-park/vue-next/es/icons/More";
@@ -59,6 +60,8 @@ import Terminal from "@icon-park/vue-next/es/icons/Terminal";
 import TransferData from "@icon-park/vue-next/es/icons/TransferData";
 import TreeDiagram from "@icon-park/vue-next/es/icons/TreeDiagram";
 import Undo from "@icon-park/vue-next/es/icons/Undo";
+import Unlock from "@icon-park/vue-next/es/icons/Unlock";
+import Upload from "@icon-park/vue-next/es/icons/Upload";
 import User from "@icon-park/vue-next/es/icons/User";
 import ViewList from "@icon-park/vue-next/es/icons/ViewList";
 
@@ -127,6 +130,9 @@ export type IconName =
   | "copy"
   | "user"
   | "key"
+  | "lock"
+  | "unlock"
+  | "upload"
   | "shield"
   | "feedback"
   | "pull-request";
@@ -199,6 +205,9 @@ const ICON_PARK_MAP: Record<IconParkName, Icon> = {
   copy: Copy,
   user: User,
   key: Key,
+  lock: Lock,
+  unlock: Unlock,
+  upload: Upload,
   shield: Protect,
   feedback: MessageOne,
   "pull-request": PullRequests,

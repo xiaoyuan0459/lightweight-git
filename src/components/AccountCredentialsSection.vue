@@ -1,10 +1,14 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from "vue";
-import type { AccountProfileView, AuthKind, SaveAccountProfileInput } from "../api/types";
+import { pickFile, saveFile } from "../api/tauri";
+import type { AccountProfileView, AuthKind, CredentialStorageMode, SaveAccountProfileInput } from "../api/types";
+import { promptForVaultUnlock } from "../api/vaultPrompt";
 import { t } from "../i18n/index";
 import {
-  accountsState, deleteAccountProfile, loadAccountProfiles, loadRepoCredentialState,
-  purgeRepoOsCredentials, saveAccountProfile, setRepoUseHttpPath, switchRepoAccount, testRepoRemoteAuth,
+  accountsState, changeVaultPassword, deleteAccountProfile, exportCredentialVault, importCredentialVault, initializeVault,
+  loadAccountProfiles, loadRepoCredentialState, loadVaultStatus, lockVault, purgeRepoOsCredentials, resetVault,
+  saveAccountProfile, setPreferredCredentialStore, setRepoUseHttpPath, switchRepoAccount, testRepoRemoteAuth, unlockVault,
+  validateVaultFile,
 } from "../stores/accounts";
 import { state } from "../stores/state";
 import Icons from "./Icons.vue";
@@ -19,6 +23,29 @@ function authKindLabel(kind: string): string {
   }
 }
 
+type VaultPanelKind = "none" | "init" | "unlock" | "changePw" | "import" | "reset";
+
+const vaultPanel = ref<VaultPanelKind>("none");
+const vaultFormError = ref<string | null>(null);
+const showVaultFormPw = ref(false);
+const importLockedBanner = ref(false);
+
+const vaultPw = reactive({
+  master: "",
+  confirm: "",
+  current: "",
+  next: "",
+  nextConfirm: "",
+});
+
+const importForm = reactive({
+  srcPath: "",
+  srcName: "",
+  importPassword: "",
+  sameLocalPassword: true,
+  localPassword: "",
+});
+
 const showPurgePanel = ref(false);
 const purgeUsername = ref("");
 const purgeIncludeHost = ref(false);
@@ -28,6 +55,7 @@ const deletePurgeOs = ref(true);
 
 const showForm = ref(false);
 const showSecret = ref(false);
+const showInlineVaultPw = ref(false);
 const formError = ref<string | null>(null);
 
 const form = reactive({
@@ -39,9 +67,27 @@ const form = reactive({
   pathScope: "",
   authKind: "fine_grained_pat" as AuthKind,
   secret: "",
-  rememberInOsManager: true,
+  storageMode: "os_manager" as CredentialStorageMode,
+  vaultPassword: "",
+  vaultPasswordConfirm: "",
+  wasStoredInVault: false,
   bindCurrentRepo: true,
 });
+
+const vaultStatus = computed(() => accountsState.vaultStatus);
+const preferredStore = computed(() => (state.settings.preferredCredentialStore === "vault" ? "vault" : "os_manager"));
+const isVaultEmpty = computed(() => Boolean(vaultStatus.value?.unlocked) && (vaultStatus.value?.entryCount ?? 0) === 0);
+
+const formNeedsVaultInit = computed(
+  () => form.authKind !== "ssh" && form.storageMode === "vault" && Boolean(vaultStatus.value) && !vaultStatus.value!.initialized,
+);
+const formNeedsVaultUnlock = computed(
+  () =>
+    form.authKind !== "ssh"
+    && (form.storageMode === "vault" || form.wasStoredInVault)
+    && Boolean(vaultStatus.value?.initialized)
+    && !vaultStatus.value?.unlocked,
+);
 
 const repoCfg = computed(() => accountsState.repoState?.config ?? null);
 const currentBoundId = computed(() => accountsState.repoState?.boundAccountId ?? "");
@@ -50,12 +96,184 @@ watch(
   () => state.activeWorktreeId,
   (wtId) => {
     if (state.tauriAvailable) {
+      void loadVaultStatus();
       void loadAccountProfiles();
       if (wtId) void loadRepoCredentialState(wtId);
     }
   },
   { immediate: true },
 );
+
+function clearVaultFormFields() {
+  vaultPw.master = "";
+  vaultPw.confirm = "";
+  vaultPw.current = "";
+  vaultPw.next = "";
+  vaultPw.nextConfirm = "";
+  importForm.srcPath = "";
+  importForm.srcName = "";
+  importForm.importPassword = "";
+  importForm.sameLocalPassword = true;
+  importForm.localPassword = "";
+  vaultFormError.value = null;
+  showVaultFormPw.value = false;
+}
+
+function openVaultPanel(kind: VaultPanelKind) {
+  clearVaultFormFields();
+  if (kind !== "unlock") importLockedBanner.value = false;
+  vaultPanel.value = kind;
+}
+
+function closeVaultPanel() {
+  clearVaultFormFields();
+  importLockedBanner.value = false;
+  vaultPanel.value = "none";
+}
+
+async function selectDefaultStore(mode: "os_manager" | "vault") {
+  if (mode === "os_manager") {
+    await setPreferredCredentialStore("os_manager");
+    return;
+  }
+  if (!vaultStatus.value?.initialized) {
+    openVaultPanel("init");
+    return;
+  }
+  await setPreferredCredentialStore("vault");
+  if (!vaultStatus.value.unlocked) {
+    openVaultPanel("unlock");
+  }
+}
+
+async function onSubmitVaultInit() {
+  vaultFormError.value = null;
+  if (!vaultPw.master.trim() || vaultPw.master.length < 6) {
+    vaultFormError.value = t("vault.errPasswordWeak");
+    return;
+  }
+  if (vaultPw.master !== vaultPw.confirm) {
+    vaultFormError.value = t("vault.errPasswordMismatch");
+    return;
+  }
+  const ok = await initializeVault(vaultPw.master);
+  if (ok) {
+    closeVaultPanel();
+  } else {
+    vaultFormError.value = accountsState.vaultError;
+  }
+}
+
+async function onSubmitVaultUnlock() {
+  vaultFormError.value = null;
+  if (!vaultPw.master) {
+    vaultFormError.value = t("vault.errPasswordRequired");
+    return;
+  }
+  const ok = await unlockVault(vaultPw.master);
+  if (ok) {
+    closeVaultPanel();
+  } else {
+    vaultFormError.value = accountsState.vaultError;
+  }
+}
+
+async function onSubmitChangePassword() {
+  vaultFormError.value = null;
+  if (!vaultPw.current) {
+    vaultFormError.value = t("vault.errCurrentPasswordRequired");
+    return;
+  }
+  if (!vaultPw.next.trim() || vaultPw.next.length < 6) {
+    vaultFormError.value = t("vault.errPasswordWeak");
+    return;
+  }
+  if (vaultPw.next !== vaultPw.nextConfirm) {
+    vaultFormError.value = t("vault.errPasswordMismatch");
+    return;
+  }
+  const ok = await changeVaultPassword(vaultPw.current, vaultPw.next);
+  if (ok) {
+    closeVaultPanel();
+  } else {
+    vaultFormError.value = accountsState.vaultError;
+  }
+}
+
+async function onExportVault() {
+  if (isVaultEmpty.value) return;
+  const dest = await saveFile(t("vault.exportPickerTitle"), "lightweight-git-credentials.lgvault", [
+    { name: "Lightweight Git Vault", extensions: ["lgvault", "vault"] },
+  ]);
+  if (!dest) return;
+  await exportCredentialVault(dest);
+}
+
+async function onStartImport() {
+  if (!vaultStatus.value) {
+    await loadVaultStatus();
+    if (!vaultStatus.value) return;
+  }
+  const picked = await pickFile(t("vault.importPickerTitle"), [
+    { name: "Lightweight Git Vault", extensions: ["lgvault", "vault", "json"] },
+  ]);
+  if (!picked) return;
+  const valid = await validateVaultFile(picked);
+  if (!valid) return;
+
+  if (!vaultStatus.value.initialized) {
+    const res = await importCredentialVault(picked, null, null);
+    if (res) {
+      openVaultPanel("unlock");
+      if (res.locked) importLockedBanner.value = true;
+    }
+    return;
+  }
+
+  openVaultPanel("import");
+  importForm.srcPath = picked;
+  importForm.srcName = picked.split(/[/\\]/).pop() || picked;
+}
+
+async function onSubmitImport() {
+  vaultFormError.value = null;
+  if (!importForm.importPassword) {
+    vaultFormError.value = t("vault.errImportPasswordRequired");
+    return;
+  }
+  const localLocked = Boolean(vaultStatus.value?.initialized) && !vaultStatus.value?.unlocked;
+  if (localLocked && !importForm.sameLocalPassword && !importForm.localPassword) {
+    vaultFormError.value = t("vault.errLocalPasswordRequired");
+    return;
+  }
+  const localPw = localLocked && !importForm.sameLocalPassword ? importForm.localPassword : null;
+  const res = await importCredentialVault(importForm.srcPath, importForm.importPassword, localPw);
+  if (res) {
+    closeVaultPanel();
+  } else {
+    vaultFormError.value = accountsState.vaultError;
+  }
+}
+
+async function onConfirmResetVault() {
+  const res = await resetVault();
+  if (res) closeVaultPanel();
+}
+
+async function onUnlockFromRepoCard() {
+  try {
+    await promptForVaultUnlock();
+    if (state.tauriAvailable) {
+      await Promise.all([
+        loadVaultStatus(),
+        loadAccountProfiles(),
+        state.activeWorktreeId ? loadRepoCredentialState(state.activeWorktreeId) : Promise.resolve(null),
+      ]);
+    }
+  } catch {
+    // user cancelled unlock prompt
+  }
+}
 
 function resetForm() {
   form.id = null;
@@ -66,9 +284,13 @@ function resetForm() {
   form.pathScope = repoCfg.value?.repoPath || "";
   form.authKind = "fine_grained_pat";
   form.secret = "";
-  form.rememberInOsManager = true;
+  form.storageMode = preferredStore.value;
+  form.vaultPassword = "";
+  form.vaultPasswordConfirm = "";
+  form.wasStoredInVault = false;
   form.bindCurrentRepo = Boolean(state.activeWorktreeId);
   showSecret.value = false;
+  showInlineVaultPw.value = false;
   formError.value = null;
 }
 
@@ -86,9 +308,13 @@ function openEditForm(profile: AccountProfileView) {
   form.pathScope = profile.pathScope ?? "";
   form.authKind = (profile.authKind as AuthKind) || "fine_grained_pat";
   form.secret = "";
-  form.rememberInOsManager = profile.storedInOsManager;
+  form.storageMode = profile.storedInVault ? "vault" : profile.storedInOsManager ? "os_manager" : "session";
+  form.vaultPassword = "";
+  form.vaultPasswordConfirm = "";
+  form.wasStoredInVault = profile.storedInVault;
   form.bindCurrentRepo = state.activeWorktreeId ? currentBoundId.value === profile.id : false;
   showSecret.value = false;
+  showInlineVaultPw.value = false;
   formError.value = null;
   showForm.value = true;
 }
@@ -108,6 +334,41 @@ async function onSubmitForm() {
   if (!form.host.trim()) { formError.value = t("accounts.errHostRequired"); return; }
   if (!form.username.trim()) { formError.value = t("accounts.errUsernameRequired"); return; }
 
+  const effectiveMode: CredentialStorageMode = form.authKind === "ssh" ? "session" : form.storageMode;
+  if (!form.id && effectiveMode === "vault" && !form.secret) {
+    formError.value = t("accounts.errSecretRequiredForVault");
+    return;
+  }
+  if (form.authKind !== "ssh" && (effectiveMode === "vault" || form.wasStoredInVault) && !vaultStatus.value) {
+    await loadVaultStatus();
+    if (!vaultStatus.value) {
+      formError.value = accountsState.vaultError || t("vault.loadingStatus");
+      return;
+    }
+    if (formNeedsVaultInit.value || formNeedsVaultUnlock.value) {
+      formError.value = t("vault.errPasswordRequired");
+      return;
+    }
+  }
+
+  let vaultPasswordPayload: string | null = null;
+  if (formNeedsVaultInit.value) {
+    if (!form.vaultPassword.trim() || form.vaultPassword.length < 6) {
+      formError.value = t("vault.errPasswordWeak");
+      return;
+    }
+    if (form.vaultPassword !== form.vaultPasswordConfirm) {
+      formError.value = t("vault.errPasswordMismatch");
+      return;
+    }
+    vaultPasswordPayload = form.vaultPassword;
+  } else if (formNeedsVaultUnlock.value) {
+    if (!form.vaultPassword) {
+      formError.value = t("vault.errPasswordRequired");
+      return;
+    }
+    vaultPasswordPayload = form.vaultPassword;
+  }
   const payload: SaveAccountProfileInput = {
     id: form.id,
     label: form.label.trim(),
@@ -117,12 +378,16 @@ async function onSubmitForm() {
     pathScope: form.pathScope.trim() || null,
     authKind: form.authKind,
     secret: form.secret ? form.secret : null,
-    rememberInOsManager: form.secret ? form.rememberInOsManager : null,
+    rememberInOsManager: effectiveMode === "os_manager" ? true : effectiveMode === "session" ? false : null,
+    storageMode: effectiveMode,
+    vaultPassword: vaultPasswordPayload,
     bindWorktreeId: form.bindCurrentRepo && state.activeWorktreeId ? state.activeWorktreeId : null,
   };
   const saved = await saveAccountProfile(payload);
   if (saved) {
     form.secret = "";
+    form.vaultPassword = "";
+    form.vaultPasswordConfirm = "";
     showForm.value = false;
   }
 }
@@ -147,8 +412,8 @@ async function onConfirmPurge() {
   }
 }
 
-async function onConfirmDelete(id: string) {
-  const ok = await deleteAccountProfile(id, deletePurgeOs.value);
+async function onConfirmDelete(id: string, purgeOs: boolean) {
+  const ok = await deleteAccountProfile(id, purgeOs);
   if (ok) pendingDeleteId.value = null;
 }
 </script>
@@ -160,6 +425,277 @@ async function onConfirmDelete(id: string) {
       <div class="sec-copy">
         <div class="sec-title">{{ t("accounts.bannerTitle") }}</div>
         <div class="sec-desc">{{ t("accounts.bannerDesc") }}</div>
+      </div>
+    </div>
+
+    <div class="cred-card">
+      <div class="card-head">
+        <h4>{{ t("vault.cardTitle") }}</h4>
+        <span
+          class="status-tag"
+          :class="vaultStatus?.unlocked ? 'ok' : 'warn'"
+        >
+          {{
+            !vaultStatus?.initialized
+              ? t("vault.statusUninitialized")
+              : vaultStatus.unlocked
+                ? t("vault.statusUnlocked", { count: vaultStatus.entryCount ?? 0 })
+                : t("vault.statusLocked")
+          }}
+        </span>
+      </div>
+
+      <div class="store-toggle-row">
+        <span class="kv-label">{{ t("vault.preferredStoreLabel") }}</span>
+        <div class="store-toggle-group">
+          <button
+            type="button"
+            class="mode-btn"
+            :class="{ active: preferredStore === 'os_manager' }"
+            :disabled="accountsState.vaultBusy"
+            @click="selectDefaultStore('os_manager')"
+          >
+            {{ t("vault.storeOsManager") }}
+          </button>
+          <button
+            type="button"
+            class="mode-btn"
+            :class="{ active: preferredStore === 'vault' }"
+            :disabled="accountsState.vaultBusy"
+            @click="selectDefaultStore('vault')"
+          >
+            <Icons :name="vaultStatus?.unlocked ? 'unlock' : 'lock'" :size="12" />
+            <span>{{ t("vault.storeBuiltinVault") }}</span>
+          </button>
+        </div>
+      </div>
+
+      <div v-if="vaultStatus?.vaultPath" class="kv-row">
+        <span class="kv-label">{{ t("vault.pathLabel") }}</span>
+        <span class="mono muted" :title="vaultStatus.vaultPath">{{ vaultStatus.vaultPath }}</span>
+      </div>
+
+      <div class="btn-group">
+        <button
+          v-if="!vaultStatus?.initialized"
+          type="button"
+          class="btn btn-sm btn-primary"
+          :disabled="accountsState.vaultBusy || (accountsState.vaultLoading && !vaultStatus)"
+          @click="openVaultPanel('init')"
+        >
+          <Icons name="lock" :size="12" />
+          <span>{{ t("vault.setupAction") }}</span>
+        </button>
+        <button
+          v-else-if="!vaultStatus.unlocked"
+          type="button"
+          class="btn btn-sm btn-primary"
+          :disabled="accountsState.vaultBusy"
+          @click="openVaultPanel('unlock')"
+        >
+          <Icons name="unlock" :size="12" />
+          <span>{{ t("vault.unlockAction") }}</span>
+        </button>
+        <button
+          v-else
+          type="button"
+          class="btn btn-sm"
+          :disabled="accountsState.vaultBusy"
+          @click="lockVault()"
+        >
+          <Icons name="lock" :size="12" />
+          <span>{{ t("vault.lockAction") }}</span>
+        </button>
+
+        <button
+          v-if="vaultStatus?.initialized"
+          type="button"
+          class="btn btn-sm"
+          :disabled="accountsState.vaultBusy"
+          @click="openVaultPanel('changePw')"
+        >
+          {{ t("vault.changePwAction") }}
+        </button>
+        <button
+          v-if="vaultStatus?.initialized"
+          type="button"
+          class="btn btn-sm"
+          :disabled="accountsState.vaultBusy || isVaultEmpty"
+          :title="isVaultEmpty ? t('vault.exportEmptyTitle') : ''"
+          @click="onExportVault"
+        >
+          <Icons name="upload" :size="12" />
+          <span>{{ t("vault.exportAction") }}</span>
+        </button>
+        <button
+          type="button"
+          class="btn btn-sm"
+          :disabled="accountsState.vaultBusy || (accountsState.vaultLoading && !vaultStatus)"
+          @click="onStartImport"
+        >
+          <Icons name="fetch" :size="12" />
+          <span>{{ t("vault.importAction") }}</span>
+        </button>
+        <button
+          v-if="vaultStatus?.initialized"
+          type="button"
+          class="btn btn-sm"
+          :disabled="accountsState.vaultBusy"
+          @click="openVaultPanel('reset')"
+        >
+          {{ t("vault.resetAction") }}
+        </button>
+      </div>
+
+      <form v-if="vaultPanel === 'init'" class="purge-panel" @submit.prevent="onSubmitVaultInit">
+        <div class="form-title">{{ t("vault.initTitle") }}</div>
+        <p class="sub-hint">{{ t("vault.passwordLengthHint") }}</p>
+        <div class="two-col">
+          <div class="inline-input">
+            <input
+              v-model="vaultPw.master"
+              class="input"
+              :type="showVaultFormPw ? 'text' : 'password'"
+              autocomplete="new-password"
+              :placeholder="t('vault.newPasswordPlaceholder')"
+              :disabled="accountsState.vaultBusy"
+            />
+            <button type="button" class="icon-btn inline-icon-btn" :aria-label="showVaultFormPw ? t('vault.hidePassword') : t('vault.showPassword')" @click="showVaultFormPw = !showVaultFormPw">
+              <Icons name="eye" :size="14" />
+            </button>
+          </div>
+          <input
+            v-model="vaultPw.confirm"
+            class="input"
+            :type="showVaultFormPw ? 'text' : 'password'"
+            autocomplete="new-password"
+            :placeholder="t('vault.confirmPasswordPlaceholder')"
+            :disabled="accountsState.vaultBusy"
+          />
+        </div>
+        <div v-if="vaultFormError" class="err-box">{{ vaultFormError }}</div>
+        <div class="btn-group">
+          <button type="submit" class="btn btn-sm btn-primary" :disabled="accountsState.vaultBusy">{{ t("vault.setupAction") }}</button>
+          <button type="button" class="btn btn-sm" :disabled="accountsState.vaultBusy" @click="closeVaultPanel">{{ t("common.cancel") }}</button>
+        </div>
+      </form>
+
+      <form v-else-if="vaultPanel === 'unlock'" class="purge-panel" @submit.prevent="onSubmitVaultUnlock">
+        <div class="form-title">{{ t("vault.unlockTitle") }}</div>
+        <div v-if="importLockedBanner" class="ok-banner">{{ t("vault.importLockedNotice") }}</div>
+        <div class="inline-input">
+          <input
+            v-model="vaultPw.master"
+            class="input"
+            :type="showVaultFormPw ? 'text' : 'password'"
+            autocomplete="current-password"
+            :placeholder="t('vault.masterPasswordPlaceholder')"
+            :disabled="accountsState.vaultBusy"
+          />
+          <button type="button" class="icon-btn inline-icon-btn" :aria-label="showVaultFormPw ? t('vault.hidePassword') : t('vault.showPassword')" @click="showVaultFormPw = !showVaultFormPw">
+            <Icons name="eye" :size="14" />
+          </button>
+        </div>
+        <div v-if="vaultFormError" class="err-box">{{ vaultFormError }}</div>
+        <div class="btn-group">
+          <button type="submit" class="btn btn-sm btn-primary" :disabled="accountsState.vaultBusy">
+            {{ accountsState.vaultBusy ? t("vault.unlocking") : t("vault.unlockAction") }}
+          </button>
+          <button type="button" class="btn btn-sm" :disabled="accountsState.vaultBusy" @click="closeVaultPanel">{{ t("common.cancel") }}</button>
+        </div>
+      </form>
+
+      <form v-else-if="vaultPanel === 'changePw'" class="purge-panel" @submit.prevent="onSubmitChangePassword">
+        <div class="form-title">{{ t("vault.changePwTitle") }}</div>
+        <p class="sub-hint">{{ t("vault.passwordLengthHint") }}</p>
+        <div class="inline-input">
+          <input
+            v-model="vaultPw.current"
+            class="input"
+            :type="showVaultFormPw ? 'text' : 'password'"
+            autocomplete="current-password"
+            :placeholder="t('vault.currentPasswordPlaceholder')"
+            :disabled="accountsState.vaultBusy"
+          />
+          <button type="button" class="icon-btn inline-icon-btn" :aria-label="showVaultFormPw ? t('vault.hidePassword') : t('vault.showPassword')" @click="showVaultFormPw = !showVaultFormPw">
+            <Icons name="eye" :size="14" />
+          </button>
+        </div>
+        <div class="two-col">
+          <input
+            v-model="vaultPw.next"
+            class="input"
+            :type="showVaultFormPw ? 'text' : 'password'"
+            autocomplete="new-password"
+            :placeholder="t('vault.newPasswordPlaceholder')"
+            :disabled="accountsState.vaultBusy"
+          />
+          <input
+            v-model="vaultPw.nextConfirm"
+            class="input"
+            :type="showVaultFormPw ? 'text' : 'password'"
+            autocomplete="new-password"
+            :placeholder="t('vault.confirmPasswordPlaceholder')"
+            :disabled="accountsState.vaultBusy"
+          />
+        </div>
+        <div v-if="vaultFormError" class="err-box">{{ vaultFormError }}</div>
+        <div class="btn-group">
+          <button type="submit" class="btn btn-sm btn-primary" :disabled="accountsState.vaultBusy">{{ t("vault.changePwAction") }}</button>
+          <button type="button" class="btn btn-sm" :disabled="accountsState.vaultBusy" @click="closeVaultPanel">{{ t("common.cancel") }}</button>
+        </div>
+      </form>
+
+      <form v-else-if="vaultPanel === 'import'" class="purge-panel" @submit.prevent="onSubmitImport">
+        <div class="form-title">{{ t("vault.importTitle", { name: importForm.srcName }) }}</div>
+        <label class="field">
+          <span>{{ t("vault.importPasswordLabel") }}</span>
+          <div class="inline-input">
+            <input
+              v-model="importForm.importPassword"
+              class="input"
+              :type="showVaultFormPw ? 'text' : 'password'"
+              autocomplete="current-password"
+              :placeholder="t('vault.importPasswordPlaceholder')"
+              :disabled="accountsState.vaultBusy"
+            />
+            <button type="button" class="icon-btn inline-icon-btn" :aria-label="showVaultFormPw ? t('vault.hidePassword') : t('vault.showPassword')" @click="showVaultFormPw = !showVaultFormPw">
+              <Icons name="eye" :size="14" />
+            </button>
+          </div>
+        </label>
+        <template v-if="vaultStatus?.initialized && !vaultStatus.unlocked">
+          <label class="inline-check">
+            <input v-model="importForm.sameLocalPassword" type="checkbox" :disabled="accountsState.vaultBusy" />
+            <span>{{ t("vault.importSameLocalPw") }}</span>
+          </label>
+          <label v-if="!importForm.sameLocalPassword" class="field">
+            <span>{{ t("vault.localPasswordLabel") }}</span>
+            <input
+              v-model="importForm.localPassword"
+              class="input"
+              :type="showVaultFormPw ? 'text' : 'password'"
+              autocomplete="current-password"
+              :placeholder="t('vault.localPasswordPlaceholder')"
+              :disabled="accountsState.vaultBusy"
+            />
+          </label>
+        </template>
+        <div v-if="vaultFormError" class="err-box">{{ vaultFormError }}</div>
+        <div class="btn-group">
+          <button type="submit" class="btn btn-sm btn-primary" :disabled="accountsState.vaultBusy">{{ t("vault.importConfirm") }}</button>
+          <button type="button" class="btn btn-sm" :disabled="accountsState.vaultBusy" @click="closeVaultPanel">{{ t("common.cancel") }}</button>
+        </div>
+      </form>
+
+      <div v-else-if="vaultPanel === 'reset'" class="purge-panel">
+        <div class="purge-title">{{ t("vault.resetTitle") }}</div>
+        <div class="btn-group">
+          <button type="button" class="btn btn-sm btn-danger" :disabled="accountsState.vaultBusy" @click="onConfirmResetVault">
+            {{ t("vault.resetConfirm") }}
+          </button>
+          <button type="button" class="btn btn-sm" :disabled="accountsState.vaultBusy" @click="closeVaultPanel">{{ t("common.cancel") }}</button>
+        </div>
       </div>
     </div>
 
@@ -272,6 +808,10 @@ async function onConfirmDelete(id: string) {
             <span v-if="accountsState.repoState.hasActiveSessionCredential">
               {{ t("accounts.sessionActive", { username: accountsState.repoState.activeSessionUsername ?? "" }) }}
             </span>
+            <template v-else-if="accountsState.repoState.boundAccountInVault && accountsState.repoState.vaultLocked">
+              <span class="muted">{{ t("accounts.sessionVaultLocked") }}</span>
+              <button type="button" class="btn btn-sm" @click="onUnlockFromRepoCard">{{ t("vault.unlockAction") }}</button>
+            </template>
             <span v-else class="muted">
               {{ accountsState.repoState.boundAccountId ? t("accounts.sessionMissingForBound") : t("accounts.sessionDefault") }}
             </span>
@@ -362,33 +902,114 @@ async function onConfirmDelete(id: string) {
           </div>
         </div>
 
-        <div v-if="form.authKind !== 'ssh'" class="field">
-          <label for="acct-secret">{{ form.id ? t("accounts.fieldSecretEdit") : t("accounts.fieldSecretNew") }}</label>
-          <div class="inline-input">
-            <input
-              id="acct-secret"
-              v-model="form.secret"
-              class="input mono"
-              :type="showSecret ? 'text' : 'password'"
-              :placeholder="t('accounts.fieldSecretPlaceholder')"
-              :disabled="accountsState.savingProfile"
-            />
-            <button
-              type="button"
-              class="icon-btn inline-icon-btn"
-              :aria-label="showSecret ? t('auth.hideSecret') : t('auth.showSecret')"
-              @click="showSecret = !showSecret"
-            >
-              <Icons name="eye" :size="14" />
-            </button>
+        <template v-if="form.authKind !== 'ssh'">
+          <div class="field">
+            <label for="acct-secret">{{ form.id ? t("accounts.fieldSecretEdit") : form.storageMode === "vault" ? t("accounts.fieldSecretNewVault") : t("accounts.fieldSecretNew") }}</label>
+            <div class="inline-input">
+              <input
+                id="acct-secret"
+                v-model="form.secret"
+                class="input mono"
+                :type="showSecret ? 'text' : 'password'"
+                :placeholder="t('accounts.fieldSecretPlaceholder')"
+                :disabled="accountsState.savingProfile"
+              />
+              <button
+                type="button"
+                class="icon-btn inline-icon-btn"
+                :aria-label="showSecret ? t('auth.hideSecret') : t('auth.showSecret')"
+                @click="showSecret = !showSecret"
+              >
+                <Icons name="eye" :size="14" />
+              </button>
+            </div>
           </div>
-        </div>
+
+          <div class="field">
+            <span>{{ t("auth.storageModeLabel") }}</span>
+            <div class="mode-group">
+              <button
+                type="button"
+                class="mode-btn"
+                :class="{ active: form.storageMode === 'vault' }"
+                :disabled="accountsState.savingProfile"
+                @click="form.storageMode = 'vault'"
+              >
+                <Icons name="lock" :size="12" />
+                <span>{{ t("auth.storageVault") }}</span>
+              </button>
+              <button
+                type="button"
+                class="mode-btn"
+                :class="{ active: form.storageMode === 'session' }"
+                :disabled="accountsState.savingProfile"
+                @click="form.storageMode = 'session'"
+              >
+                <span>{{ t("auth.storageSession") }}</span>
+              </button>
+              <button
+                type="button"
+                class="mode-btn"
+                :class="{ active: form.storageMode === 'os_manager' }"
+                :disabled="accountsState.savingProfile"
+                @click="form.storageMode = 'os_manager'"
+              >
+                <span>{{ t("auth.storageOs") }}</span>
+              </button>
+            </div>
+          </div>
+
+          <div v-if="(form.storageMode === 'vault' || form.wasStoredInVault) && !vaultStatus" class="purge-panel">
+            <p class="sub-hint">{{ t("vault.loadingStatus") }}</p>
+          </div>
+
+          <div v-else-if="formNeedsVaultInit" class="purge-panel">
+            <div class="form-title">{{ t("vault.inlineInitTitle") }}</div>
+            <p class="sub-hint">{{ t("vault.passwordLengthHint") }}</p>
+            <div class="two-col">
+              <div class="inline-input">
+                <input
+                  v-model="form.vaultPassword"
+                  class="input"
+                  :type="showInlineVaultPw ? 'text' : 'password'"
+                  autocomplete="new-password"
+                  :placeholder="t('vault.newPasswordPlaceholder')"
+                  :disabled="accountsState.savingProfile"
+                />
+                <button type="button" class="icon-btn inline-icon-btn" :aria-label="showInlineVaultPw ? t('vault.hidePassword') : t('vault.showPassword')" @click="showInlineVaultPw = !showInlineVaultPw">
+                  <Icons name="eye" :size="14" />
+                </button>
+              </div>
+              <input
+                v-model="form.vaultPasswordConfirm"
+                class="input"
+                :type="showInlineVaultPw ? 'text' : 'password'"
+                autocomplete="new-password"
+                :placeholder="t('vault.confirmPasswordPlaceholder')"
+                :disabled="accountsState.savingProfile"
+              />
+            </div>
+          </div>
+
+          <div v-else-if="formNeedsVaultUnlock" class="purge-panel">
+            <div class="form-title">{{ t("vault.inlineUnlockTitle") }}</div>
+            <div class="inline-input">
+              <input
+                v-model="form.vaultPassword"
+                class="input"
+                :type="showInlineVaultPw ? 'text' : 'password'"
+                autocomplete="current-password"
+                :placeholder="t('vault.masterPasswordPlaceholder')"
+                :disabled="accountsState.savingProfile"
+              />
+              <button type="button" class="icon-btn inline-icon-btn" :aria-label="showInlineVaultPw ? t('vault.hidePassword') : t('vault.showPassword')" @click="showInlineVaultPw = !showInlineVaultPw">
+                <Icons name="eye" :size="14" />
+              </button>
+            </div>
+          </div>
+        </template>
 
         <div class="form-checks">
-          <label v-if="form.secret" class="inline-check">
-            <input v-model="form.rememberInOsManager" type="checkbox" :disabled="accountsState.savingProfile" />
-            <span>{{ t("accounts.rememberInOs") }}</span>
-          </label>
           <label v-if="state.activeWorktreeId" class="inline-check">
             <input v-model="form.bindCurrentRepo" type="checkbox" :disabled="accountsState.savingProfile" />
             <span>{{ t("accounts.bindCurrentRepo") }}</span>
@@ -415,6 +1036,7 @@ async function onConfirmDelete(id: string) {
               <span class="pill">{{ authKindLabel(p.authKind) }}</span>
               <span v-if="currentBoundId === p.id" class="pill pill-accent">{{ t("accounts.badgeCurrentRepo") }}</span>
               <span v-if="p.hasSessionSecret" class="pill pill-ok">{{ t("accounts.badgeSessionReady") }}</span>
+              <span v-if="p.storedInVault" class="pill pill-accent">{{ t("accounts.badgeVault") }}</span>
               <span v-if="p.storedInOsManager" class="pill">{{ t("accounts.badgeOsManager") }}</span>
             </div>
             <div class="profile-meta mono">
@@ -437,14 +1059,14 @@ async function onConfirmDelete(id: string) {
               type="button"
               class="btn btn-sm"
               :disabled="accountsState.deletingProfileId === p.id"
-              @click="pendingDeleteId = pendingDeleteId === p.id ? null : p.id"
+              @click="pendingDeleteId = pendingDeleteId === p.id ? null : p.id; deletePurgeOs = p.storedInOsManager"
             >
               {{ t("common.delete") }}
             </button>
           </div>
 
           <div v-if="pendingDeleteId === p.id" class="delete-confirm">
-            <label class="inline-check">
+            <label v-if="p.storedInOsManager" class="inline-check">
               <input v-model="deletePurgeOs" type="checkbox" />
               <span>{{ t("accounts.deletePurgeCheck") }}</span>
             </label>
@@ -453,7 +1075,7 @@ async function onConfirmDelete(id: string) {
                 type="button"
                 class="btn btn-sm btn-danger"
                 :disabled="accountsState.deletingProfileId === p.id"
-                @click="onConfirmDelete(p.id)"
+                @click="onConfirmDelete(p.id, p.storedInOsManager && deletePurgeOs)"
               >
                 {{ accountsState.deletingProfileId === p.id ? t("accounts.deleting") : t("accounts.confirmDelete") }}
               </button>
@@ -494,8 +1116,34 @@ async function onConfirmDelete(id: string) {
 .card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .card-head h4 { margin: 0; font-size: 13px; color: var(--text-strong); }
 
+.store-toggle-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; }
+.store-toggle-group { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 240px; }
+.store-toggle-group .mode-btn { flex: 1; }
+.mode-group { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.mode-btn {
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border-control);
+  background: var(--bg-window);
+  color: var(--text-primary);
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  cursor: pointer;
+}
+.mode-btn:hover:not(:disabled) { background: var(--bg-hover); color: var(--text-strong); }
+.mode-btn.active {
+  background: var(--tab-active-bg);
+  border-color: var(--tab-active-border);
+  color: var(--text-strong);
+  font-weight: 500;
+}
+
 .kv-grid { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
-.kv-row { display: flex; gap: 8px; min-width: 0; }
+.kv-row { display: flex; gap: 8px; min-width: 0; font-size: 12px; }
 .kv-label { width: 110px; flex-shrink: 0; color: var(--text-muted); }
 .kv-row .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -521,7 +1169,7 @@ async function onConfirmDelete(id: string) {
 
 .bind-row { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; }
 .bind-select { flex: 1; min-width: 210px; display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-muted); }
-.session-status { display: flex; align-items: center; gap: 7px; font-size: 11.5px; }
+.session-status { display: flex; align-items: center; gap: 7px; font-size: 11.5px; flex-wrap: wrap; }
 .dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
 .dot.on { background: var(--status-added); }
 .dot.idle { background: var(--status-warning); }
@@ -537,6 +1185,7 @@ async function onConfirmDelete(id: string) {
 }
 .purge-title { font-size: 12px; color: var(--text-strong); }
 .purge-fields { display: flex; flex-direction: column; gap: 6px; }
+.two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 
 .btn-group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .btn-sm { height: 26px; padding: 0 9px; font-size: 11.5px; display: inline-flex; align-items: center; gap: 4px; }
@@ -561,10 +1210,11 @@ async function onConfirmDelete(id: string) {
   min-width: 0;
 }
 .field-full { grid-column: 1 / -1; }
-.profile-form .field { min-width: 0; }
+.profile-form .field, .purge-panel .field { min-width: 0; }
 .profile-form .field > span,
-.profile-form .field > label { font-size: 12px; color: var(--text-muted); line-height: 1.35; }
-.profile-form .field .input { width: 100%; min-width: 0; }
+.profile-form .field > label,
+.purge-panel .field > span { font-size: 12px; color: var(--text-muted); line-height: 1.35; }
+.profile-form .field .input, .purge-panel .field .input { width: 100%; min-width: 0; }
 .inline-input { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .inline-input .input { flex: 1; min-width: 0; }
 .inline-input .inline-btn { height: 28px; flex-shrink: 0; }
