@@ -3,6 +3,3 @@ contact_links:
   - name: 安全漏洞报告
     url: https://github.com/xiaoyuan0459/lightweight-git/security/advisories/new
     about: 请勿公开披露安全问题，使用 GitHub 的私密漏洞报告渠道。
-  - name: 需求与开发方案
-    url: https://github.com/xiaoyuan0459/lightweight-git/blob/main/docs/README.md
-    about: 查看已确认的需求、交付阶段与参考边界。

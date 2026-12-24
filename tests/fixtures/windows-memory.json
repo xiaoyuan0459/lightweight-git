@@ -1,0 +1,123 @@
+{
+  "environment": {
+    "os": "Windows_NT 10.0.26300 (win32/x64)",
+    "gitVersion": "git version 2.56.1.windows.1",
+    "webviewVersion": "158.0.4370.61"
+  },
+  "binary": "rebased-lite.exe",
+  "builds": {
+    "m0": {
+      "date": "2026-12-14"
+    },
+    "0.3.0-pre": {
+      "date": "2026-12-14"
+    },
+    "0.3.0": {
+      "date": "2026-12-14",
+      "bytes": 11542528
+    },
+    "0.1.0": {
+      "date": "2026-12-15",
+      "bytes": 12252672,
+      "sha256": "68D09006F79966BF3DB016EE7AF4D237582ACF4A874DA0DC6DA6C99A84E397BA"
+    }
+  },
+  "primaryMetric": "PrivateWorkingSetSize (PROCESS_MEMORY_COUNTERS_EX2)",
+  "profileColumns": ["activeCommits", "activeFiles", "coldCommits", "coldFiles"],
+  "profiles": {
+    "quick": [500, 200, 50, 64],
+    "full": [50000, 10000, 1000, 1000]
+  },
+  "roundColumns": ["round", "p50MiB", "p95MiB", "maxMiB", "rawWsOrRssP95MiB", "maxProcesses"],
+  "lastSampleColumns": ["process", "basis", "privWsMiB", "wsMiB"],
+  "runs": [
+    {
+      "build": "m0",
+      "mode": "empty-shell",
+      "profile": "quick",
+      "settleSeconds": 15,
+      "durationSeconds": 30,
+      "rounds": [
+        [1, 80.42, 80.45, 80.45, 394.57, 7],
+        [2, 80.6, 80.64, 80.64, 394.82, 7]
+      ]
+    },
+    {
+      "build": "m0",
+      "mode": "20-repos",
+      "profile": "quick",
+      "settleSeconds": 15,
+      "durationSeconds": 30,
+      "rounds": [
+        [1, 98.11, 98.23, 98.87, 424.75, 7],
+        [2, 94.57, 95.71, 95.77, 417.83, 7]
+      ],
+      "lastSample": [
+        ["rebased-lite.exe（Rust 主进程）", "main-pid", 5.43, 35.68],
+        ["msedgewebview2.exe（Browser 主控）", "webview-user-data-dir", 25.2, 121.04],
+        ["msedgewebview2.exe（Renderer 渲染）", "webview-user-data-dir", 27.7, 88.39],
+        ["msedgewebview2.exe（GPU 进程）", "webview-user-data-dir", 24.31, 80.07],
+        ["msedgewebview2.exe（Utility 1）", "webview-user-data-dir", 6.66, 45.53],
+        ["msedgewebview2.exe（Utility 2）", "webview-user-data-dir", 2.77, 24.12],
+        ["msedgewebview2.exe（Crashpad）", "webview-user-data-dir", 2.17, 23.0]
+      ]
+    },
+    {
+      "build": "0.3.0-pre",
+      "mode": "empty-shell",
+      "profile": "full",
+      "settleSeconds": 30,
+      "durationSeconds": 60,
+      "rounds": [
+        [1, 78.49, 80.96, 80.96, 395.16, 7],
+        [2, 79.13, 82.56, 82.56, 398.97, 7]
+      ]
+    },
+    {
+      "build": "0.3.0",
+      "mode": "20-repos",
+      "profile": "full",
+      "settleSeconds": 60,
+      "durationSeconds": 120,
+      "rounds": [
+        [1, 92.78, 96.97, 102.44, 421.12, 8],
+        [2, 91.91, 96.72, 100.94, 426.49, 8],
+        [3, 93.36, 97.31, 97.32, 423.17, 7],
+        [4, 94.73, 99.62, 99.64, 423.74, 7],
+        [5, 91.94, 96.54, 113.74, 420.69, 8]
+      ],
+      "lastSample": [
+        ["rebased-lite.exe（Rust 主进程）", "main-pid", 5.73, 35.98],
+        ["msedgewebview2.exe（Browser 主控）", "webview-user-data-dir", 24.25, 123.78],
+        ["msedgewebview2.exe（Renderer 渲染）", "webview-user-data-dir", 27.17, 88.85],
+        ["msedgewebview2.exe（GPU 进程）", "webview-user-data-dir", 23.66, 79.73],
+        ["msedgewebview2.exe（Utility 1）", "webview-user-data-dir", 6.41, 45.54],
+        ["msedgewebview2.exe（Utility 2）", "webview-user-data-dir", 2.72, 24.13],
+        ["msedgewebview2.exe（Crashpad）", "webview-user-data-dir", 1.84, 17.09]
+      ]
+    },
+    {
+      "build": "0.1.0",
+      "mode": "20-repos",
+      "profile": "full",
+      "settleSeconds": 60,
+      "durationSeconds": 120,
+      "rounds": [
+        [1, 97.17, 99.62, 101.71, 423.05, 7],
+        [2, 98.9, 101.03, 103.43, 425.84, 7],
+        [3, 111.1, 119.53, 123.22, 466.42, 8],
+        [4, 108.88, 112.48, 114.07, 459.8, 7],
+        [5, 100.99, 108.57, 111.95, 453.96, 8]
+      ],
+      "lastSample": [
+        ["rebased-lite.exe（Rust 主进程）", "main-pid", 6.34, 36.73],
+        ["msedgewebview2.exe（Browser 主控）", "webview-user-data-dir", 27.8, 141.8],
+        ["msedgewebview2.exe（Renderer 渲染）", "webview-user-data-dir", 36.93, 105.44],
+        ["msedgewebview2.exe（GPU 进程）", "webview-user-data-dir", 25.11, 81.47],
+        ["msedgewebview2.exe（Utility 1）", "webview-user-data-dir", 6.27, 46.7],
+        ["msedgewebview2.exe（Utility 2）", "webview-user-data-dir", 2.72, 24.14],
+        ["msedgewebview2.exe（Crashpad）", "webview-user-data-dir", 1.84, 17.09]
+      ]
+    }
+  ]
+}

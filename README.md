@@ -7,13 +7,13 @@
 简体中文 | [English](README.en.md)
 
 Lightweight Git（轻量 Git）是一个独立的桌面 Git 客户端，使用 Tauri 2、Vue 3、TypeScript 与 Rust 构建。
-它沿用经典的三栏 Git 工作流，默认只让当前聚焦的仓库保持完整刷新，使 20 个仓库同时打开时的内存占用控制在 200 MiB 以内。
+它沿用经典的三栏 Git 工作流，默认只对当前仓库进行完整刷新。20 仓库空闲内存目标为 200 MiB。
 
 项目仓库：<https://github.com/xiaoyuan0459/lightweight-git>
 
 ## 参考项目
 
-本项目的界面布局、三栏工作流与 Git 操作习惯参考了 [Rebased](https://github.com/xiaoyuan0459/Rebased)（基于 IntelliJ 平台的 Git 客户端，上游项目为 [DetachHead/rebased](https://github.com/DetachHead/rebased)）。需求梳理与功能对照见 [docs/README.md](docs/README.md) 与 [Rebased 操作对照表](docs/reference-actions.md)。
+本项目的界面布局、三栏工作流与 Git 操作习惯参考了 [Rebased](https://github.com/xiaoyuan0459/Rebased)（基于 IntelliJ 平台的 Git 客户端，上游项目为 [DetachHead/rebased](https://github.com/DetachHead/rebased)）。
 
 页面、交互与 Git 执行层均为独立实现（TypeScript / Vue 3 + Rust），不复用 Rebased 的源码，也不依赖 IntelliJ 平台或 JVM。项目早期曾使用“Rebased Lite”作为临时名称，自 0.2.1 起统一更名为 **Lightweight Git（轻量 Git）**。
 
@@ -34,16 +34,6 @@ Lightweight Git（轻量 Git）是一个独立的桌面 Git 客户端，使用 T
 ## 托管平台评审
 
 在受信任的仓库中打开评审对话框，可浏览或创建 [GitHub Pull Request](https://docs.github.com/en/rest/pulls/pulls) 或 [GitLab.com Merge Request](https://docs.gitlab.com/api/merge_requests/)。列表支持状态筛选、分页与纯文本描述。创建评审前请先推送源分支。GitHub 支持带 upstream 远端的 fork；GitLab 支持同一项目内的分支，包括嵌套群组中的项目。批准与合并请使用浏览器链接完成。
-
-## 目录结构
-
-- `crates/git-core`：系统 Git 进程执行器（`GIT_LITERAL_PATHSPECS=1`）、porcelain v2 状态解析、分页提交图、带容量上限的差异读取、指纹校验、双模式提交引擎，以及冲突 / 变基 / 储藏 / 远端 / 工作树 / LFS 操作。
-- `crates/storage`：位于应用数据目录的 SQLite 持久化层，保存有容量上限的仓库快照、按分支隔离的草稿、搁置、变更列表、操作日志与恢复记录。
-- `crates/workspace`：带优先级的读取调度器（最多 2 个并发 Git 读操作）、逐仓库写锁、最多 2 个实时监视器、视图代际取消、一次性受保护计划，以及内存有界的日志 / 差异缓存。
-- `src-tauri`：轻量 Tauri 2 桌面外壳、最小权限 capability、IPC 命令，以及基于真实 Git 的桌面端到端测试框架。
-- `src/`：Vue 3 + TypeScript + Vite 界面（`stores/` 拆分为 `state`、`tabs`、`workspace`、`plans`）。
-- `tests/`：Vue 状态集成测试、前端单元测试与真实 Git 的 IPC 场景测试（`desktop.e2e.mjs`）；IPC 测试用测试运行时替换 WebView 传输层。
-- `scripts/`：图标生成（`generate-icons.mjs`）、20 仓库基准夹具生成（`generate-fixture.mjs`）与跨平台内存基准脚本（`measure-memory.mjs`）。
 
 ## 下载与安装
 
@@ -69,51 +59,18 @@ Lightweight Git（轻量 Git）是一个独立的桌面 Git 客户端，使用 T
 - **平台 WebView 与 Tauri 依赖**（Windows 需 WebView2，macOS 需 Xcode CLI tools，Linux 需 `libwebkit2gtk-4.1-dev` 等，参见 [.github/workflows/ci.yml](.github/workflows/ci.yml)）
 - **Git LFS**（可选，LFS 相关操作与 LFS 端到端场景需要）
 
-## 开发、测试与发布构建
+## 本地开发
 
-在仓库根目录执行：
-
-```sh
-pnpm install --frozen-lockfile
-pnpm typecheck
-pnpm test
-pnpm build
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-pnpm tauri dev
-```
-
-构建发布二进制与平台安装包：
-
-```sh
-pnpm tauri build --no-bundle   # 仅便携二进制
-pnpm tauri build               # 二进制 + 各平台安装包（NSIS/MSI/DMG/DEB/AppImage）
-```
-
-## 发布流程
-
-发布由标签驱动。先更新 `package.json`、`Cargo.toml`（`[workspace.package]`）与 `src-tauri/tauri.conf.json` 中的版本号，在 `CHANGELOG.md` 添加对应章节，然后推送版本标签：
-
-```sh
-git tag -a v0.2.1 -m "Lightweight Git 0.2.1"
-git push origin v0.2.1
-```
-
-`Release Build & Publish` 工作流会校验标签与项目版本一致，在 Windows、macOS（arm64 + x64）与 Linux 上构建安装包，并把带版本号的安装包、便携二进制和取自 `CHANGELOG.md` 的发布说明发布到 GitHub Release。手动 `workflow_dispatch` 只构建并上传工作流产物，不发布 Release。
+安装[所需依赖](#环境要求)后，运行 `pnpm install --frozen-lockfile` 和 `pnpm tauri dev`。检查项见 [CI](.github/workflows/ci.yml)，安装包构建与发布见 [Release](.github/workflows/release.yml)。
 
 ## 内存基准
 
-生成 20 仓库完整夹具并测量 5 轮空闲内存（详见 [docs/m0-windows-baseline.md](docs/m0-windows-baseline.md)）：
+运行 `pnpm tauri build --no-bundle`，首次在空目录生成夹具用 `pnpm bench:fixture --profile full`，随后运行 `pnpm bench:verify`。可对照 [Windows 历史测量](tests/fixtures/windows-memory.json)。
 
-```sh
-node scripts/generate-fixture.mjs --profile full --out .bench-fixture
-node scripts/measure-memory.mjs --bin target/release/lightweight-git.exe --mode 20-repos --repos-file .bench-fixture/repos.txt --visit-all --settle 60 --duration 120 --rounds 5 --out .bench-output
-```
+发布测量结果前，人工核对可见窗口中加载的工作区和系统 WebView 进程归属。
 
 ## 文档与社区
 
-- [需求与开发方案](docs/README.md)：范围、交付阶段、验收协议与参考边界。
 - [贡献指南](CONTRIBUTING.md) 与 [行为准则](CODE_OF_CONDUCT.md)。
 - [安全策略](SECURITY.md)：请通过私密渠道报告漏洞。
 - [更新日志](CHANGELOG.md) 与 [GitHub Releases](https://github.com/xiaoyuan0459/lightweight-git/releases)。

@@ -42,6 +42,7 @@ function runGit(cwd, args, input = null) {
     env: {
       ...process.env,
       GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null",
       GIT_TERMINAL_PROMPT: "0",
     },
   });
@@ -153,6 +154,10 @@ function addActiveChanges(repoDir, dirtyCount) {
 
 function main() {
   const opts = parseArgs(process.argv.slice(2));
+  if (!["quick", "full"].includes(opts.profile)) throw new Error("Expected --profile quick or full");
+  if (fs.existsSync(opts.out) && fs.readdirSync(opts.out).length) {
+    throw new Error("Fixture output must be empty. Choose a new --out directory.");
+  }
   const isFull = opts.profile === "full";
   const coldCommits = isFull ? 1000 : 50;
   const coldFiles = isFull ? 1000 : 64;
@@ -178,6 +183,9 @@ function main() {
 
   const reposFile = path.join(opts.out, "repos.txt");
   fs.writeFileSync(reposFile, manifest.join("\n") + "\n", "utf8");
+  fs.writeFileSync(path.join(opts.out, "fixture.json"), JSON.stringify({
+    profile: opts.profile, seed: opts.seed, repos: manifest.map(dir => path.basename(dir)),
+  }));
   console.log(`[fixture] created 20 repositories under ${opts.out}`);
   console.log(`[fixture] manifest written to ${reposFile}`);
 }

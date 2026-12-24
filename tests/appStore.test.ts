@@ -275,6 +275,46 @@ test("initializeWorkspace focuses active repository rather than index 0", async 
   assert.equal(store.state.activeWorktreeId, "wt-active");
 });
 
+test("changing commit mode and cancelling amend preserve the draft without Git writes", async t => {
+  const { handlers, savedDrafts } = makeDefaultHandlers();
+  const calls: string[] = [];
+  mockIPC((cmd, args = {}) => {
+    calls.push(cmd);
+    return handlers[cmd]?.(args as Record<string, unknown>) ?? null;
+  }, { shouldMockEvents: true });
+  await store.focusRepository("wt1");
+  t.after(() => { delete store.state.commitModeOverrides.wt1; });
+  calls.length = 0;
+  store.state.commitMessage = "unfinished";
+  store.state.checkedHunks = { "a.txt": ["h1"] };
+  for (const mode of ["stage", "checkbox"] as const) {
+    await store.switchCommitMode(mode, "workspace");
+    assert.equal(store.effectiveCommitMode.value, mode);
+    assert.equal(store.state.commitMessage, "unfinished");
+    assert.deepEqual(store.state.checkedHunks["a.txt"], ["h1"]);
+  }
+  await store.toggleAmend(true);
+  store.state.commitMessage = "replacement";
+  await store.toggleAmend(false);
+  assert.equal(store.state.commitMessage, "unfinished");
+  assert.equal(savedDrafts.get("wt1:main")?.message, "unfinished");
+  assert.equal(calls.filter(cmd => cmd === "read_status").length, 2);
+  const allowed = new Set([
+    "read_status", "list_branches", "list_stashes", "list_shelves", "list_changelists", "list_tags",
+    "inspect_repo_capabilities", "load_draft", "save_draft", "save_view_state",
+  ]);
+  assert.deepEqual(calls.filter(cmd => !allowed.has(cmd)), []);
+});
+
+test("default shortcut names and bindings are unique on both platforms", async () => {
+  const { SHORTCUT_DEFINITIONS } = await import("../src/composables/useShortcuts.ts");
+  for (const key of ["id", "defaultWin", "defaultMac"] as const) {
+    const entries = SHORTCUT_DEFINITIONS.map(def => def[key].trim().toLowerCase());
+    assert.ok(entries.every(Boolean));
+    assert.equal(new Set(entries).size, entries.length, key);
+  }
+});
+
 test("branch switch flushes active draft to previous branch and isolates editor per branch", async () => {
   let currentBranch = "main";
   const { handlers, savedDrafts } = makeDefaultHandlers({

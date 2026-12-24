@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { reformatCommitMessage } from "../src/utils/commitFormat.ts";
+import { isCommitPreviewShortcut } from "../src/utils/commitShortcut.ts";
 import { buildCompactFileTree, collectFolderKeys, flattenFileTree } from "../src/utils/fileTree.ts";
 import { applyHighlightRanges, computeIntralineDiff } from "../src/utils/intralineDiff.ts";
 import { markOverlayDismissed, wasOverlayJustDismissed } from "../src/utils/overlayGuard.ts";
@@ -13,6 +14,19 @@ import {
   resolveInitialRepoId,
   shouldFlushDraftBeforeBranchChange,
 } from "../src/utils/workspaceState.ts";
+
+test("commit preview ignores text input, IME conversion and key repeats", () => {
+  const enter = { key: "Enter", keyCode: 13, ctrlKey: false, metaKey: false, isComposing: false, repeat: false };
+  assert.equal(isCommitPreviewShortcut(enter, false), false);
+  for (const key of ["ctrlKey", "metaKey"]) {
+    const shortcut = { ...enter, [key]: true };
+    assert.equal(isCommitPreviewShortcut(shortcut, false), true);
+    assert.equal(isCommitPreviewShortcut(shortcut, true), false);
+    for (const change of [{ key: " " }, { keyCode: 229 }, { isComposing: true }, { repeat: true }]) {
+      assert.equal(isCommitPreviewShortcut({ ...shortcut, ...change }, false), false);
+    }
+  }
+});
 
 test("tokenizeLine classifies Rust keywords, types, functions, strings, numbers, and comments", () => {
   const line = 'pub fn parse(x: RepoState) -> u64 { let msg = "ok"; return 42; // done';

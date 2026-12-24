@@ -82,7 +82,7 @@ fn experiment_1_commit_only_path_counterexample_commits_both_hunks() {
     let (runner, repo_dir) = setup_two_file_repo(&temp);
 
     // Stage A1 only via temporary check, or observe `git commit --only -- "file A.txt"`.
-    // In `experiments.md` scenario 1, A1 is staged, A2 is unstaged, and `git commit --only -- "file A.txt"` commits BOTH A1 and A2.
+    // A pathspec commits both hunks of the file, including unstaged A2.
     let id = resolve_identity(&runner, &repo_dir, false).unwrap();
     let diff = read_diff(
         &runner,

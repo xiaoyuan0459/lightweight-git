@@ -7,13 +7,13 @@
 [简体中文](README.md) | English
 
 Lightweight Git is a standalone desktop Git client built with Tauri 2, Vue 3, TypeScript, and Rust.
-It keeps the classic 3-pane Git workflow and only refreshes the focused repository in full by default, so 20-repo workspaces stay within the 200 MiB memory budget.
+The 3-pane workspace fully refreshes only the focused repository by default. The idle memory target for 20 repositories is 200 MiB.
 
 Repository: <https://github.com/xiaoyuan0459/lightweight-git>
 
 ## Reference project
 
-The layout, 3-pane workflow, and Git interaction habits of this project reference [Rebased](https://github.com/xiaoyuan0459/Rebased) (an IntelliJ-platform Git client; upstream project [DetachHead/rebased](https://github.com/DetachHead/rebased)). See [docs/README.md](docs/README.md) (Chinese) and the [Rebased action comparison](docs/reference-actions.md) (Chinese) for the requirements and feature mapping.
+The layout, 3-pane workflow, and Git interaction habits of this project reference [Rebased](https://github.com/xiaoyuan0459/Rebased) (an IntelliJ-platform Git client; upstream project [DetachHead/rebased](https://github.com/DetachHead/rebased)).
 
 The UI and Git execution layer are implemented independently in TypeScript / Vue 3 + Rust. No source code from Rebased is reused, and the app does not depend on the IntelliJ platform or a JVM. The project used "Rebased Lite" as a temporary name during early development and was renamed to **Lightweight Git** in 0.2.1.
 
@@ -34,16 +34,6 @@ The UI and Git execution layer are implemented independently in TypeScript / Vue
 ## Hosted reviews
 
 Open the review dialog in a trusted repository to browse or create [GitHub pull requests](https://docs.github.com/en/rest/pulls/pulls) or [GitLab.com merge requests](https://docs.gitlab.com/api/merge_requests/). The list supports status filters, paging, and plain text descriptions. Push the source branch before creating a review. GitHub supports a fork with an upstream remote. GitLab supports branches in the same project, including projects in nested groups. Use the browser link for approvals and merges.
-
-## Workspace layout
-
-- `crates/git-core`: System Git process runner (`GIT_LITERAL_PATHSPECS=1`), porcelain v2 status parser, paginated commit graph, capped diff reader, fingerprint verification, dual-mode commit engine, conflict/rebase/stash/remote/worktree/LFS operations.
-- `crates/storage`: SQLite persistence in the app data directory with capped repository snapshots, branch-scoped drafts, Shelves, changelists, operation logs, and recovery records.
-- `crates/workspace`: Priority-aware read scheduler (max 2 concurrent Git reads), per-repo write locks, max 2 live watchers, view-generation cancellation, single-use guarded plans, and memory-bounded log/diff caches.
-- `src-tauri`: Thin Tauri 2 desktop shell, least-privilege capabilities, IPC commands, and real-Git desktop E2E harness.
-- `src/`: Vue 3 + TypeScript + Vite UI (`stores/` split into `state`, `tabs`, `workspace`, `plans`).
-- `tests/`: Vue store integration tests, frontend unit tests, and real-Git IPC scenarios (`desktop.e2e.mjs`). The IPC harness replaces the WebView transport with a test runtime.
-- `scripts/`: Icon generator (`generate-icons.mjs`), 20-repo benchmark fixture generator (`generate-fixture.mjs`), and cross-platform memory benchmark runner (`measure-memory.mjs`).
 
 ## Downloads
 
@@ -69,51 +59,18 @@ Trace inclusion in the GitHub URL is off by default. If enabled, only the newest
 - **Platform WebView & Tauri prerequisites** (WebView2 on Windows, Xcode CLI tools on macOS, `libwebkit2gtk-4.1-dev` etc. on Linux — see [.github/workflows/ci.yml](.github/workflows/ci.yml))
 - **Git LFS** (optional, required for LFS operations and the LFS E2E scenario)
 
-## Development, testing & release build
+## Development
 
-Run inside the repository root:
-
-```sh
-pnpm install --frozen-lockfile
-pnpm typecheck
-pnpm test
-pnpm build
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-pnpm tauri dev
-```
-
-Build release binary and platform installers:
-
-```sh
-pnpm tauri build --no-bundle   # portable binary only
-pnpm tauri build               # binary + OS installers (NSIS/MSI/DMG/DEB/AppImage)
-```
-
-## Releasing
-
-Releases are tag-driven. Update the version in `package.json`, `Cargo.toml` (`[workspace.package]`), and `src-tauri/tauri.conf.json`, add the matching section to `CHANGELOG.md`, then push a version tag:
-
-```sh
-git tag -a v0.2.1 -m "Lightweight Git 0.2.1"
-git push origin v0.2.1
-```
-
-The `Release Build & Publish` workflow verifies that the tag matches the project version, builds installers on Windows, macOS (arm64 + x64), and Linux, and publishes the GitHub Release with versioned installers, portable binaries, and release notes from `CHANGELOG.md`. Manual `workflow_dispatch` runs build and upload installers as workflow artifacts without publishing a release.
+Install the [prerequisites](#prerequisites), then run `pnpm install --frozen-lockfile` and `pnpm tauri dev`. See the [CI checks](.github/workflows/ci.yml) and [release workflow](.github/workflows/release.yml).
 
 ## Memory benchmark
 
-Generate the 20-repo full-profile fixture and measure 5-round idle memory (see [docs/m0-windows-baseline.md](docs/m0-windows-baseline.md)):
+Run `pnpm tauri build --no-bundle`. Generate the full fixture once in an empty directory with `pnpm bench:fixture --profile full`, then run `pnpm bench:verify`. Compare the [historical Windows measurements](tests/fixtures/windows-memory.json).
 
-```sh
-node scripts/generate-fixture.mjs --profile full --out .bench-fixture
-node scripts/measure-memory.mjs --bin target/release/lightweight-git.exe --mode 20-repos --repos-file .bench-fixture/repos.txt --visit-all --settle 60 --duration 120 --rounds 5 --out .bench-output
-```
+Before publishing measurements, check the workspace loaded in the visible window and which WebView processes belong to the app.
 
 ## Documentation & community
 
-- [Requirements and engineering notes](docs/README.md) (Chinese): scope, delivery stages, verification protocols, and reference boundaries.
 - [Contributing guide](CONTRIBUTING.md) (Chinese) and [Code of conduct](CODE_OF_CONDUCT.md).
 - [Security policy](SECURITY.md) (Chinese): please report vulnerabilities privately.
 - [Changelog](CHANGELOG.md) (Chinese) and [release notes](https://github.com/xiaoyuan0459/lightweight-git/releases).

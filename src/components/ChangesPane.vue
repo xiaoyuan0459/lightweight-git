@@ -14,6 +14,7 @@ import {
   schedulePersistDraft, setError, state, switchCommitMode, t, toggleAmend,
 } from "../stores/appStore";
 import { reformatCommitMessage } from "../utils/commitFormat";
+import { isCommitPreviewShortcut } from "../utils/commitShortcut";
 import { buildCompactFileTree, collectFolderKeys, flattenFileTree, type FlatTreeRow } from "../utils/fileTree";
 import { canContinueOrAbortOngoingOp, canSkipOngoingOp, formatOngoingOpLabel, normalizeOngoingOp } from "../utils/gitStates";
 import { markOverlayDismissed } from "../utils/overlayGuard";
@@ -391,8 +392,7 @@ const authorSourceLabel = computed(() => {
 });
 
 function onMessageKeyDown(event: KeyboardEvent) {
-  if (isComposing.value || event.isComposing || event.keyCode === 229) return;
-  if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+  if (isCommitPreviewShortcut(event, isComposing.value)) {
     event.preventDefault();
     if (!validationReason.value) void openCommitPreview(false);
   }

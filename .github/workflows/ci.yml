@@ -73,6 +73,9 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Check workspace dependencies, versions and tracked files
+        run: pnpm check:workspace
+
       - name: Frontend typecheck
         run: pnpm typecheck
 
@@ -86,10 +89,10 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Rust clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Rust workspace tests
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
 
       - name: Build Tauri release binary
         shell: bash

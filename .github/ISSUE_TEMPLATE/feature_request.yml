@@ -7,7 +7,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        请先确认该需求是否已在路线图中：docs/README.md。描述使用场景比描述具体控件更有帮助。
+        请描述你想完成的 Git 操作，以及目前遇到的障碍。
   - type: textarea
     id: problem
     attributes:

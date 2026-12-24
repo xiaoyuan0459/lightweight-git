@@ -2,16 +2,18 @@ import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { budget, meetsMemoryBudget } from "./memory-budget.mjs";
 
 function parseArgs(argv) {
   const args = {
-    bin: "",
+    bin: path.resolve("target/release", process.platform === "win32" ? "lightweight-git.exe" : "lightweight-git"),
     mode: "20-repos",
     reposFile: "",
     visitAll: false,
-    settle: 60,
-    duration: 120,
-    rounds: 5,
+    settle: budget.settle,
+    duration: budget.duration,
+    rounds: budget.rounds,
+    requirePass: false,
     out: path.resolve(process.cwd(), ".bench-output"),
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -21,15 +23,41 @@ function parseArgs(argv) {
     else if (k === "--mode" && v) { args.mode = v; i += 1; }
     else if (k === "--repos-file" && v) { args.reposFile = path.resolve(v); i += 1; }
     else if (k === "--visit-all") { args.visitAll = true; }
+    else if (k === "--require-pass") { args.requirePass = true; }
     else if (k === "--settle" && v) { args.settle = Number(v); i += 1; }
     else if (k === "--duration" && v) { args.duration = Number(v); i += 1; }
     else if (k === "--rounds" && v) { args.rounds = Number(v); i += 1; }
     else if (k === "--out" && v) { args.out = path.resolve(v); i += 1; }
+    else throw new Error("Invalid or incomplete benchmark option");
+  }
+  if (!Number.isSafeInteger(args.settle) || args.settle < 0 ||
+      !Number.isSafeInteger(args.duration) || args.duration < 1 ||
+      !Number.isSafeInteger(args.rounds) || args.rounds < 1) {
+    throw new Error("Invalid settle, duration or round count");
+  }
+  if (args.mode !== "empty-shell" && (args.mode !== "20-repos" || !args.reposFile)) {
+    throw new Error("Expected --mode empty-shell or --mode 20-repos --repos-file <file>");
   }
   if (!args.bin || !fs.existsSync(args.bin)) {
     throw new Error(`Release binary not found: ${args.bin}`);
   }
   return args;
+}
+
+function readFixture(reposFile) {
+  const repos = fs.readFileSync(reposFile, "utf8").split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  const paths = repos.map(dir => fs.realpathSync(dir));
+  if (new Set(paths).size !== 20 || paths.length !== 20 || paths.some(dir => !fs.existsSync(path.join(dir, ".git")))) {
+    throw new Error("Expected 20 distinct local Git working trees");
+  }
+  const dir = path.dirname(reposFile);
+  const file = path.join(dir, "fixture.json");
+  if (!fs.existsSync(file)) return "unknown";
+  const { profile, repos: names } = JSON.parse(fs.readFileSync(file, "utf8"));
+  if (!["full", "quick"].includes(profile) || !Array.isArray(names) || names.length !== paths.length ||
+      !names.every((name, i) => typeof name === "string" && name === path.basename(name) &&
+        path.join(dir, name) === path.resolve(repos[i]))) return "unknown";
+  return profile;
 }
 
 function sleep(ms) {
@@ -216,8 +244,10 @@ for ($i = 0; $i -lt ${durationSec}; $i++) {
     }
   }
 
+  if (-not $seen.Contains($root)) { $unverifiedReasons += 'Missing main process' }
+  if ($roles.role -notcontains 'renderer') { $unverifiedReasons += 'Missing WebView renderer' }
   $samples += [pscustomobject]@{
-    verified = (($seen.Count -gt 0) -and (-not $incomplete))
+    verified = (($unverifiedReasons.Count -eq 0) -and (-not $incomplete))
     unverifiedReasons = $unverifiedReasons
     primaryMiB = [Math]::Round($privWs / 1048576, 3)
     rawSumMiB = [Math]::Round($rawWs / 1048576, 3)
@@ -279,6 +309,7 @@ function sampleLinux(rootPid) {
       const smaps = fs.readFileSync(`/proc/${pid}/smaps_rollup`, "utf8");
       const pssMatch = smaps.match(/^Pss:\s+(\d+)/m);
       const rssMatch = smaps.match(/^Rss:\s+(\d+)/m);
+      if (!pssMatch || !rssMatch) verified = false;
       pssKb += pssMatch ? Number(pssMatch[1]) : 0;
       rssKb += rssMatch ? Number(rssMatch[1]) : 0;
     } catch {
@@ -382,6 +413,8 @@ async function runRound(opts, roundIndex) {
     ...process.env,
     LIGHTWEIGHT_GIT_DATA_DIR: dataDir,
   };
+  delete env.LIGHTWEIGHT_GIT_SEED_REPOS_FILE;
+  delete env.LIGHTWEIGHT_GIT_BENCH_VISIT_ALL;
   if (opts.mode === "20-repos" && opts.reposFile) {
     env.LIGHTWEIGHT_GIT_SEED_REPOS_FILE = opts.reposFile;
   }
@@ -432,11 +465,16 @@ async function runRound(opts, roundIndex) {
       }
     }
   } finally {
-    killTree(child.pid);
+    if (child.exitCode === null && child.signalCode === null) killTree(child.pid);
     await sleep(400);
     await cleanupDirWithRetry(dataDir);
   }
 
+  if (primarySamples.length !== opts.duration ||
+      ![...primarySamples, ...rawSamples].every(value => Number.isFinite(value) && value > 0)) {
+    verified = false;
+    unverifiedReasonsSet.add("Missing or invalid memory samples");
+  }
   const sorted = [...primarySamples].sort((a, b) => a - b);
   const rawSorted = [...rawSamples].sort((a, b) => a - b);
   const p50 = quantile(sorted, 0.5);
@@ -454,13 +492,14 @@ async function runRound(opts, roundIndex) {
     maxMiB,
     rawWsOrRssP95MiB: rawP95,
     maxProcesses: maxProcs,
-    passed200MiB: verified && p95 <= 200,
+    passed200MiB: verified && p95 <= budget.limitMiB,
     lastRoleBreakdown,
   };
 }
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
+  const fixtureProfile = opts.mode === "20-repos" ? readFixture(opts.reposFile) : null;
   fs.mkdirSync(opts.out, { recursive: true });
   const envVersions = detectEnvironmentVersions();
   const rounds = [];
@@ -469,26 +508,28 @@ async function main() {
     rounds.push(await runRound(opts, r));
   }
 
-  const overallPass = rounds.every((r) => r.passed200MiB);
   const report = {
     environment: envVersions,
+    fixtureProfile,
     mode: opts.mode,
     visitAll: opts.visitAll,
     settleSeconds: opts.settle,
     durationSeconds: opts.duration,
-    overallPass,
     rounds,
   };
+  const overallPass = meetsMemoryBudget(report);
+  report.overallPass = overallPass;
+  if (opts.requirePass && !overallPass) process.exitCode = 1;
   fs.writeFileSync(path.join(opts.out, "report.json"), JSON.stringify(report, null, 2));
 
   const mdLines = [
     `# Lightweight Git 内存基线报告 (${envVersions.os})`,
     "",
     `- Git: \`${envVersions.gitVersion}\` · WebView2: \`${envVersions.webviewVersion}\``,
-    `- 模式: \`${opts.mode}\` (visitAll=${opts.visitAll}) · 静置: ${opts.settle}s · 采样: ${opts.duration}s (1 Hz) · 轮次: ${opts.rounds}`,
-    `- 结论: **${overallPass ? "PASS (<= 200 MiB)" : "FAILED / UNVERIFIED"}**`,
+    `- \`${opts.mode}\` · ${fixtureProfile ?? "shell"} · visitAll=${opts.visitAll} · 静置 ${opts.settle}s · 采样 ${opts.duration}s · ${opts.rounds} 轮`,
+    `- 完整基准 **${overallPass ? "通过" : "未达标或证据不足"}**`,
     "",
-    "| 轮次 | 主指标 | 中位数 (MiB) | P95 (MiB) | 最大值 (MiB) | 原始WS/RSS P95 (MiB) | 进程数 | 口径状态 |",
+    `| 轮次 | 主指标 | 中位数 (MiB) | P95 (MiB) | 最大值 (MiB) | 原始WS/RSS P95 (MiB) | 进程数 | 单轮 P95 ≤ ${budget.limitMiB} MiB |`,
     "| ---: | --- | ---: | ---: | ---: | ---: | ---: | --- |",
     ...rounds.map(
       (r) =>
