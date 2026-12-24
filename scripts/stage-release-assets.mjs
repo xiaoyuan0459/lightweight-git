@@ -58,7 +58,18 @@ if (!arch) {
 const targetDir = resolve(repoRoot, options['target-dir'] ?? 'target/release');
 const outDir = resolve(repoRoot, options.out ?? 'release-assets');
 const { version } = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8'));
+const { productName } = JSON.parse(readFileSync(join(repoRoot, 'src-tauri/tauri.conf.json'), 'utf8'));
 const prefix = `lightweight-git-${version}-${platform}-${arch}`;
+const bundleArch = platform === 'linux' && arch === 'x86_64' ? 'amd64' : arch;
+const stem = `${productName}_${version}_${bundleArch}`;
+
+function isCurrentBundle(name, suffix) {
+  if (suffix === '.rpm') {
+    return name.startsWith(`${productName}-${version}-`) && name.endsWith(`.${arch}.rpm`);
+  }
+  if (suffix === '.msi') return name.startsWith(`${stem}_`) && name.endsWith(suffix);
+  return name === stem + suffix;
+}
 
 function findRootFile(relativePath) {
   const file = join(targetDir, relativePath);
@@ -75,13 +86,12 @@ function findBundleFile(relativeDir, suffix, { optional = false } = {}) {
     throw new Error(`Missing bundle directory: ${dir}`);
   }
   const matches = readdirSync(dir)
-    .filter((name) => name.endsWith(suffix) && statSync(join(dir, name)).isFile())
-    .sort();
-  if (matches.length === 0) {
-    if (optional) return null;
-    throw new Error(`No ${suffix} file found in ${dir}`);
+    .filter((name) => isCurrentBundle(name, suffix) && statSync(join(dir, name)).isFile());
+  if (optional && matches.length === 0) return null;
+  if (matches.length !== 1) {
+    throw new Error(`Expected one ${suffix} for ${prefix} in ${dir}, found ${matches.length}`);
   }
-  return join(dir, matches[matches.length - 1]);
+  return join(dir, matches[0]);
 }
 
 const assets = [];
