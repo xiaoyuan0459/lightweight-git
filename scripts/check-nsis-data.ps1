@@ -1,7 +1,23 @@
 # Execute only the two application macros. No real install, shortcuts or registry writes.
-param([string]$MakeNsis = (Join-Path $env:LOCALAPPDATA 'tauri\NSIS\makensis.exe'))
+param([string]$MakeNsis)
 $ErrorActionPreference = 'Stop'
-if (!(Test-Path -LiteralPath $MakeNsis)) { $MakeNsis = (Get-Command makensis.exe).Source }
+if (!$MakeNsis) {
+    # Clean Tauri builds cache the compiler in NSIS-<version> without changing PATH.
+    $cache = Join-Path $env:LOCALAPPDATA 'tauri'
+    $candidates = @(
+        if ($env:NSIS_PATH) { Join-Path $env:NSIS_PATH 'makensis.exe' }
+        if (Test-Path -LiteralPath $cache -PathType Container) {
+            Get-ChildItem -LiteralPath $cache -Directory -Filter 'NSIS-*' |
+                Where-Object { $_.Name -match '^NSIS-\d+(\.\d+){1,3}$' } |
+                Sort-Object { [version]$_.Name.Substring(5) } -Descending |
+                ForEach-Object { Join-Path $_.FullName 'makensis.exe' }
+            Join-Path $cache 'NSIS\makensis.exe'
+        }
+        (Get-Command makensis.exe -CommandType Application -ErrorAction SilentlyContinue).Source
+    )
+    $MakeNsis = $candidates | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
+    if (!$MakeNsis) { throw 'NSIS compiler missing. Build the Tauri NSIS installer first or specify -MakeNsis.' }
+}
 $parent = (Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).ProviderPath
 $name = "lg-nsis-$([guid]::NewGuid().ToString('N'))"
 $root = (New-Item -ItemType Directory -Path (Join-Path $parent $name)).FullName
