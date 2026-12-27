@@ -126,9 +126,7 @@ impl WorkspaceManager {
                 )?;
                 for path in added.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()) {
                     let path = std::str::from_utf8(path).map_err(|_| stale("无法安全核对目标路径"))?;
-                    let abs = safe_join_repo_path(&id.worktree_root, path)?;
-                    if abs.symlink_metadata().is_ok() || abs.ancestors().skip(1).take_while(|a| *a != id.worktree_root).any(|a| a.is_file())
-                    {
+                    if git_core::process::check_restore_path(&id.worktree_root, path)? {
                         return Err(stale("目标包含会覆盖本地文件的新增路径，请先移走相关文件"));
                     }
                 }

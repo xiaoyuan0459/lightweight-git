@@ -471,8 +471,10 @@ await scenario("literal bracket filenames stay isolated in stashSave, stashPop, 
   assert.equal(read("a[12].txt"),"orig-bracket\n");
   assert.equal(read("a1.txt"),"dirty-one\n");
 
-  const popped = await api.stashPop(id,"stash@{0}");
+  const [entry] = await api.listStashes(id);
+  const popped = await api.stashPop(id,entry.reference,entry.oid);
   assert.equal(popped.hadConflicts,false);
+  assert.equal((await api.listStashes(id)).length,0);
   assert.equal(read("a[12].txt"),"dirty-bracket\n");
   assert.equal(read("a1.txt"),"dirty-one\n");
 
@@ -641,6 +643,105 @@ await scenario("Git LFS inspect, list, fetch, pull, prune, and untrusted guard",
   await api.trustRepository(id,false);
   await assert.rejects(() => api.lfsPull(id));
 });
+
+await scenario("stale stash slots cannot apply, pop or drop a newer stash", async ({id,git,write,read}) => {
+  write("b","first\n");
+  await api.stashSave(id,"first",false,[]);
+  const [selected] = await api.listStashes(id);
+  write("b","second\n");
+  git("stash","push","-m","second");
+  const before = git("stash","list","--format=%H");
+  for (const op of [api.stashApply,api.stashPop,api.stashDrop]) {
+    await assert.rejects(op(id,selected.reference,selected.oid),{code:"STALE_PLAN"});
+    assert.equal(read("b"),"old\n");
+    assert.equal(git("stash","list","--format=%H"),before);
+  }
+  const [,moved] = await api.listStashes(id);
+  await api.stashApply(id,moved.reference,selected.oid);
+  assert.equal(read("b"),"first\n");
+  await api.stashDrop(id,moved.reference,selected.oid);
+  assert.equal(git("stash","list","--format=%H"),before.split("\n")[0]);
+});
+
+await scenario("branch checkout cannot restore a like-named path", async ({id,git,write,read}) => {
+  git("branch","b");
+  write("b","unsaved\n");
+  git("branch","-d","b");
+  await assert.rejects(api.checkoutBranch(id,"b"));
+  assert.equal(read("b"),"unsaved\n");
+  assert.equal(git("branch","--show-current"),"main");
+  write("b","old\n");
+  for (const create of [false,true]) {
+    const {batchItems:[item]} = await execute(await api.planBatchCheckout([id],"b",create));
+    assert.equal(item.status,create ? "succeeded" : "failed");
+    assert.equal(git("branch","--show-current"),create ? "b" : "main");
+  }
+});
+
+for (const rename of [false,true]) {
+  await scenario("recreated " + (rename ? "rename source" : "deleted file") + " is protected from shelve and checkbox commit", async ({id,git,write,read,commit,head}) => {
+    if (rename) git("mv","b","new-name");
+    else git("rm","b");
+    write("b","replacement\n");
+    const original = head(), index = git("write-tree");
+    await assert.rejects(api.shelveChanges(id,"save",[rename ? "new-name" : "b"]),{code:"VALIDATION"});
+    assert.equal((await api.listShelves(id)).length,0);
+    await assert.rejects(commit([whole("b")]),{code:"MIXED_STAGED_CONFLICT"});
+    const batch = await api.planBatchCommit([{worktreeId:id,mode:"checkbox",message:"bulk"}]);
+    assert.equal(batch.batchPreflight[0].status,"skipped");
+    assert.equal(head(),original);
+    assert.equal(git("write-tree"),index);
+    assert.equal(read("b"),"replacement\n");
+    if (rename) assert.equal(read("new-name"),"old\n");
+  });
+}
+
+await scenario("revert and hard reset protect untracked and ignored children of a replaced file", async ({id,dir,git,write,read,head}) => {
+  const first = head();
+  write("b","second\n");
+  git("commit","-am","second");
+  const original = head(), index = git("write-tree");
+  fs.appendFileSync(path.join(dir,".git/info/exclude"),"\nignored-local.txt\n");
+  fs.unlinkSync(path.join(dir,"b"));
+  fs.mkdirSync(path.join(dir,"b"));
+  write("b/child","untracked\n");
+  write("b/ignored-local.txt","ignored\n");
+  write("a","keep me\n");
+  await assert.rejects(api.revertWorkingPaths(id,["a","b"]),{code:"VALIDATION"});
+  for (const target of [first,original]) {
+    const preview = await api.previewReset(id,target);
+    await assert.rejects(api.resetToCommit(id,preview.planId,"hard"));
+    assert.equal(head(),original);
+    assert.equal(git("write-tree"),index);
+    assert.equal(read("a"),"keep me\n");
+    assert.equal(read("b/child"),"untracked\n");
+    assert.equal(read("b/ignored-local.txt"),"ignored\n");
+  }
+});
+
+for (const mode of ["stage","checkbox"]) {
+  await scenario("batch " + mode + " distinguishes rejected commits from committed hook rewrites", async ({id,git,write,head}) => {
+    write("b","unformatted\n");
+    if (mode === "stage") git("add","b");
+    const submit = async () => (await execute(await api.planBatchCommit([{worktreeId:id,mode,message:"format"}]))).batchItems[0];
+    const before = head();
+    await api.writeRepoHook(id,"pre-commit","#!/bin/sh\nexit 1\n",true);
+    const aborted = await submit();
+    assert.equal(head(),before);
+    assert.equal(aborted.status,"failed");
+    assert.equal(aborted.canRetry,true);
+    await api.writeRepoHook(id,"pre-commit","#!/bin/sh\necho formatted > b\ngit add b\n",true);
+    const committed = await submit();
+    assert.equal(git("rev-parse","HEAD^"),before);
+    assert.equal(git("show","HEAD:b"),"formatted");
+    assert.equal(committed.canRetry,false);
+    assert.equal(committed.status,"needsReview");
+    assert.ok(committed.message.includes(head().slice(0,7)));
+    assert.equal((await api.checkRecovery(id))[0][0].newHead,head());
+    const retry = await api.planBatchCommit([{worktreeId:id,mode,message:"format"}]);
+    assert.equal(retry.batchPreflight[0].status,"skipped");
+  });
+}
 
 await scenario("shelving a replaced tracked file rejects before touching descendants", async ({id,dir,git,write,read})=>{
   fs.appendFileSync(path.join(dir,".git/info/exclude"),"\nignored-local.txt\n");

@@ -107,6 +107,20 @@ pub struct RepoStatus {
     pub state_fingerprint: String,
 }
 
+impl RepoStatus {
+    /// The old name can also appear as untracked, or be hidden by an ignore rule.
+    pub fn removed_index_paths(&self) -> std::collections::HashSet<&str> {
+        self.entries
+            .iter()
+            .filter_map(|e| match e.index_status {
+                ChangeKind::Deleted => Some(e.path.as_str()),
+                ChangeKind::Renamed => e.orig_path.as_deref(),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
 pub fn read_status(runner: &GitRunner, identity: &RepoIdentity, untrusted: bool, cancel: Option<&CancelToken>) -> GitResult<RepoStatus> {
     read_status_with_options(runner, identity, untrusted, false, cancel)
 }

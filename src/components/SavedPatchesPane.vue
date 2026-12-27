@@ -30,7 +30,7 @@ const props = defineProps<{
   selectedOrActivePaths: () => string[];
 }>();
 
-const selectedStashRef = ref<string | null>(null);
+const selectedStashOid = ref<string | null>(null);
 const selectedShelfId = ref<string | null>(null);
 const stashDetail = ref<StashDetail | null>(null);
 const detailLoading = ref(false);
@@ -48,15 +48,17 @@ const ctxStash = ref<StashEntry | null>(null);
 const ctxShelf = ref<ShelfSummary | null>(null);
 
 const selectedStash = computed(() =>
-  state.stashes.find((s) => s.reference === selectedStashRef.value) ?? null,
+  state.stashes.find((s) => s.oid === selectedStashOid.value) ?? null,
 );
 const selectedShelf = computed(() =>
   state.shelves.find((s) => s.id === selectedShelfId.value) ?? null,
 );
 
 watch(() => state.activeWorktreeId, () => {
-  selectedStashRef.value = null;
+  selectedStashOid.value = null;
   selectedShelfId.value = null;
+  ctxStash.value = null;
+  ctxShelf.value = null;
   stashDetail.value = null;
   detailError.value = null;
   selectedFilePath.value = null;
@@ -67,12 +69,12 @@ watch(
   [() => state.stashes, () => props.mode, () => state.activeWorktreeId],
   ([stashes]) => {
     if (stashes.length === 0) {
-      selectedStashRef.value = null;
+      selectedStashOid.value = null;
       stashDetail.value = null;
       return;
     }
-    if (!selectedStashRef.value || !stashes.some((s) => s.reference === selectedStashRef.value)) {
-      selectedStashRef.value = stashes[0].reference;
+    if (!selectedStashOid.value) {
+      selectedStashOid.value = stashes[0].oid;
     }
   },
   { immediate: true },
@@ -92,16 +94,16 @@ watch(
   { immediate: true },
 );
 
-watch([selectedStashRef, selectedShelfId], () => {
+watch([selectedStashOid, selectedShelfId], () => {
   selectedFilePath.value = null;
 });
 
 watch(
-  [() => props.mode, selectedStashRef, () => state.activeWorktreeId, () => state.stashes],
-  async ([mode, refName, wtId]) => {
+  [() => props.mode, selectedStash, () => state.activeWorktreeId],
+  async ([mode, entry, wtId]) => {
     detailSeq += 1;
     const seq = detailSeq;
-    if (mode !== "stash" || !refName || !wtId || !state.stashes.some((s) => s.reference === refName)) {
+    if (mode !== "stash" || !entry || !wtId) {
       detailLoading.value = false;
       detailError.value = null;
       stashDetail.value = null;
@@ -110,7 +112,9 @@ watch(
     detailLoading.value = true;
     detailError.value = null;
     try {
-      const detail = await api.readStashDetail(wtId, refName);
+      stashDetail.value = null;
+      const detail = await api.readStashDetail(wtId, entry.reference);
+      if (detail.oid !== entry.oid) throw new Error("暂存记录已变化，请刷新列表后重试");
       if (seq !== detailSeq || wtId !== state.activeWorktreeId) return;
       stashDetail.value = detail;
     } catch (err) {
@@ -211,9 +215,10 @@ async function openStashCombinedDiffFor(entry?: StashEntry | null) {
   if (!wtId || !targetEntry) return;
   try {
     const detail =
-      stashDetail.value && stashDetail.value.reference === targetEntry.reference
+      stashDetail.value?.oid === targetEntry.oid
         ? stashDetail.value
         : await api.readStashDetail(wtId, targetEntry.reference);
+    if (detail.oid !== targetEntry.oid || wtId !== state.activeWorktreeId) throw new Error("暂存记录已变化，请刷新列表后重试");
     const display = formatStashDisplay(targetEntry);
     const targets = detail.files.map((f) => stashFileTarget(detail, f));
     await openCombinedDiffTab(`暂存 · ${display.title}`, targets);
@@ -222,12 +227,15 @@ async function openStashCombinedDiffFor(entry?: StashEntry | null) {
   }
 }
 
-async function runStashApply(refName: string, pop: boolean) {
+async function runStashApply(entry: StashEntry, pop: boolean) {
   const wtId = state.activeWorktreeId;
   if (!wtId || busy.value) return;
   busy.value = true;
   try {
-    const out = pop ? await api.stashPop(wtId, refName) : await api.stashApply(wtId, refName);
+    const apply = pop ? api.stashPop : api.stashApply;
+    const out = await apply(wtId, entry.reference, entry.oid);
+    if (wtId !== state.activeWorktreeId) return;
+    if (!out.stashPreserved) selectedStashOid.value = null;
     await refreshActiveRepo();
     if (out.hadConflicts) {
       state.bannerError = out.summary;
@@ -242,12 +250,14 @@ async function runStashApply(refName: string, pop: boolean) {
   }
 }
 
-async function dropStash(refName: string) {
+async function dropStash(entry: StashEntry) {
   const wtId = state.activeWorktreeId;
   if (!wtId || busy.value) return;
   busy.value = true;
   try {
-    await api.stashDrop(wtId, refName);
+    await api.stashDrop(wtId, entry.reference, entry.oid);
+    if (wtId !== state.activeWorktreeId) return;
+    selectedStashOid.value = null;
     await refreshActiveRepo();
   } catch (err) {
     setError(err);
@@ -297,7 +307,7 @@ function onPatchContextCapture(event: MouseEvent) {
       return;
     }
     ctxStash.value = hit;
-    selectedStashRef.value = hit.reference;
+    selectedStashOid.value = hit.oid;
   } else {
     const rowEl = (event.target as HTMLElement | null)?.closest<HTMLElement>("[data-shelf-id]");
     const shelfId = rowEl?.dataset.shelfId;
@@ -321,7 +331,7 @@ function handlePatchKeyDown(event: KeyboardEvent, idx: number) {
       const next = state.stashes[idx + delta];
       if (!next) return;
       event.preventDefault();
-      selectedStashRef.value = next.reference;
+      selectedStashOid.value = next.oid;
       void nextTick(() => patchListRef.value?.querySelector<HTMLElement>(`[data-patch-idx="${idx + delta}"]`)?.focus());
     } else {
       const next = state.shelves[idx + delta];
@@ -403,12 +413,12 @@ function handleFileKeyDown(event: KeyboardEvent, file: PatchTreeFile, rowIndex: 
                   :data-patch-ref="st.reference"
                   :data-patch-idx="idx"
                   class="patch-row"
-                  :class="{ selected: selectedStashRef === st.reference }"
+                  :class="{ selected: selectedStashOid === st.oid }"
                   role="option"
-                  :aria-selected="selectedStashRef === st.reference"
+                  :aria-selected="selectedStashOid === st.oid"
                   tabindex="0"
                   :title="`${st.reference} · ${st.message}`"
-                  @click="selectedStashRef = st.reference"
+                  @click="selectedStashOid = st.oid"
                   @dblclick="openStashCombinedDiffFor(st)"
                   @keydown="handlePatchKeyDown($event, idx)"
                 >
@@ -454,11 +464,11 @@ function handleFileKeyDown(event: KeyboardEvent, file: PatchTreeFile, rowIndex: 
               @escape-key-down="markOverlayDismissed()"
             >
               <template v-if="ctxStash">
-                <ContextMenuItem class="ui-menu-item" @select="runStashApply(ctxStash.reference, false)">应用（保留记录）</ContextMenuItem>
-                <ContextMenuItem class="ui-menu-item" @select="runStashApply(ctxStash.reference, true)">应用并删除</ContextMenuItem>
+                <ContextMenuItem class="ui-menu-item" @select="runStashApply(ctxStash, false)">应用（保留记录）</ContextMenuItem>
+                <ContextMenuItem class="ui-menu-item" @select="runStashApply(ctxStash, true)">应用并删除</ContextMenuItem>
                 <ContextMenuItem class="ui-menu-item" @select="openStashCombinedDiffFor(ctxStash)">查看组合差异</ContextMenuItem>
                 <ContextMenuSeparator class="ui-menu-sep" />
-                <ContextMenuItem class="ui-menu-item danger" @select="dropStash(ctxStash.reference)">删除此暂存</ContextMenuItem>
+                <ContextMenuItem class="ui-menu-item danger" @select="dropStash(ctxStash)">删除此暂存</ContextMenuItem>
               </template>
               <template v-else-if="ctxShelf">
                 <ContextMenuItem class="ui-menu-item" @select="runUnshelve(ctxShelf.id, false)">恢复（保留记录）</ContextMenuItem>
@@ -557,7 +567,7 @@ function handleFileKeyDown(event: KeyboardEvent, file: PatchTreeFile, rowIndex: 
             class="btn btn-primary"
             :disabled="!selectedStash || busy"
             title="应用选中暂存并保留原记录 (git stash apply)"
-            @click="selectedStash && runStashApply(selectedStash.reference, false)"
+            @click="selectedStash && runStashApply(selectedStash, false)"
           >
             应用
           </button>
@@ -565,14 +575,14 @@ function handleFileKeyDown(event: KeyboardEvent, file: PatchTreeFile, rowIndex: 
             class="btn"
             :disabled="!selectedStash || busy"
             title="应用选中暂存并从列表删除 (git stash pop)"
-            @click="selectedStash && runStashApply(selectedStash.reference, true)"
+            @click="selectedStash && runStashApply(selectedStash, true)"
           >
             应用并删除
           </button>
           <button
             class="mini-action danger-mini footer-end"
             :disabled="!selectedStash || busy"
-            @click="selectedStash && dropStash(selectedStash.reference)"
+            @click="selectedStash && dropStash(selectedStash)"
           >
             删除
           </button>

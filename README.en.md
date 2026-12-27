@@ -26,6 +26,8 @@ The UI and Git execution layer are implemented independently in TypeScript / Vue
 
 ## Previews and recovery
 
+- If a new file occupies the original path of a staged deletion or rename, move the new file aside or unstage the change before shelving or committing it in checkbox mode. Revert and hard reset also check for directories that would obstruct a restored file.
+- Stash numbers can change when another tool updates the list. If an apply, pop, or drop reports a change, refresh and select the entry again. When a batch commit needs review, open the repository, check the commit and index, and resolve its recovery record before another batch commit.
 - The conflict editor verifies the selected file and unmerged index entries before applying a resolution. If another tool has changed the conflict, save any edits you need and reload the file. Resolve binary, non-UTF-8 and special-file conflicts with an external tool.
 - After signing in, check the new push preview and confirm it again. A batch keeps the other repositories' results. Only confirmed failures can enter a retry preview. Check the remote separately when an outcome is unknown.
 - Batch commits show the full set of paths. Checkbox mode in a batch covers all eligible changes in each selected repository. Reset previews show the total and load up to 200 commits per page. Push previews list up to 20 subjects and show the total.
@@ -46,6 +48,10 @@ On Windows, whenever the application directory is writable, runtime data (`state
 In **Settings → Accounts & Credentials**, alongside your system Git `credential.helper`, you can enable the cross-platform **Built-in Encrypted Vault**: encrypted with a user-defined password (`Argon2id + AES-256-GCM`) per account in `<data_dir>/credentials.vault` to isolate multiple projects on the same IP/port, with support for rotating the encryption password and exporting/importing `.lgvault` encrypted files across devices (requiring the encryption password to unlock before use).
 
 > Starting with 0.2.1, the app name, executable, and installer identity are unified as Lightweight Git; release assets from 0.1.0 and 0.2.0 keep their original names.
+
+Multiple instances can save different accounts in a shared vault. If another instance changed the same account or the vault password, lock and unlock the vault and review the latest information before editing again.
+
+When you select data removal in the Windows NSIS uninstaller, it preserves pre-existing `data` directories without an application ownership marker. In directories created and marked by the installer, cleanup targets the application database, vault, diagnostic files and WebView cache. If you used an older or portable build, check for remaining files after uninstalling.
 
 ## Reporting bugs
 

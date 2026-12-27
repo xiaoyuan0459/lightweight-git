@@ -318,7 +318,8 @@ fn cherry_pick_revert_stash_tags_branch_delete_and_follow_blame_work() {
     // Git Stash save / list / apply conflict preservation / drop
     fs::write(repo.join("new.txt"), "hello\nworld\nstashed\n").unwrap();
     stash_save(&runner, &id, "wip-stash", false, &[]).unwrap();
-    assert_eq!(list_stashes(&runner, &id, false).unwrap().len(), 1);
+    let saved = list_stashes(&runner, &id, false).unwrap();
+    assert_eq!(saved.len(), 1);
 
     // Edit working file to conflict with stash
     fs::write(repo.join("new.txt"), "hello\nworld\nconflict-local\n").unwrap();
@@ -327,7 +328,7 @@ fn cherry_pick_revert_stash_tags_branch_delete_and_follow_blame_work() {
         .run_write(Some(&repo), &["commit", "-m", "conflicting edit"], None, None, None)
         .unwrap();
 
-    let pop_res = stash_pop(&runner, &id, "stash@{0}").unwrap();
+    let pop_res = stash_pop(&runner, &id, "stash@{0}", &saved[0].oid).unwrap();
     assert!(pop_res.had_conflicts);
     assert!(pop_res.stash_preserved);
     assert_eq!(list_stashes(&runner, &id, false).unwrap().len(), 1);
@@ -336,9 +337,9 @@ fn cherry_pick_revert_stash_tags_branch_delete_and_follow_blame_work() {
     runner
         .run_write(Some(&repo), &["reset", "--hard", "HEAD~1"], None, None, None)
         .unwrap();
-    let apply_res = stash_apply(&runner, &id, "stash@{0}").unwrap();
+    let apply_res = stash_apply(&runner, &id, "stash@{0}", &saved[0].oid).unwrap();
     assert!(!apply_res.had_conflicts);
-    stash_drop(&runner, &id, "stash@{0}").unwrap();
+    stash_drop(&runner, &id, "stash@{0}", &saved[0].oid).unwrap();
     assert!(list_stashes(&runner, &id, false).unwrap().is_empty());
 
     // Parsed stash subject/branch + stash detail with tracked and untracked files
@@ -354,7 +355,7 @@ fn cherry_pick_revert_stash_tags_branch_delete_and_follow_blame_work() {
     assert!(detail.untracked_oid.is_some());
     assert!(detail.files.iter().any(|f| f.path == "new.txt" && !f.is_untracked));
     assert!(detail.files.iter().any(|f| f.path == "untracked_stash_note.txt" && f.is_untracked));
-    stash_drop(&runner, &id, "stash@{0}").unwrap();
+    stash_drop(&runner, &id, "stash@{0}", &stashes[0].oid).unwrap();
 }
 
 #[test]

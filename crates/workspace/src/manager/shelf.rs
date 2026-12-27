@@ -11,20 +11,12 @@ fn invalid(message: impl Into<String>) -> GitError {
     GitError::Validation { message: message.into() }
 }
 
-// Git restore can recursively replace a directory occupying a tracked file's
-// path, even when its children were not selected or are ignored by Git.
-fn check_shelve_path_shapes(root: &Path, tracked: &[String]) -> GitResult<()> {
+fn check_shelve_targets(root: &Path, tracked: &[String], removed: &HashSet<&str>) -> GitResult<()> {
     for path in tracked {
-        let abs = safe_join_repo_path(root, path)?;
-        let conflict = || invalid(format!("无法搁置 {path}：文件与目录路径冲突；请先分开处理，未修改工作区"));
-        for candidate in abs.ancestors().take_while(|candidate| *candidate != root) {
-            let should_be_dir = candidate != abs.as_path();
-            match fs::symlink_metadata(candidate) {
-                Ok(meta) if meta.is_dir() != should_be_dir => return Err(conflict()),
-                Err(e) if e.kind() == io::ErrorKind::NotADirectory => return Err(conflict()),
-                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
-                _ => {}
-            }
+        if git_core::process::check_restore_path(root, path)? && removed.contains(path.as_str()) {
+            return Err(invalid(format!(
+                "无法搁置：已暂存删除或重命名的 {path} 又被创建，请先移走新文件或取消暂存"
+            )));
         }
     }
     Ok(())
@@ -284,7 +276,8 @@ impl WorkspaceManager {
                     }
                 }
                 let tracked = tracked.into_iter().collect::<Vec<_>>();
-                check_shelve_path_shapes(root, &tracked)?;
+                let removed = status.removed_index_paths();
+                check_shelve_targets(root, &tracked, &removed)?;
                 let all = tracked.iter().chain(untracked.iter()).cloned().collect::<Vec<_>>();
                 let fp = capture_fingerprint(&r, &id, &all)?;
                 let mut blobs = Vec::new();
@@ -347,7 +340,7 @@ impl WorkspaceManager {
                     .map_err(|e| invalid(e.to_string()))?;
                 let ready = verify_fingerprint(&r, &id, &fp)
                     .map_err(|reason| GitError::StalePlan { reason })
-                    .and_then(|()| check_shelve_path_shapes(root, &tracked));
+                    .and_then(|()| check_shelve_targets(root, &tracked, &removed));
                 if let Err(error) = ready {
                     let _ = storage.delete_shelf(&id.worktree_id, &entry.id);
                     return Err(error);

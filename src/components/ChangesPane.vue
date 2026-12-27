@@ -11,7 +11,7 @@ import {
   activeRepoItem, copyPatchToClipboard, effectiveCommitMode, expandUntrackedDirectory,
   handleGitOpResult, loadCommitMessageHistory, openBlameTab, openCombinedDiffTab, openCommitPreview,
   openConflictTab, openDiffTab, openFileHistoryTab, persistDraftNow, refreshActiveRepo,
-  schedulePersistDraft, setError, state, switchCommitMode, t, toggleAmend,
+  schedulePersistDraft, setError, stagedPaths, state, switchCommitMode, t, toggleAmend,
 } from "../stores/appStore";
 import { reformatCommitMessage } from "../utils/commitFormat";
 import { isCommitPreviewShortcut } from "../utils/commitShortcut";
@@ -212,7 +212,7 @@ const isChecked = (p: string) => Boolean(state.checkedFiles[p] || (state.checked
 const isIndeterminate = (p: string) => !state.checkedFiles[p] && ((state.checkedHunks[p]?.length ?? 0) > 0 || hasLineSelection(p));
 
 function folderCheckState(entries: FileChangeEntry[]): "all" | "partial" | "none" {
-  const selectable = entries.filter((e) => !e.isStaged);
+  const selectable = entries.filter((e) => !stagedPaths.value.has(e.path));
   if (selectable.length === 0) return "none";
   let full = 0;
   let partial = 0;
@@ -232,11 +232,11 @@ function setFileChecked(path: string, checked: boolean) {
 
 function toggleFolderCheck(entries: FileChangeEntry[]) {
   const nextVal = folderCheckState(entries) !== "all";
-  for (const e of entries) if (!e.isStaged) setFileChecked(e.path, nextVal);
+  for (const e of entries) if (!stagedPaths.value.has(e.path)) setFileChecked(e.path, nextVal);
 }
 
 function toggleFileCheck(entry: FileChangeEntry) {
-  if (!entry.isStaged) setFileChecked(entry.path, !isChecked(entry.path));
+  if (!stagedPaths.value.has(entry.path)) setFileChecked(entry.path, !isChecked(entry.path));
 }
 
 function selectedOrActivePaths(): string[] {
@@ -364,7 +364,7 @@ const validationReason = computed<string | null>(() => {
   if (conflictChanges.value.length > 0) return "存在未解决的冲突文件（双击可三方合并）";
   if (!state.commitMessage.trim()) return "请输入提交说明";
   if (effectiveCommitMode.value === "checkbox") {
-    const selectable = new Set(expandedAll.value.filter((e) => !e.isStaged && !e.isConflict && !e.isIgnored).map((e) => e.path));
+    const selectable = new Set(expandedAll.value.filter((e) => !stagedPaths.value.has(e.path) && !e.isConflict && !e.isIgnored).map((e) => e.path));
     const hasSel =
       Object.entries(state.checkedFiles).some(([p, on]) => on && selectable.has(p)) ||
       Object.entries(state.checkedHunks).some(([p, h]) => h.length > 0 && selectable.has(p)) ||
@@ -598,7 +598,7 @@ function onMessageKeyDown(event: KeyboardEvent) {
                       <input
                         v-if="vrow.sec.checkbox"
                         type="checkbox"
-                        :disabled="vrow.sec.entries.filter((e) => !e.isStaged).length === 0"
+                        :disabled="!vrow.sec.entries.some((e) => !stagedPaths.has(e.path))"
                         :checked="folderCheckState(vrow.sec.entries) === 'all'"
                         :indeterminate="folderCheckState(vrow.sec.entries) === 'partial'"
                         @click.stop
@@ -656,9 +656,9 @@ function onMessageKeyDown(event: KeyboardEvent) {
                       <input
                         v-if="vrow.sec.checkbox"
                         type="checkbox"
-                        :disabled="vrow.entry.isStaged"
-                        :checked="isChecked(vrow.entry.path)"
-                        :indeterminate="isIndeterminate(vrow.entry.path)"
+                        :disabled="stagedPaths.has(vrow.entry.path)"
+                        :checked="!stagedPaths.has(vrow.entry.path) && isChecked(vrow.entry.path)"
+                        :indeterminate="!stagedPaths.has(vrow.entry.path) && isIndeterminate(vrow.entry.path)"
                         @click.stop
                         @change="toggleFileCheck(vrow.entry)"
                       />
@@ -666,7 +666,7 @@ function onMessageKeyDown(event: KeyboardEvent) {
                       <span class="file-name" :class="fileStatusClass(vrow.entry, vrow.sec.section)" :title="vrow.entry.path">{{ vrow.treeRow.name }}</span>
                       <span v-if="!state.groupChangesByTree && vrow.treeRow.parentFolder" class="file-dir">{{ vrow.treeRow.parentFolder }}</span>
                       <template v-if="vrow.sec.checkbox">
-                        <span v-if="vrow.entry.isStaged" class="tag-pill">已在索引</span>
+                        <span v-if="stagedPaths.has(vrow.entry.path)" class="tag-pill">已在索引</span>
                         <span v-else-if="hasLineSelection(vrow.entry.path)" class="tag-pill">逐行</span>
                         <span v-else-if="isIndeterminate(vrow.entry.path)" class="tag-pill">部分块</span>
                       </template>

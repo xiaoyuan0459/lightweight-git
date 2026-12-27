@@ -1,6 +1,8 @@
 use super::guarded::{PushPlan, Snapshot};
 use super::*;
-use git_core::commit::{execute_commit, plan_commit_with_options, plan_commit_with_status, CommitMode, PathSelection, PostCommitSyncMode};
+use git_core::commit::{
+    execute_commit, plan_commit_with_options, plan_commit_with_status, CommitMode, PathSelection, PostCommitSyncMode, RecoveryStatus,
+};
 use git_core::process::{require_trusted, short_oid};
 use git_core::refs::{checkout_branch, create_branch, list_remotes};
 use git_core::remote::{fetch_remote, preview_push, preview_push_up_to, update_fast_forward, FetchOutcome, PushOutcome};
@@ -353,6 +355,7 @@ impl WorkspaceManager {
                 Ok(Self::batch_summary(plan_id, PlanKind::BatchCheckout, pf, Vec::new()))
             }
             OperationPlanRequest::BatchCommit { items } => {
+                let storage = Arc::clone(&self.storage);
                 let mut pairs = Vec::with_capacity(items.len());
                 for t in items {
                     if let Some(rec) = self.storage.get_repository(&t.worktree_id)? {
@@ -364,7 +367,14 @@ impl WorkspaceManager {
                         pairs,
                         "未信任仓库，已跳过批量提交",
                         "Batch commit preflight",
-                        |r, rec, id, t| {
+                        move |r, rec, id, t| {
+                            if storage.has_pending_recovery(&id.worktree_id)? {
+                                return Ok(Err(batch_skip(
+                                    rec,
+                                    batch_branch_hint(rec, "HEAD"),
+                                    "存在待核对的提交，请先打开仓库处理恢复记录",
+                                )));
+                            }
                             let st = read_status_with_options(r, &id, false, false, None)?;
                             let sels: Vec<PathSelection> = if t.mode == CommitMode::Checkbox {
                                 st.entries
@@ -435,7 +445,7 @@ impl WorkspaceManager {
     ) -> Vec<BatchItemOutcome>
     where
         T: Send + 'static,
-        F: FnMut(GitRunner, Arc<Storage>, RepoIdentity, bool, T) -> GitResult<String> + Clone + Send + 'static,
+        F: FnMut(GitRunner, Arc<Storage>, RepoIdentity, bool, T) -> GitResult<(BatchItemStatus, String)> + Clone + Send + 'static,
     {
         let mut outcomes = Vec::with_capacity(targets.len());
         for (id, item, extra) in targets {
@@ -453,7 +463,7 @@ impl WorkspaceManager {
             let (runner, storage, id_c, mut op) = (self.runner.clone(), Arc::clone(&self.storage), id.clone(), f.clone());
             let res = tokio::task::spawn_blocking(move || op(runner, storage, id_c, trusted, extra)).await;
             outcomes.push(match res {
-                Ok(Ok(msg)) => batch_outcome(&item, BatchItemStatus::Succeeded, msg, false, None),
+                Ok(Ok((status, msg))) => batch_outcome(&item, status, msg, false, None),
                 Ok(Err(err)) => batch_outcome(&item, BatchItemStatus::Failed, err.to_string(), true, batch_auth(&err)),
                 Err(_) => batch_outcome(&item, BatchItemStatus::Unknown, unknown_msg.into(), false, None),
             });
@@ -645,7 +655,7 @@ impl WorkspaceManager {
                                 return Err(e);
                             }
                         }
-                        Ok(format!("已切换到 {br}"))
+                        Ok((BatchItemStatus::Succeeded, format!("已切换到 {br}")))
                     })
                     .await;
                 let mut evt = PlanProgressEvent::base(task_id, plan_id, "batch_done", true);
@@ -663,13 +673,40 @@ impl WorkspaceManager {
                         |r, st, id, t, data| {
                             require_trusted(t)?;
                             let msg = data.message.clone();
-                            let co = execute_commit(&r, &id, &data, PostCommitSyncMode::Normal, |rec| {
+                            if st
+                                .has_pending_recovery(&id.worktree_id)
+                                .map_err(|e| GitError::Validation { message: e.to_string() })?
+                            {
+                                return Ok((BatchItemStatus::Unknown, "存在待核对的提交，请先打开仓库处理恢复记录".into()));
+                            }
+                            let mut pending = false;
+                            let mut committed = None;
+                            let result = execute_commit(&r, &id, &data, PostCommitSyncMode::Normal, |rec| {
+                                // The commit may already exist even when persisting its receipt fails.
+                                committed = rec.new_head.clone();
                                 st.upsert_recovery_record(rec)
-                                    .map_err(|e| GitError::Validation { message: e.to_string() })
-                            })?;
+                                    .map_err(|e| GitError::Validation { message: e.to_string() })?;
+                                pending = rec.status == RecoveryStatus::PendingCommit;
+                                Ok(())
+                            });
+                            let co = match result {
+                                Ok(outcome) => outcome,
+                                Err(err) => {
+                                    if let Some(oid) = committed {
+                                        return Ok((
+                                            BatchItemStatus::NeedsReview,
+                                            format!("提交 {} 已生成，请核对索引和恢复记录。{err}", short_oid(&oid)),
+                                        ));
+                                    }
+                                    if pending {
+                                        return Ok((BatchItemStatus::Unknown, format!("提交结果未知，请核对 HEAD 和恢复记录。{err}")));
+                                    }
+                                    return Err(err);
+                                }
+                            };
                             let _ = st.push_commit_message_history(&id.worktree_id, &msg);
                             let _ = st.append_operation_log(&id.repo_id, &id.worktree_id, "batch_commit", "ok", &co.short_head);
-                            Ok(format!("已提交 {}", co.short_head))
+                            Ok((BatchItemStatus::Succeeded, format!("已提交 {}", co.short_head)))
                         },
                     )
                     .await;
@@ -687,7 +724,7 @@ impl WorkspaceManager {
                     .exec_batch_seq(packed, false, "推送结果未知，请核对远端", |r, st, id, t, push| {
                         let po = push.send(&r, &id, t)?;
                         let _ = st.append_operation_log(&id.repo_id, &id.worktree_id, "batch_push", "ok", &po.summary);
-                        Ok(po.summary)
+                        Ok((BatchItemStatus::Succeeded, po.summary))
                     })
                     .await;
                 let mut evt = PlanProgressEvent::base(task_id, plan_id, "batch_done", true);

@@ -128,7 +128,14 @@ impl Recorder {
     pub fn record_plan(&self, start: Instant, result: &WorkspaceResult<PlanProgressEvent>) {
         let code = match result {
             Err(error) => error.code(),
-            Ok(evt) if evt.batch_items.iter().any(|i| i.status == BatchItemStatus::Unknown) => "BATCH_UNKNOWN",
+            Ok(evt)
+                if evt
+                    .batch_items
+                    .iter()
+                    .any(|i| matches!(i.status, BatchItemStatus::Unknown | BatchItemStatus::NeedsReview)) =>
+            {
+                "BATCH_UNKNOWN"
+            }
             Ok(evt) if evt.batch_items.iter().any(|i| i.status == BatchItemStatus::Failed) => "BATCH_FAILED",
             Ok(evt) if evt.stage == "commit_done_push_failed" => "COMMITTED_PUSH_PENDING",
             Ok(evt) if evt.error.is_some() => "FAILED",

@@ -194,27 +194,41 @@ pub fn stash_save(
     Ok(summarize_stash_save_output(trimmed, &out.stdout_lossy()))
 }
 
-pub fn stash_apply(runner: &GitRunner, identity: &RepoIdentity, reference: &str) -> GitResult<StashApplyOutcome> {
-    apply_or_pop_stash(runner, identity, reference, false)
+fn verify_stash<'a>(runner: &GitRunner, identity: &RepoIdentity, reference: &'a str, expected_oid: &str) -> GitResult<&'a str> {
+    let reference = validate_stash_ref(reference)?;
+    let current = runner.run_read(&identity.worktree_root, &["rev-parse", "--verify", "-q", reference], false, None);
+    match current {
+        Ok(out) if !expected_oid.is_empty() && out.stdout_lossy().trim() == expected_oid => Ok(reference),
+        Ok(_) | Err(GitError::CommandFailed { .. }) => Err(GitError::StalePlan {
+            reason: "暂存记录已变化，请刷新列表并重新选择".into(),
+        }),
+        Err(err) => Err(err),
+    }
 }
 
-pub fn stash_pop(runner: &GitRunner, identity: &RepoIdentity, reference: &str) -> GitResult<StashApplyOutcome> {
-    apply_or_pop_stash(runner, identity, reference, true)
+pub fn stash_pop(runner: &GitRunner, identity: &RepoIdentity, reference: &str, expected_oid: &str) -> GitResult<StashApplyOutcome> {
+    let mut outcome = stash_apply(runner, identity, reference, expected_oid)?;
+    if !outcome.had_conflicts {
+        // Applying may take time. Check the moving reflog slot again before dropping it.
+        match stash_drop(runner, identity, reference, expected_oid) {
+            Ok(()) => {
+                outcome.stash_preserved = false;
+                outcome.summary = "已应用并删除暂存".into();
+            }
+            Err(err) => outcome.summary = format!("改动已应用，请勿重复应用。删除未完成，请核对暂存列表：{err}"),
+        }
+    }
+    Ok(outcome)
 }
 
-fn apply_or_pop_stash(runner: &GitRunner, identity: &RepoIdentity, reference: &str, pop: bool) -> GitResult<StashApplyOutcome> {
-    let r = validate_stash_ref(reference)?;
-    let (sub, kept_on_ok, ok_msg) = if pop {
-        ("pop", false, "已应用并删除暂存")
-    } else {
-        ("apply", true, "已应用暂存（保留原记录）")
-    };
-    match runner.write(&identity.worktree_root, &["stash", sub, r]) {
+pub fn stash_apply(runner: &GitRunner, identity: &RepoIdentity, reference: &str, expected_oid: &str) -> GitResult<StashApplyOutcome> {
+    verify_stash(runner, identity, reference, expected_oid)?;
+    match runner.write(&identity.worktree_root, &["stash", "apply", expected_oid]) {
         Ok(_) => Ok(StashApplyOutcome {
             had_conflicts: false,
-            stash_preserved: kept_on_ok,
+            stash_preserved: true,
             conflicted_files: Vec::new(),
-            summary: ok_msg.into(),
+            summary: "已应用暂存（保留原记录）".into(),
         }),
         Err(err) => {
             let conflicted_files = collect_conflicted_files(runner, identity).unwrap_or_default();
@@ -233,8 +247,8 @@ fn apply_or_pop_stash(runner: &GitRunner, identity: &RepoIdentity, reference: &s
     }
 }
 
-pub fn stash_drop(runner: &GitRunner, identity: &RepoIdentity, reference: &str) -> GitResult<()> {
-    let r = validate_stash_ref(reference)?;
+pub fn stash_drop(runner: &GitRunner, identity: &RepoIdentity, reference: &str, expected_oid: &str) -> GitResult<()> {
+    let r = verify_stash(runner, identity, reference, expected_oid)?;
     runner.write(&identity.worktree_root, &["stash", "drop", r])?;
     Ok(())
 }
@@ -247,7 +261,7 @@ pub fn stash_clear(runner: &GitRunner, identity: &RepoIdentity, trusted: bool) -
 
 fn validate_stash_ref(reference: &str) -> GitResult<&str> {
     let s = reference.trim();
-    if s.starts_with("stash@{") && s.ends_with('}') && s[7..s.len() - 1].bytes().all(|b| b.is_ascii_digit()) {
+    if s.starts_with("stash@{") && s.ends_with('}') && s.len() > 8 && s[7..s.len() - 1].bytes().all(|b| b.is_ascii_digit()) {
         Ok(s)
     } else {
         Err(GitError::Validation {

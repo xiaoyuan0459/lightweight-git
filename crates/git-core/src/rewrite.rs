@@ -169,6 +169,22 @@ pub fn reset_to_commit(r: &GitRunner, id: &RepoIdentity, target_rev: &str, mode:
     require_trusted(trusted)?;
     ensure_clean_ongoing(id)?;
     let resolved = rev_parse_verify(r, id, target_rev, "Reset target revision")?;
+    if mode == ResetMode::Hard {
+        // Compared with the destination, a missing file can actually be a directory
+        // or a newly created, ignored file sitting at a staged deletion's old path.
+        let missing = r.run_read(
+            &id.worktree_root,
+            &["diff", "--no-renames", "--diff-filter=D", "--name-only", "-z", &resolved, "--"],
+            false,
+            None,
+        )?;
+        for raw in missing.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+            let path = std::str::from_utf8(raw).map_err(|_| val_err("无法安全核对重置路径"))?;
+            if crate::process::check_restore_path(&id.worktree_root, path)? {
+                return Err(val_err(format!("重置将覆盖本地新文件，请先移走：{path}")));
+            }
+        }
+    }
     let flag = match mode {
         ResetMode::Soft => "--soft",
         ResetMode::Mixed => "--mixed",

@@ -341,9 +341,9 @@ async_cmd!(resolve_conflict(worktree_id: String, path: String, resolution: Confl
 async_cmd!(list_stashes(worktree_id: String) -> Vec<StashEntry> => |ws| ws.list_stashes(&worktree_id));
 async_cmd!(read_stash_detail(worktree_id: String, reference: String) -> StashDetail => |ws| ws.read_stash_detail(&worktree_id, reference));
 async_cmd!(stash_save(worktree_id: String, message: String, include_untracked: bool, paths: Vec<String>) -> String => |ws| ws.stash_save(&worktree_id, message, include_untracked, paths));
-async_cmd!(stash_apply(worktree_id: String, reference: String) -> StashApplyOutcome => |ws| ws.stash_apply(&worktree_id, reference));
-async_cmd!(stash_pop(worktree_id: String, reference: String) -> StashApplyOutcome => |ws| ws.stash_pop(&worktree_id, reference));
-async_cmd!(stash_drop(worktree_id: String, reference: String) -> () => |ws| ws.stash_drop(&worktree_id, reference));
+async_cmd!(stash_apply(worktree_id: String, reference: String, expected_oid: String) -> StashApplyOutcome => |ws| ws.stash_apply(&worktree_id, reference, expected_oid));
+async_cmd!(stash_pop(worktree_id: String, reference: String, expected_oid: String) -> StashApplyOutcome => |ws| ws.stash_pop(&worktree_id, reference, expected_oid));
+async_cmd!(stash_drop(worktree_id: String, reference: String, expected_oid: String) -> () => |ws| ws.stash_drop(&worktree_id, reference, expected_oid));
 async_cmd!(stash_clear(worktree_id: String) -> () => |ws| ws.stash_clear(&worktree_id));
 sync_cmd!(list_shelves(worktree_id: String) -> Vec<ShelfSummary> => |ws| ws.list_shelves(&worktree_id));
 sync_cmd!(preview_shelf(worktree_id: String, shelf_id: String) -> ShelfEntry => |ws| ws.preview_shelf(&worktree_id, &shelf_id));

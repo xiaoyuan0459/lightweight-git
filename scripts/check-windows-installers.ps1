@@ -30,11 +30,7 @@ foreach ($file in $wizard) {
     }
 }
 
-$hooksPath = Join-Path $PSScriptRoot '..\src-tauri\nsis\hooks.nsh'
-$hooksSource = Get-Content -LiteralPath $hooksPath -Raw
-if ($hooksSource -notmatch 'NSIS_HOOK_POSTINSTALL' -or $hooksSource -notmatch 'NSIS_HOOK_POSTUNINSTALL' -or $hooksSource -notmatch '\$INSTDIR\\data') {
-    throw 'NSIS hooks must define post-install and post-uninstall handlers for $INSTDIR\data.'
-}
+& (Join-Path $PSScriptRoot 'check-nsis-data.ps1')
 
 function Assert-InstallerRow($Database, [string]$Query) {
     $view = $Database.OpenView($Query)

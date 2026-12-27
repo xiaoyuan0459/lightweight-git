@@ -705,18 +705,18 @@ impl WorkspaceManager {
         .await
     }
 
-    pub async fn stash_apply(&self, wt: &str, rf: String) -> WorkspaceResult<StashApplyOutcome> {
-        self.run_write_quiet(wt, false, "Stash apply", move |r, id, _| stash_apply(&r, &id, &rf))
+    pub async fn stash_apply(&self, wt: &str, rf: String, expected_oid: String) -> WorkspaceResult<StashApplyOutcome> {
+        self.run_write_quiet(wt, false, "Stash apply", move |r, id, _| stash_apply(&r, &id, &rf, &expected_oid))
             .await
     }
 
-    pub async fn stash_pop(&self, wt: &str, rf: String) -> WorkspaceResult<StashApplyOutcome> {
-        self.run_write_quiet(wt, false, "Stash pop", move |r, id, _| stash_pop(&r, &id, &rf))
+    pub async fn stash_pop(&self, wt: &str, rf: String, expected_oid: String) -> WorkspaceResult<StashApplyOutcome> {
+        self.run_write_quiet(wt, false, "Stash pop", move |r, id, _| stash_pop(&r, &id, &rf, &expected_oid))
             .await
     }
 
-    pub async fn stash_drop(&self, wt: &str, rf: String) -> WorkspaceResult<()> {
-        self.run_write_quiet(wt, false, "Stash drop", move |r, id, _| stash_drop(&r, &id, &rf))
+    pub async fn stash_drop(&self, wt: &str, rf: String, expected_oid: String) -> WorkspaceResult<()> {
+        self.run_write_quiet(wt, false, "Stash drop", move |r, id, _| stash_drop(&r, &id, &rf, &expected_oid))
             .await
     }
 

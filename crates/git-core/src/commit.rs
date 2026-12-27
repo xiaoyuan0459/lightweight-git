@@ -4,7 +4,7 @@ use crate::fingerprint::{
     capture_fingerprint, compute_real_index_sha256, head_ref, read_head_oid, verify_fingerprint, WorktreeFingerprint,
 };
 use crate::identity::{detect_ongoing_op, OngoingGitOp, RepoIdentity};
-use crate::process::{safe_join_repo_path, short_oid, GitRunner};
+use crate::process::{check_restore_path, safe_join_repo_path, short_oid, GitRunner};
 use crate::status::{read_status, ChangeKind, FileChangeEntry, RepoStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -244,6 +244,7 @@ fn plan_checkbox_commit(
         return Err(val_err("Select at least one file or hunk to commit"));
     }
     let entry_map: HashMap<&str, &FileChangeEntry> = status.entries.iter().map(|e| (e.path.as_str(), e)).collect();
+    let removed = status.removed_index_paths();
     let untracked_dirs: Vec<&FileChangeEntry> = status.entries.iter().filter(|e| e.is_untracked && e.path.ends_with('/')).collect();
     let (mut mixed, mut tracked, mut preview_files, mut deleted_paths, mut hunk_patches) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new(), BTreeMap::new());
@@ -255,7 +256,7 @@ fn plan_checkbox_commit(
             .copied()
             .or_else(|| untracked_dirs.iter().copied().find(|e| path.starts_with(&e.path)))
             .ok_or_else(|| val_err(format!("Selected path `{path}` has no uncommitted changes")))?;
-        if entry.is_staged {
+        if entry.is_staged || removed.contains(path.as_str()) {
             mixed.push(path);
             continue;
         }
@@ -768,9 +769,20 @@ pub fn revert_working_paths(r: &GitRunner, id: &RepoIdentity, paths: &[String]) 
         return Err(val_err("Cannot revert working paths when HEAD has no commits yet"));
     }
     let status = read_status(r, id, false, None)?;
-    let untracked: HashSet<&str> = status.entries.iter().filter(|e| e.is_untracked).map(|e| e.path.as_str()).collect();
-    if let Some(p) = paths.iter().find(|p| untracked.contains(p.as_str())) {
-        return Err(val_err(format!("Untracked path `{p}` cannot be reverted from HEAD")));
+    let tracked: HashSet<_> = status
+        .entries
+        .iter()
+        .filter(|e| !e.is_untracked && !e.is_conflict)
+        .map(|e| e.path.as_str())
+        .collect();
+    let removed = status.removed_index_paths();
+    for path in paths {
+        if !tracked.contains(path.as_str()) {
+            return Err(val_err(format!("仅可回滚仍有改动且无冲突的已跟踪文件：{path}")));
+        }
+        if check_restore_path(&id.worktree_root, path)? && removed.contains(path.as_str()) {
+            return Err(val_err(format!("原路径已被新文件占用，已停止回滚：{path}")));
+        }
     }
     run_path_batch(r, id, &["restore", "--source=HEAD", "--worktree", "--"], paths)
 }

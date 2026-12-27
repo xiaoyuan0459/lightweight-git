@@ -132,6 +132,7 @@ pub enum OperationPlanRequest {
 pub enum BatchItemStatus {
     Ready,
     Succeeded,
+    NeedsReview,
     Failed,
     Skipped,
     Cancelled,

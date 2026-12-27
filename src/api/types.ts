@@ -2,7 +2,7 @@ export type AppLocale = "zh-CN" | "en-US";
 export type CommitMode = "checkbox" | "stage";
 export type ResetMode = "soft" | "mixed" | "hard";
 export type RebaseAction = "pick" | "reword" | "squash" | "fixup" | "drop";
-export type BatchStatus = "ready" | "succeeded" | "failed" | "skipped" | "cancelled" | "unknown";
+export type BatchStatus = "ready" | "succeeded" | "needsReview" | "failed" | "skipped" | "cancelled" | "unknown";
 export type ChangeKind =
   | "unmodified" | "modified" | "added" | "deleted" | "renamed"
   | "copied" | "typeChanged" | "untracked" | "conflicted";

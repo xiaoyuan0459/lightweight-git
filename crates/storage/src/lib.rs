@@ -502,6 +502,14 @@ impl Storage {
         )
     }
 
+    pub fn has_pending_recovery(&self, wt: &str) -> StorageResult<bool> {
+        Ok(self.lock_conn().query_row(
+            "SELECT EXISTS(SELECT 1 FROM recovery_records WHERE worktree_id = ?1 AND status NOT IN ('completed','dismissed'))",
+            params![wt],
+            |row| row.get(0),
+        )?)
+    }
+
     pub fn list_pending_recoveries(&self, wt: Option<&str>) -> StorageResult<Vec<RecoveryRecord>> {
         let raw = query_vec(&self.lock_conn(), "SELECT record_json FROM recovery_records WHERE (?1 IS NULL OR worktree_id = ?1) AND status != 'completed' AND status != 'dismissed' ORDER BY updated_at DESC", params![wt], |r| r.get::<_, String>(0))?;
         Ok(raw.into_iter().filter_map(|s| serde_json::from_str(&s).ok()).collect())

@@ -155,9 +155,9 @@ export const api = {
   readStashDetail: (worktreeId: string, reference: string) => cmd<T.StashDetail>("read_stash_detail", { worktreeId, reference }),
   stashSave: (worktreeId: string, message: string, includeUntracked: boolean, paths: string[]) =>
     cmd<string>("stash_save", { worktreeId, message, includeUntracked, paths }),
-  stashApply: (worktreeId: string, reference: string) => cmd<T.StashApplyOutcome>("stash_apply", { worktreeId, reference }),
-  stashPop: (worktreeId: string, reference: string) => cmd<T.StashApplyOutcome>("stash_pop", { worktreeId, reference }),
-  stashDrop: (worktreeId: string, reference: string) => cmd<void>("stash_drop", { worktreeId, reference }),
+  stashApply: (worktreeId: string, reference: string, expectedOid: string) => cmd<T.StashApplyOutcome>("stash_apply", { worktreeId, reference, expectedOid }),
+  stashPop: (worktreeId: string, reference: string, expectedOid: string) => cmd<T.StashApplyOutcome>("stash_pop", { worktreeId, reference, expectedOid }),
+  stashDrop: (worktreeId: string, reference: string, expectedOid: string) => cmd<void>("stash_drop", { worktreeId, reference, expectedOid }),
   stashClear: (worktreeId: string) => cmd<void>("stash_clear", { worktreeId }),
 
   listShelves: (worktreeId: string) => cmd<T.ShelfSummary[]>("list_shelves", { worktreeId }),

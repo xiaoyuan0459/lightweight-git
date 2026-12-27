@@ -111,12 +111,25 @@ pub fn create_branch(r: &GitRunner, id: &RepoIdentity, name: &str, start: Option
         args.push(validate_ref_arg(sp, "Start point")?);
     }
     r.write(&id.worktree_root, &args).map_err(map_command_error)?;
+    if co {
+        verify_branch(r, id, b)?;
+    }
     Ok(())
 }
 
 pub fn checkout_branch(r: &GitRunner, id: &RepoIdentity, name: &str) -> GitResult<()> {
-    r.write(&id.worktree_root, &["checkout", validate_ref_arg(name, "Target branch")?])
-        .map_err(map_command_error)?;
+    let branch = validate_branch_name(name, "Target branch")?;
+    // checkout also accepts pathspecs and can silently discard a like-named file.
+    r.write(&id.worktree_root, &["switch", branch]).map_err(map_command_error)?;
+    verify_branch(r, id, branch)
+}
+
+fn verify_branch(r: &GitRunner, id: &RepoIdentity, branch: &str) -> GitResult<()> {
+    if crate::fingerprint::head_ref(r, id)? != format!("refs/heads/{branch}") {
+        return Err(crate::GitError::StalePlan {
+            reason: "实际分支与切换目标不符，请核对当前分支".into(),
+        });
+    }
     Ok(())
 }
 pub fn checkout_remote_branch(r: &GitRunner, id: &RepoIdentity, rem: &str, loc: &str) -> GitResult<()> {

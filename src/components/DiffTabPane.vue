@@ -12,7 +12,7 @@ import { applyHighlightRanges, computeIntralineDiff, type HighlightRange, type S
 import { tokenizeLine } from "../utils/syntaxHighlight";
 import {
   closeDiffTab, effectiveCommitMode, openBlameTab, openBlockHistoryTab, openDiffTab,
-  openFileHistoryTab, refreshActiveRepo, setError, state, stepDiffFile, type OpenDiffTab,
+  openFileHistoryTab, refreshActiveRepo, setError, stagedPaths, state, stepDiffFile, type OpenDiffTab,
 } from "../stores/appStore";
 import FileIcon from "./FileIcon.vue";
 import Icons from "./Icons.vue";
@@ -64,7 +64,7 @@ const targetBadge = computed(() => ({
 
 const fileAlreadyStagedInCheckboxMode = computed(() => {
   if (effectiveCommitMode.value !== "checkbox" || !props.tab.diff) return false;
-  return Boolean(state.status?.entries.find((e) => e.path === props.tab.diff?.path)?.isStaged);
+  return stagedPaths.value.has(props.tab.diff.path);
 });
 
 const canEditCheckboxLines = computed(() =>

@@ -981,6 +981,27 @@ fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
     }
 }
 
+/// Git may recursively remove a directory that obstructs a restored file.
+/// Return whether the leaf exists, rejecting replacement parent files or links.
+pub fn check_restore_path(root: &Path, path: &str) -> GitResult<bool> {
+    let abs = safe_join_repo_path(root, path)?;
+    let conflict = || GitError::Validation {
+        message: format!("文件与目录路径冲突：{path}，请先移走冲突文件或目录"),
+    };
+    let mut exists = false;
+    for candidate in abs.ancestors().take_while(|p| *p != root) {
+        match std::fs::symlink_metadata(candidate) {
+            Ok(meta) if candidate == abs && !meta.is_dir() => exists = true,
+            Ok(meta) if candidate != abs && meta.is_dir() && !is_symlink_or_reparse(&meta) => {}
+            Ok(_) => return Err(conflict()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotADirectory => return Err(conflict()),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(exists)
+}
+
 pub fn safe_join_repo_path(worktree_root: &Path, rel_path: &str) -> GitResult<PathBuf> {
     let trimmed = rel_path;
     if trimmed.is_empty()

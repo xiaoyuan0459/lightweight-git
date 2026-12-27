@@ -52,7 +52,7 @@ async function runModalAction(fn: () => Promise<void>) {
 
 const batchTargetRepos = computed(() => { const ids = new Set(state.modal.batchTargetIds ?? []); return state.repositories.filter((r) => ids.has(r.record.worktreeId)); });
 const batchOutcomeMap = computed(() => new Map((state.modal.batchOutcomes ?? []).map((o) => [o.worktreeId, o])));
-const STATUS_LABELS: Record<BatchStatus, string> = { ready: "就绪", succeeded: "成功", failed: "失败", skipped: "已跳过", cancelled: "已取消", unknown: "状态未知" };
+const STATUS_LABELS: Record<BatchStatus, string> = { ready: "就绪", succeeded: "成功", needsReview: "已提交，待核对", failed: "失败", skipped: "已跳过", cancelled: "已取消", unknown: "状态未知" };
 const BATCH_META: Record<string, [string, string]> = { batchCheckout: ["批量切换分支", "开始切换"], batchCommit: ["批量提交", "开始提交"], batchPush: ["批量推送", "开始推送"] };
 const batchTitle = computed(() => BATCH_META[state.modal.plan?.kind ?? ""]?.[0] ?? "批量获取");
 const batchConfirmLabel = computed(() => BATCH_META[state.modal.plan?.kind ?? ""]?.[1] ?? "开始获取");
@@ -316,6 +316,8 @@ const pickTargetFolder = async () => { const p = await pickFolder("选择目标�
                 <div class="muted">
                   <template v-if="batchOutcomeMap.get(item.worktreeId)">{{ STATUS_LABELS[batchOutcomeMap.get(item.worktreeId)!.status] }} · {{ batchOutcomeMap.get(item.worktreeId)!.message }}</template>
                   <template v-else>{{ item.status === "ready" ? (item.remote ? `就绪 (${item.remote})` : "就绪") : `已跳过: ${item.reason ?? ""}` }}</template>
+                  <button v-if="state.modal.plan.kind === 'batchCommit' && ['needsReview', 'unknown'].includes(batchOutcomeMap.get(item.worktreeId)?.status ?? '')"
+                    class="btn" :disabled="state.modal.batchRunning" @click="focusRepository(item.worktreeId)">打开仓库核对</button>
                 </div>
               </div>
               <div v-if="item.previewFiles?.length" class="batch-files">

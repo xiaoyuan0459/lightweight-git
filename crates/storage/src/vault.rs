@@ -45,6 +45,8 @@ pub enum VaultError {
     AlreadyInitialized,
     #[error("尚未创建加密保险库，请先设置加密密码")]
     NotInitialized,
+    #[error("保险库中的账户或密码已在其他窗口更改。请重新锁定并解锁保险库后再操作。")]
+    ConcurrentChange,
     #[error("加密保险库已锁定，请先输入加密密码解锁")]
     Locked,
     #[error("加密密码错误或保险库内容已损坏")]
@@ -189,6 +191,19 @@ impl CredentialVault {
         self.runtime.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    // Atomic replacement changes the file identity, so lock a stable sibling across
+    // the entire read/modify/write rather than locking the replaceable vault itself.
+    fn lock_file(&self) -> VaultResult<std::fs::File> {
+        if let Some(parent) = self.path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut path = self.path.as_os_str().to_owned();
+        path.push(".lock");
+        let file = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(path)?;
+        file.lock()?;
+        Ok(file)
+    }
+
     pub fn is_initialized(&self) -> bool {
         self.path.is_file()
     }
@@ -223,6 +238,7 @@ impl CredentialVault {
     pub fn initialize(&self, master_password: &str) -> VaultResult<VaultStatus> {
         validate_master_password(master_password)?;
         let _op = self.lock_op();
+        let _file = self.lock_file()?;
         if self.path.exists() {
             return Err(VaultError::AlreadyInitialized);
         }
@@ -243,6 +259,7 @@ impl CredentialVault {
             return Err(VaultError::InvalidPassword);
         }
         let _op = self.lock_op();
+        let _file = self.lock_file()?;
         if !self.path.is_file() {
             return Err(VaultError::NotInitialized);
         }
@@ -281,6 +298,7 @@ impl CredentialVault {
             return Err(VaultError::InvalidPassword);
         }
         let _op = self.lock_op();
+        let _file = self.lock_file()?;
         if !self.path.is_file() {
             return Err(VaultError::NotInitialized);
         }
@@ -303,26 +321,7 @@ impl CredentialVault {
     }
 
     pub fn upsert_entry(&self, entry: VaultEntry) -> VaultResult<()> {
-        validate_vault_entry(&entry)?;
-        let _op = self.lock_op();
-        if !self.path.is_file() {
-            return Err(VaultError::NotInitialized);
-        }
-        let (key, kdf, mut next_entries) = {
-            let rt = self.lock_runtime();
-            let VaultRuntime::Unlocked(state) = &*rt else {
-                return Err(VaultError::Locked);
-            };
-            (state.key.clone(), state.kdf.clone(), state.entries.clone())
-        };
-        next_entries.insert(entry.account_id.clone(), entry);
-        let envelope = seal_with_existing_key(&next_entries, &key, &kdf)?;
-        write_envelope_atomic(&self.path, &envelope)?;
-        let mut rt = self.lock_runtime();
-        if let VaultRuntime::Unlocked(state) = &mut *rt {
-            state.entries = next_entries;
-        }
-        Ok(())
+        self.upsert_entries(vec![entry]).map(|_| ())
     }
 
     pub fn upsert_entries(&self, updates: Vec<VaultEntry>) -> VaultResult<bool> {
@@ -332,60 +331,61 @@ impl CredentialVault {
         if updates.is_empty() {
             return Ok(false);
         }
-        let _op = self.lock_op();
-        if !self.path.is_file() {
-            return Err(VaultError::NotInitialized);
-        }
-        let (key, kdf, mut next_entries) = {
-            let rt = self.lock_runtime();
-            let VaultRuntime::Unlocked(state) = &*rt else {
-                return Err(VaultError::Locked);
-            };
-            (state.key.clone(), state.kdf.clone(), state.entries.clone())
-        };
-        let mut changed = false;
-        for entry in updates {
-            let unchanged = next_entries.get(&entry.account_id).is_some_and(|cur| cur == &entry);
-            if !unchanged {
-                next_entries.insert(entry.account_id.clone(), entry);
+        self.edit_entries(|base, current| {
+            let mut changed = false;
+            for entry in updates {
+                let id = &entry.account_id;
+                if current.get(id) == Some(&entry) {
+                    continue;
+                }
+                if current.get(id) != base.get(id) {
+                    return Err(VaultError::ConcurrentChange);
+                }
+                current.insert(id.clone(), entry);
                 changed = true;
             }
-        }
-        if !changed {
-            return Ok(false);
-        }
-        let envelope = seal_with_existing_key(&next_entries, &key, &kdf)?;
-        write_envelope_atomic(&self.path, &envelope)?;
-        let mut rt = self.lock_runtime();
-        if let VaultRuntime::Unlocked(state) = &mut *rt {
-            state.entries = next_entries;
-        }
-        Ok(true)
+            Ok(changed)
+        })
     }
 
     pub fn remove_entry(&self, account_id: &str) -> VaultResult<bool> {
-        let _op = self.lock_op();
-        if !self.path.is_file() {
-            return Ok(false);
-        }
-        let (key, kdf, mut next_entries) = {
-            let rt = self.lock_runtime();
-            let VaultRuntime::Unlocked(state) = &*rt else {
-                return Err(VaultError::Locked);
-            };
-            if !state.entries.contains_key(account_id) {
-                return Ok(false);
+        match self.edit_entries(|base, current| {
+            if current.get(account_id) != base.get(account_id) {
+                return Err(VaultError::ConcurrentChange);
             }
-            (state.key.clone(), state.kdf.clone(), state.entries.clone())
-        };
-        next_entries.remove(account_id);
-        let envelope = seal_with_existing_key(&next_entries, &key, &kdf)?;
-        write_envelope_atomic(&self.path, &envelope)?;
-        let mut rt = self.lock_runtime();
-        if let VaultRuntime::Unlocked(state) = &mut *rt {
-            state.entries = next_entries;
+            Ok(current.remove(account_id).is_some())
+        }) {
+            Err(VaultError::NotInitialized) => Ok(false),
+            result => result,
         }
-        Ok(true)
+    }
+
+    fn edit_entries(&self, edit: impl FnOnce(&EntryMap, &mut EntryMap) -> VaultResult<bool>) -> VaultResult<bool> {
+        let _op = self.lock_op();
+        let _file = self.lock_file()?;
+        if !self.path.is_file() {
+            return Err(VaultError::NotInitialized);
+        }
+        let mut rt = self.lock_runtime();
+        let VaultRuntime::Unlocked(state) = &mut *rt else {
+            return Err(VaultError::Locked);
+        };
+        let mut current = self.read_current_entries(state)?;
+        let changed = edit(&state.entries, &mut current)?;
+        if changed {
+            let envelope = seal_with_existing_key(&current, &state.key, &state.kdf)?;
+            write_envelope_atomic(&self.path, &envelope)?;
+        }
+        state.entries = current;
+        Ok(changed)
+    }
+
+    fn read_current_entries(&self, state: &UnlockedVaultState) -> VaultResult<EntryMap> {
+        let envelope = read_and_validate_envelope(&self.path)?;
+        if envelope.kdf.salt_b64 != state.kdf.salt_b64 {
+            return Err(VaultError::ConcurrentChange);
+        }
+        decrypt_entries(&envelope, &state.key)
     }
 
     pub fn get_entry(&self, account_id: &str) -> Option<VaultEntry> {
@@ -414,6 +414,7 @@ impl CredentialVault {
 
     pub fn reset(&self) -> VaultResult<Vec<String>> {
         let _op = self.lock_op();
+        let _file = self.lock_file()?;
         if self.path.exists() {
             std::fs::remove_file(&self.path)?;
         }
@@ -428,25 +429,16 @@ impl CredentialVault {
 
     pub fn export_to_path(&self, dest: &Path) -> VaultResult<()> {
         let _op = self.lock_op();
+        let _file = self.lock_file()?;
         if !self.path.is_file() {
             return Err(VaultError::NotInitialized);
         }
-        let unlocked_snapshot = {
-            let rt = self.lock_runtime();
-            match &*rt {
-                VaultRuntime::Unlocked(state) => Some((state.key.clone(), state.kdf.clone(), state.entries.clone())),
-                VaultRuntime::Locked => None,
+        let envelope = read_and_validate_envelope(&self.path)?;
+        if let VaultRuntime::Unlocked(state) = &*self.lock_runtime() {
+            if decrypt_entries(&envelope, &state.key)?.is_empty() {
+                return Err(VaultError::InvalidFormat("保险库内暂无可导出的凭证".into()));
             }
-        };
-        let envelope = match unlocked_snapshot {
-            Some((key, kdf, entries)) => {
-                if entries.is_empty() {
-                    return Err(VaultError::InvalidFormat("保险库内暂无可导出的凭证".into()));
-                }
-                seal_with_existing_key(&entries, &key, &kdf)?
-            }
-            None => read_and_validate_envelope(&self.path)?,
-        };
+        }
         write_envelope_atomic(dest, &envelope)?;
         Ok(())
     }
@@ -459,6 +451,7 @@ impl CredentialVault {
     ) -> VaultResult<VaultImportOutcome> {
         let src_envelope = read_and_validate_envelope(src)?;
         let _op = self.lock_op();
+        let _file = self.lock_file()?;
         let local_initialized = self.path.is_file();
 
         if !local_initialized {
@@ -504,7 +497,13 @@ impl CredentialVault {
         let unlocked_snapshot = {
             let rt = self.lock_runtime();
             match &*rt {
-                VaultRuntime::Unlocked(state) => Some((state.key.clone(), state.kdf.clone(), state.entries.clone())),
+                VaultRuntime::Unlocked(state) => {
+                    let current = self.read_current_entries(state)?;
+                    if imported_entries.keys().any(|id| current.get(id) != state.entries.get(id)) {
+                        return Err(VaultError::ConcurrentChange);
+                    }
+                    Some((state.key.clone(), state.kdf.clone(), current))
+                }
                 VaultRuntime::Locked => None,
             }
         };
@@ -658,6 +657,11 @@ fn seal_with_existing_key(entries: &EntryMap, key: &VaultKey, kdf: &VaultKdfPara
 
 fn decrypt_envelope_with_key(envelope: &VaultEnvelope, password: &str) -> VaultResult<(VaultKey, EntryMap)> {
     let key = derive_key(password, &envelope.kdf)?;
+    let entries = decrypt_entries(envelope, &key)?;
+    Ok((key, entries))
+}
+
+fn decrypt_entries(envelope: &VaultEnvelope, key: &VaultKey) -> VaultResult<EntryMap> {
     let nonce_bytes = BASE64
         .decode(&envelope.nonce_b64)
         .map_err(|_| VaultError::InvalidFormat("Nonce 编码无效".into()))?;
@@ -686,7 +690,7 @@ fn decrypt_envelope_with_key(envelope: &VaultEnvelope, password: &str) -> VaultR
         validate_vault_entry(&entry)?;
         map.insert(entry.account_id.clone(), entry);
     }
-    Ok((key, map))
+    Ok(map)
 }
 
 fn read_and_validate_envelope(path: &Path) -> VaultResult<VaultEnvelope> {
@@ -792,6 +796,32 @@ mod tests {
             auth_kind: "fine_grained_pat".into(),
             secret: secret.into(),
         }
+    }
+
+    #[test]
+    fn independent_vault_writers_preserve_other_accounts_and_reject_stale_edits() {
+        let temp = TempDir::new().unwrap();
+        let path = temp.path().join(VAULT_FILE_NAME);
+        let open = || CredentialVault::new_with_params(path.clone(), 1024, 1, 1);
+        let (a, b) = (open(), open());
+        a.initialize("initial-password").unwrap();
+        b.unlock("initial-password").unwrap();
+        a.upsert_entry(sample_entry("a", "alice", "first")).unwrap();
+        b.upsert_entry(sample_entry("b", "bob", "second")).unwrap();
+        assert_eq!(open().unlock("initial-password").unwrap().len(), 2);
+        a.upsert_entry(sample_entry("a", "alice", "edited")).unwrap();
+        assert!(b.upsert_entry(sample_entry("a", "alice", "stale")).is_err());
+        assert!(b.remove_entry("a").is_err());
+        a.remove_entry("a").unwrap();
+        b.upsert_entry(sample_entry("b", "bob", "updated")).unwrap();
+        let reader = open();
+        assert_eq!(
+            reader.unlock("initial-password").unwrap(),
+            vec![sample_entry("b", "bob", "updated")]
+        );
+        reader.change_password("initial-password", "replacement-password").unwrap();
+        assert!(b.upsert_entry(sample_entry("c", "carol", "new")).is_err());
+        assert_eq!(open().unlock("replacement-password").unwrap().len(), 1);
     }
 
     #[test]

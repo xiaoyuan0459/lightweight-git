@@ -275,6 +275,24 @@ test("initializeWorkspace focuses active repository rather than index 0", async 
   assert.equal(store.state.activeWorktreeId, "wt-active");
 });
 
+test("checkbox preview excludes recreated files even if an older view checked them", async () => {
+  const { handlers } = makeDefaultHandlers();
+  mockIPC((cmd, args = {}) => handlers[cmd]?.(args as Record<string, unknown>) ?? null, { shouldMockEvents: true });
+  await store.focusRepository("wt1");
+  const fresh = (path: string) => ({
+    path, origPath: null, indexStatus: "untracked" as const, worktreeStatus: "untracked" as const,
+    isStaged: false, isUnstaged: false, isMixed: false, isUntracked: true, isConflict: false,
+  });
+  const staged = { ...fresh("deleted"), isStaged: true, isUntracked: false, worktreeStatus: "unmodified" as const };
+  store.state.status = { ...store.state.status!, entries: [
+    { ...staged, indexStatus: "deleted" },
+    { ...staged, path: "moved", origPath: "old", indexStatus: "renamed" },
+    fresh("deleted"), fresh("old"), fresh("other"),
+  ] };
+  store.state.checkedFiles = { deleted: true, old: true, other: true };
+  assert.deepEqual(store.buildCheckboxSelections(), [{ kind: "wholeFile", path: "other" }]);
+});
+
 test("changing commit mode and cancelling amend preserve the draft without Git writes", async t => {
   const { handlers, savedDrafts } = makeDefaultHandlers();
   const calls: string[] = [];

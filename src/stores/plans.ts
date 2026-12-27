@@ -1,4 +1,4 @@
-import { markRaw } from "vue";
+import { computed, markRaw } from "vue";
 import { api } from "../api/tauri";
 import { isAuthRequired, promptForGitAuth } from "../api/authPrompt";
 import { isVaultLocked, promptForVaultUnlock } from "../api/vaultPrompt";
@@ -19,10 +19,20 @@ async function runNoticeAction(fn: (wtId: string) => Promise<string | null>, ref
   } catch (err) { setError(err); }
 }
 
+export const stagedPaths = computed(() => {
+  const paths = new Set<string>();
+  for (const entry of state.status?.entries ?? []) {
+    if (!entry.isStaged) continue;
+    paths.add(entry.path);
+    if (entry.indexStatus === "renamed" && entry.origPath) paths.add(entry.origPath);
+  }
+  return paths;
+});
+
 export function buildCheckboxSelections(): PathSelection[] {
   const out: PathSelection[] = [];
   const entries = [...(state.status?.entries ?? []), ...Object.values(state.expandedUntrackedDirs).flat()];
-  const selectable = new Set(entries.filter((e) => !e.isStaged && !e.isConflict && !e.isIgnored).map((e) => e.path));
+  const selectable = new Set(entries.filter((e) => !stagedPaths.value.has(e.path) && !e.isConflict && !e.isIgnored).map((e) => e.path));
   for (const [p, on] of Object.entries(state.checkedFiles)) if (on && selectable.has(p)) out.push({ kind: "wholeFile", path: p });
   for (const [p, h] of Object.entries(state.checkedHunks)) {
     const ls = state.checkedLines[p];
@@ -244,7 +254,7 @@ export async function confirmAndExecutePlan(planId: string) {
     }
     for (const item of res.batchItems) {
       if (!isLatest()) return;
-      if (item.status !== "succeeded") continue;
+      if (item.status !== "succeeded" && item.status !== "needsReview") continue;
       try {
         await api.refreshSnapshot(item.worktreeId, false);
         if (item.worktreeId === state.activeWorktreeId && isLatest()) await refreshActiveRepo();

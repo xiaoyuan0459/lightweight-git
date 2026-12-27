@@ -36,6 +36,7 @@ impl WorkspaceError {
             Self::Storage(_) => "STORAGE_ERROR",
             Self::Vault(v) => match v {
                 VaultError::Locked => "VAULT_LOCKED",
+                VaultError::ConcurrentChange => "VAULT_CHANGED",
                 VaultError::InvalidPassword => "VAULT_INVALID_PASSWORD",
                 VaultError::InvalidImportPassword => "VAULT_INVALID_IMPORT_PASSWORD",
                 VaultError::InvalidLocalPassword => "VAULT_INVALID_LOCAL_PASSWORD",
