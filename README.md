@@ -24,6 +24,27 @@ Lightweight Git（轻量 Git）是一个独立的桌面 Git 客户端，使用 T
 - **多仓库操作**：20 仓库总览，明确区分活动仓库与快照状态；最多 2 个可选的实时文件监视器（可替换选择）、按分支隔离的提交草稿、变更列表、搁置（Shelves）、储藏（Stashes），以及逐仓预检的批量获取 / 检出 / 提交 / 推送。
 - **协作与进阶 Git**：三方冲突解决、合并、变基、交互式变基（`pick` / `reword` / `squash` / `fixup` / `drop` + 排序）、拣选（Cherry-pick）、还原（Revert）、标签、文件 / 代码块历史、逐行追溯（Blame）、工作树、子模块、浅克隆补全、稀疏检出、`.git/info/exclude` 与 Git LFS（`ls-files` / `fetch` / `pull` / `prune`）。
 
+## 操作快捷键
+
+按 **F1** 或打开**设置 → 快捷键**，可按操作名或按键搜索、改键和恢复默认值。菜单和按钮提示会同步更新。下表列出 Windows 和 Linux 的常用默认键，macOS 请查看应用内的对应按键。
+
+| 操作 | 快捷键 |
+| --- | --- |
+| 打开仓库、切换仓库、选择分支 | `Ctrl+O`、`Ctrl+E`、`Ctrl+B` |
+| 本地刷新、获取远程更新、预览快进更新 | `F5`、`Ctrl+Shift+F`、`Ctrl+T` |
+| 聚焦变更文件列表、填写提交说明 | `Alt+0`、`Ctrl+K` |
+| 预览提交、预览提交并推送、预览推送 | `Ctrl+Enter`、`Ctrl+Shift+Enter`、`Ctrl+Shift+K` |
+| 查看差异、搜索、定位提交或分支 | `Ctrl+D`、`Ctrl+F`、`Ctrl+G` |
+| 上一个 / 下一个文件、代码块、搜索结果 | `Alt+Shift+←/→`、`Shift+F7` / `F7`、`Shift+F3` / `F3` |
+| 多仓库总览、主日志、操作日志控制台 | `Alt+1`、`Alt+9`、`Alt+4` |
+| 上一个 / 下一个标签、关闭当前标签 | `Ctrl+Shift+Tab` / `Ctrl+Tab`、`Ctrl+W` |
+
+在变更列表中，用 ↑ / ↓ 移动，按 Enter 查看差异。勾选模式用空格切换勾选。索引区模式下，`Alt+S` 和 `Alt+U` 会直接将焦点所在的单个文件加入或移出 Git 索引。
+
+在多仓库总览中，先勾选仓库，再用 `Ctrl+Shift+F`、`Ctrl+B`、`Ctrl+K` 或 `Ctrl+Shift+K` 打开批量获取、检出、提交或推送的表单或预览。按 Esc 优先关闭当前弹层或搜索栏。
+
+**冲突编辑器优先处理按键。** 在 Windows 的冲突编辑区内，`Ctrl+Shift+K` 会删除当前行，可用 `Ctrl+Z` 撤销。要打开推送预览，请先将焦点移出编辑器。
+
 ## 预览与恢复
 
 - 文件暂存删除或重命名后，如果原路径又出现新文件，请先移走新文件或取消暂存，再搁置或勾选提交。工作区回滚与硬重置也会检查阻碍文件恢复的目录，避免误删目录中的本地文件。
@@ -72,6 +93,8 @@ Windows NSIS 卸载时，即使勾选删除应用数据，也会保留安装前�
 ## 本地开发
 
 安装[所需依赖](#环境要求)后，运行 `pnpm install --frozen-lockfile` 和 `pnpm tauri dev`。检查项见 [CI](.github/workflows/ci.yml)，安装包构建与发布见 [Release](.github/workflows/release.yml)。
+
+运行 `pnpm test` 检查快捷键分发、冲突和输入保护。Windows 上执行 `pnpm tauri build --no-bundle` 后，可用装有 Playwright 的 Python 3.11 或更新版本运行 `python tests/shortcuts.windows.py`。测试使用临时 Git 仓库和独立 WebView2 配置，检查重启后的改键、提交预览和单文件索引操作。
 
 ## 内存基准
 

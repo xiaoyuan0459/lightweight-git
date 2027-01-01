@@ -7,6 +7,8 @@ import {
   openBlameTab, openCombinedDiffTab, openDiffTab, openFileHistoryTab, selectCommit, state,
 } from "../stores/appStore";
 import { buildCompactFileTree, collectFolderKeys, type FlatTreeRow, flattenFileTree } from "../utils/fileTree";
+import { shortcutHint } from "../composables/useShortcuts";
+import { isPlainKey } from "../utils/shortcutKeys";
 import { markOverlayDismissed } from "../utils/overlayGuard";
 import FileIcon from "./FileIcon.vue";
 import Icons from "./Icons.vue";
@@ -125,7 +127,18 @@ function fileStatusClass(status: string): string {
   return "st-M";
 }
 
+function openSelection(action: "openDiff" | "combinedDiff" | "fileHistory" | "blame") {
+  if (action === "openDiff") return openSelectedOrFirstDiff();
+  if (action === "combinedDiff") return openCommitCombinedDiff();
+  if (action === "fileHistory") return openSelectedOrFirstHistory();
+  const file = ctxFileMap.value.get(selectedFilePath.value ?? "") ?? displayedFiles.value[0];
+  if (file) return openBlameTab(file.path, comparison.value?.targetOid ?? detail.value?.oid ?? null);
+}
+
+defineExpose({ openSelection });
+
 function handleFileKeyDown(event: KeyboardEvent, file: AffectedFile, rowIndex: number) {
+  if (!isPlainKey(event)) return;
   if (event.key === "Enter") { event.preventDefault(); void openHistoricalDiff(file); return; }
   if (event.key === "ArrowDown" || event.key === "ArrowUp") {
     const delta = event.key === "ArrowDown" ? 1 : -1;
@@ -178,17 +191,17 @@ function formatMetaTime(ts: number): string {
     <!-- 38px Islands Header matching Center & Left headers -->
     <div class="island-header">
       <div class="tool-group">
-        <UiTooltip text="查看差异" side="bottom">
+        <UiTooltip text="查看差异" :shortcut="shortcutHint('openDiff')" side="bottom">
           <button class="icon-btn sm" :disabled="displayedFiles.length === 0" aria-label="查看差异" @click="openSelectedOrFirstDiff">
             <Icons name="diff" :size="14" />
           </button>
         </UiTooltip>
-        <UiTooltip text="组合差异" side="bottom">
+        <UiTooltip text="组合差异" :shortcut="shortcutHint('combinedDiff')" side="bottom">
           <button class="icon-btn sm" :disabled="displayedFiles.length === 0" aria-label="组合差异" @click="openCommitCombinedDiff">
             <Icons name="side-by-side" :size="14" />
           </button>
         </UiTooltip>
-        <UiTooltip text="查看文件历史" side="bottom">
+        <UiTooltip text="查看文件历史" :shortcut="shortcutHint('fileHistory')" side="bottom">
           <button class="icon-btn sm" :disabled="displayedFiles.length === 0" aria-label="查看文件历史" @click="openSelectedOrFirstHistory">
             <Icons name="history" :size="14" />
           </button>
@@ -273,6 +286,7 @@ function formatMetaTime(ts: number): string {
                       :class="{ selected: selectedFilePath === vrow.item.path }"
                       role="listitem"
                       tabindex="0"
+                      @focus="selectedFilePath = vrow.item.path"
                       @click="selectedFilePath = vrow.item.path"
                       @dblclick="openHistoricalDiff(vrow.item)"
                       @keydown="handleFileKeyDown($event, vrow.item, vItem.index)"
@@ -296,9 +310,9 @@ function formatMetaTime(ts: number): string {
               loop
               @escape-key-down="markOverlayDismissed()"
             >
-              <ContextMenuItem class="ui-menu-item" @select="openHistoricalDiff(ctxFile)">查看差异</ContextMenuItem>
-              <ContextMenuItem class="ui-menu-item" @select="openFileHistoryTab(ctxFile.path)">查看文件历史</ContextMenuItem>
-              <ContextMenuItem class="ui-menu-item" @select="openBlameTab(ctxFile.path, detail?.oid ?? null)">代码追溯 (Blame)</ContextMenuItem>
+              <ContextMenuItem class="ui-menu-item" @select="openHistoricalDiff(ctxFile)">查看差异<span class="ui-menu-shortcut">{{ shortcutHint('openDiff') }}</span></ContextMenuItem>
+              <ContextMenuItem class="ui-menu-item" @select="openFileHistoryTab(ctxFile.path)">查看文件历史<span class="ui-menu-shortcut">{{ shortcutHint('fileHistory') }}</span></ContextMenuItem>
+              <ContextMenuItem class="ui-menu-item" @select="openBlameTab(ctxFile.path, detail?.oid ?? null)">代码追溯 (Blame)<span class="ui-menu-shortcut">{{ shortcutHint('blame') }}</span></ContextMenuItem>
               <ContextMenuItem class="ui-menu-item" @select="copyText(ctxFile.path, `已复制路径 ${ctxFile.path}`)">复制相对路径</ContextMenuItem>
             </ContextMenuContent>
           </ContextMenuPortal>

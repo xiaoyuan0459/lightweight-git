@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { TooltipProvider } from "reka-ui";
 import { api } from "./api/tauri";
 import ChangesPane from "./components/ChangesPane.vue";
@@ -14,12 +14,14 @@ import ToastHost from "./components/ToastHost.vue";
 import TopToolbar from "./components/TopToolbar.vue";
 import VaultUnlockModal from "./components/VaultUnlockModal.vue";
 import UiTooltip from "./components/ui/UiTooltip.vue";
-import { useShortcuts } from "./composables/useShortcuts";
+import { shortcutHint, useShortcuts } from "./composables/useShortcuts";
 import { useSplitter } from "./composables/useSplitter";
 import { shouldAllowNativeContextMenu } from "./utils/overlayGuard";
 import {
-  activeCenterTab, closeDiffTab, initializeWorkspace, loadOperationLogs, openAdditionalLogTab,
-  openRepositoryDialog, openWorktreesModal, persistCurrentViewState, state,
+  activeCenterTab, activeDiffTab, closeDiffTab, initializeWorkspace, loadOperationLogs, openAdditionalLogTab,
+  openBlameTab, openBlankDiffTab, openFileHistoryTab, openGitHubPrModal, openPushPreview, openRepositoryDialog,
+  openUpdateFfPreview, openWorktreesModal, persistCurrentViewState, refreshActiveRepo, reloadLogTab, state,
+  stepDiffFile, t, toggleAmend,
 } from "./stores/appStore";
 
 const BlameTabPane = defineAsyncComponent(() => import("./components/BlameTabPane.vue"));
@@ -38,7 +40,16 @@ const OperationPreviewModal = defineAsyncComponent(() => import("./components/Op
 const SettingsModal = defineAsyncComponent(() => import("./components/SettingsModal.vue"));
 const WorktreesModal = defineAsyncComponent(() => import("./components/WorktreesModal.vue"));
 
-useShortcuts();
+const toolbar = ref<InstanceType<typeof TopToolbar> | null>(null);
+const overview = ref<InstanceType<typeof MultiRepoOverview> | null>(null);
+const changesPane = ref<InstanceType<typeof ChangesPane> | null>(null);
+const detailPane = ref<InstanceType<typeof CommitDetailPane> | null>(null);
+const mainLog = ref<InstanceType<typeof CommitGraphPane> | null>(null);
+const extraLog = ref<InstanceType<typeof CommitGraphPane> | null>(null);
+const diffPane = ref<InstanceType<typeof DiffTabPane> | null>(null);
+const conflictPane = ref<InstanceType<typeof ConflictEditorPane> | null>(null);
+const blankDiffPane = ref<InstanceType<typeof BlankDiffTabPane> | null>(null);
+
 const { leftPct, rightPct, bottomPx, startDrag, resetPane } = useSplitter(
   state.paneLeftPct, state.paneRightPct, 250,
   { onCommit: (l, r) => { state.paneLeftPct = l; state.paneRightPct = r; void persistCurrentViewState(); } },
@@ -181,12 +192,159 @@ function openMoreTools() {
   if (state.activeWorktreeId) openWorktreesModal("worktrees");
   else void openRepositoryDialog();
 }
+
+const inOverview = computed(() => state.viewMode === "overview" || !state.activeWorktreeId);
+const currentLog = computed(() => activeCenterTab.value?.tabKind === "log" ? extraLog.value : mainLog.value);
+
+function canLeaveTab() {
+  if (!conflictPane.value?.hasEdits() && !blankDiffPane.value?.hasEdits()) return true;
+  state.bannerNotice = t("shortcuts.keepEdits");
+  return false;
+}
+
+function showChanges(tab: typeof state.leftSubTab, message = false) {
+  state.leftPaneOpen = true;
+  state.leftSubTab = tab;
+  if (collapseLeft.value) narrowDrawer.value = "left";
+  if (tab === "changes") void nextTick(() => changesPane.value?.focusChanges(message));
+}
+
+function switchTab(delta: -1 | 1) {
+  if (!state.centerTabs.length || !canLeaveTab()) return;
+  const ids = ["log", ...state.centerTabs.map(tab => tab.id)];
+  state.activeCenterTabId = ids[(ids.indexOf(state.activeCenterTabId) + delta + ids.length) % ids.length];
+}
+
+watch(() => state.activeCenterTabId, () => {
+  void nextTick(() => mainAreaRef.value?.querySelector(".pill-tab.active[data-center-tab]")?.scrollIntoView({ block: "nearest", inline: "nearest" }));
+});
+
+function closeCurrentTab() {
+  if (activeCenterTab.value && canLeaveTab()) closeDiffTab(activeCenterTab.value.id);
+}
+
+function focusSearch(locate = false) {
+  if (!locate && diffPane.value) return diffPane.value.focusSearch();
+  if (!locate && conflictPane.value) return conflictPane.value.focusSearch();
+  if (!canLeaveTab()) return;
+  if (activeCenterTab.value?.tabKind !== "log") state.activeCenterTabId = "log";
+  currentLog.value?.focusSearch(locate);
+}
+
+function fileAction(action: "openDiff" | "combinedDiff" | "fileHistory" | "blame", event: KeyboardEvent) {
+  if (!canLeaveTab()) return;
+  const target = event.target as HTMLElement | null;
+  if (target?.closest(".detail-pane, .commit-row")) return detailPane.value?.openSelection(action);
+  const diff = activeDiffTab.value?.target;
+  if (diff && !target?.closest(".changes-pane")) {
+    if (action === "fileHistory") return openFileHistoryTab(diff.path);
+    if (action === "blame") return openBlameTab(diff.path, diff.kind === "commitVsParent" ? diff.commitOid : null);
+  }
+  return changesPane.value?.openSelection(action);
+}
+
+function dismissCurrent() {
+  if (narrowDrawer.value !== "none") {
+    narrowDrawer.value = "none";
+    return true;
+  }
+  if (!inOverview.value) {
+    if (diffPane.value?.closeSearch()) return true;
+    if ((!activeCenterTab.value || activeCenterTab.value.tabKind === "log") && currentLog.value?.dismissLocator()) return true;
+  }
+  const focused = document.activeElement;
+  if (focused instanceof HTMLInputElement || focused instanceof HTMLTextAreaElement || focused instanceof HTMLSelectElement) {
+    focused.blur();
+    return true;
+  }
+  if (!inOverview.value && activeCenterTab.value) {
+    closeCurrentTab();
+    return true;
+  }
+  if (state.bannerError || state.bannerNotice) {
+    state.bannerError = state.bannerNotice = null;
+    return true;
+  }
+  if (state.consoleOpen) {
+    state.consoleOpen = false;
+    return true;
+  }
+  return false;
+}
+
+useShortcuts({
+  openRepository: () => { if (canLeaveTab()) return openRepositoryDialog(); },
+  initRepo: () => { if (canLeaveTab()) state.modal = { kind: "initRepo" }; },
+  cloneRepo: () => { if (canLeaveTab()) state.modal = { kind: "cloneRepo" }; },
+  settings: () => { state.modal = { kind: "settings" }; },
+  shortcuts: () => { state.modal = { kind: "settings", settingsSection: "shortcuts" }; },
+  toggleConsole: toggleConsoleStripe,
+  repoPicker: () => { if (canLeaveTab()) toolbar.value?.openRepoPicker(); },
+  toggleOverview: () => { if (canLeaveTab()) toggleOverviewStripe(); },
+  refresh: async () => {
+    if (inOverview.value) return overview.value?.batchLocalRefresh();
+    const tab = activeCenterTab.value;
+    await refreshActiveRepo();
+    if (tab?.tabKind === "log" && tab === activeCenterTab.value) await reloadLogTab(tab);
+  },
+  fetch: () => inOverview.value ? overview.value?.reviewBatch("fetch") : toolbar.value?.fetchCurrent(),
+  focusCommit: () => inOverview.value ? overview.value?.reviewBatch("commit") : showChanges("changes", true),
+  pushPreview: () => inOverview.value ? overview.value?.reviewBatch("push") : openPushPreview(),
+  branchPicker: () => inOverview.value ? overview.value?.reviewBatch("checkout") : toolbar.value?.openBranchPicker(),
+  newBranch: () => { state.modal = { kind: "newBranch", branchStartPoint: null }; },
+  updateFf: openUpdateFfPreview,
+  worktrees: () => openWorktreesModal(),
+  pullRequests: () => openGitHubPrModal(),
+  applyPatch: () => { state.modal = { kind: "applyPatch" }; },
+  focusCommitPanel: () => showChanges("changes"),
+  toggleChanges: toggleCommitStripe,
+  toggleDetail: toggleDetailStripe,
+  showShelf: () => showChanges("shelf"),
+  showStash: () => showChanges("stash"),
+  focusLog: () => {
+    if (!canLeaveTab()) return;
+    focusLogStripe();
+    void nextTick(() => mainLog.value?.focusRow());
+  },
+  newLogTab: () => { if (canLeaveTab()) return openAdditionalLogTab(); },
+  prevTab: () => switchTab(-1),
+  nextTab: () => switchTab(1),
+  closeTab: closeCurrentTab,
+  search: () => focusSearch(),
+  goToRef: () => focusSearch(true),
+  toggleBranches: () => {
+    if (!canLeaveTab()) return;
+    if (activeCenterTab.value?.tabKind !== "log") focusLogStripe();
+    state.branchesSidebarOpen = !state.branchesSidebarOpen;
+  },
+  commitPreview: () => changesPane.value?.previewCommit(false),
+  commitPushPreview: () => changesPane.value?.previewCommit(true),
+  toggleAmend: () => { if (changesPane.value && state.status && !state.status.unborn) return toggleAmend(!state.amendMode); },
+  commitHistory: () => changesPane.value?.openHistory(),
+  stashSave: () => changesPane.value?.reviewChanges("stashSave"),
+  shelve: () => changesPane.value?.reviewChanges("shelve"),
+  revert: () => changesPane.value?.reviewChanges("confirmRevert"),
+  stageFile: event => changesPane.value?.changeIndex(event, "stage"),
+  unstageFile: event => changesPane.value?.changeIndex(event, "unstage"),
+  openDiff: event => fileAction("openDiff", event),
+  combinedDiff: event => fileAction("combinedDiff", event),
+  fileHistory: event => fileAction("fileHistory", event),
+  blame: event => fileAction("blame", event),
+  blankDiff: () => { if (canLeaveTab()) openBlankDiffTab(); },
+  prevDiffFile: () => stepDiffFile(-1),
+  nextDiffFile: () => stepDiffFile(1),
+  prevHunk: () => diffPane.value?.jumpHunk(-1),
+  nextHunk: () => diffPane.value?.jumpHunk(1),
+  prevMatch: () => diffPane.value?.jumpSearchMatch(-1),
+  nextMatch: () => diffPane.value?.jumpSearchMatch(1),
+  toggleDiffView: () => diffPane.value?.toggleView(),
+}, dismissCurrent);
 </script>
 
 <template>
   <TooltipProvider :delay-duration="350" :skip-delay-duration="150" ignore-non-keyboard-focus>
     <div class="app-root" :class="{ 'frameless-edge': state.tauriAvailable }">
-      <TopToolbar />
+      <TopToolbar ref="toolbar" @search="focusSearch()" />
 
       <div v-if="state.bannerError" class="banner banner-error">
         <div class="banner-text">
@@ -221,7 +379,7 @@ function openMoreTools() {
         <!-- Left Tool Window Stripe -->
         <nav class="tool-stripe left" aria-label="左侧工具栏">
           <div class="stripe-group">
-            <UiTooltip text="提交与变更面板" side="right">
+            <UiTooltip text="提交与变更面板" :shortcut="shortcutHint('toggleChanges')" side="right">
               <button
                 class="stripe-btn"
                 :class="{ active: state.repositories.length > 0 && state.viewMode === 'single' && (collapseLeft ? narrowDrawer === 'left' : state.leftPaneOpen) }"
@@ -232,7 +390,7 @@ function openMoreTools() {
                 <Icons name="commit" :size="16" />
               </button>
             </UiTooltip>
-            <UiTooltip text="Git 提交日志" side="right">
+            <UiTooltip text="Git 提交日志" :shortcut="shortcutHint('focusLog')" side="right">
               <button
                 class="stripe-btn"
                 :class="{
@@ -246,7 +404,7 @@ function openMoreTools() {
                 <Icons name="branch" :size="16" />
               </button>
             </UiTooltip>
-            <UiTooltip text="多仓库总览" side="right">
+            <UiTooltip text="多仓库总览" :shortcut="shortcutHint('toggleOverview')" side="right">
               <button
                 class="stripe-btn"
                 :class="{ active: state.repositories.length > 0 && state.viewMode === 'overview' }"
@@ -257,7 +415,7 @@ function openMoreTools() {
                 <Icons name="repo" :size="16" />
               </button>
             </UiTooltip>
-            <UiTooltip text="Worktree 与特殊仓库管理" side="right">
+            <UiTooltip text="Worktree 与特殊仓库管理" :shortcut="shortcutHint(state.activeWorktreeId ? 'worktrees' : 'openRepository')" side="right">
               <button
                 class="stripe-btn"
                 aria-label="Worktree 与特殊仓库管理"
@@ -269,7 +427,7 @@ function openMoreTools() {
           </div>
 
           <div class="stripe-group stripe-bottom">
-            <UiTooltip text="操作日志控制台" side="right">
+            <UiTooltip text="操作日志控制台" :shortcut="shortcutHint('toggleConsole')" side="right">
               <button
                 class="stripe-btn"
                 :class="{ active: state.consoleOpen }"
@@ -279,7 +437,7 @@ function openMoreTools() {
                 <Icons name="console" :size="16" />
               </button>
             </UiTooltip>
-            <UiTooltip text="设置" side="right">
+            <UiTooltip text="设置" :shortcut="shortcutHint('settings')" side="right">
               <button
                 class="stripe-btn"
                 :class="{ active: state.modal.kind === 'settings' }"
@@ -295,10 +453,10 @@ function openMoreTools() {
         <!-- Workspace Islands Area -->
         <div class="islands-stage">
           <EmptyWorkspace v-if="state.repositories.length === 0" />
-          <MultiRepoOverview v-else-if="state.viewMode === 'overview' || !state.activeWorktreeId" />
+          <MultiRepoOverview v-else-if="inOverview" ref="overview" />
 
           <main v-else ref="mainAreaRef" class="three-pane" :style="gridLayoutStyle">
-            <ChangesPane v-if="showLeftColumn" class="island" style="grid-area: changes;" />
+            <ChangesPane ref="changesPane" v-if="showLeftColumn" class="island" style="grid-area: changes;" />
             <div
               v-if="showLeftColumn"
               class="splitter"
@@ -320,6 +478,7 @@ function openMoreTools() {
 
                 <button
                   class="pill-tab"
+                  data-center-tab
                   :class="{ active: state.activeCenterTabId === 'log' }"
                   @click="state.activeCenterTabId = 'log'"
                 >
@@ -331,6 +490,7 @@ function openMoreTools() {
                   v-for="tab in state.centerTabs"
                   :key="tab.id"
                   class="pill-tab"
+                  data-center-tab
                   :class="{ active: state.activeCenterTabId === tab.id }"
                   @click="state.activeCenterTabId = tab.id"
                 >
@@ -342,14 +502,14 @@ function openMoreTools() {
                   <Icons v-else-if="tab.tabKind === 'blankDiff'" name="diff" :size="13" class="tab-ico" />
                   <FileIcon v-else :path="tab.tabKind === 'diff' ? tab.target.path : tab.path" :size="13" />
                   <span class="tab-title">{{ tab.title }}</span>
-                  <UiTooltip text="关闭标签" side="bottom">
+                  <UiTooltip text="关闭标签" :shortcut="state.activeCenterTabId === tab.id ? shortcutHint('closeTab') : undefined" side="bottom">
                     <button class="tab-close" aria-label="关闭标签" @click.stop="closeDiffTab(tab.id)">
                       <Icons name="close" :size="11" />
                     </button>
                   </UiTooltip>
                 </div>
 
-                <UiTooltip text="新建独立日志标签" side="bottom">
+                <UiTooltip text="新建独立日志标签" :shortcut="shortcutHint('newLogTab')" side="bottom">
                   <button class="icon-btn tab-add-btn" aria-label="新建日志标签" @click="openAdditionalLogTab()">
                     <Icons name="add" :size="14" />
                   </button>
@@ -377,15 +537,15 @@ function openMoreTools() {
               </div>
 
               <div class="center-content">
-                <CommitGraphPane v-show="state.activeCenterTabId === 'log'" />
-                <CommitGraphPane v-if="activeCenterTab?.tabKind === 'log'" :key="activeCenterTab.id" :log-tab="activeCenterTab" />
-                <DiffTabPane v-else-if="activeCenterTab?.tabKind === 'diff'" :key="activeCenterTab.id" :tab="activeCenterTab" />
-                <ConflictEditorPane v-else-if="activeCenterTab?.tabKind === 'conflict'" :key="activeCenterTab.id" :tab="activeCenterTab" />
+                <CommitGraphPane ref="mainLog" v-show="state.activeCenterTabId === 'log'" />
+                <CommitGraphPane ref="extraLog" v-if="activeCenterTab?.tabKind === 'log'" :key="activeCenterTab.id" :log-tab="activeCenterTab" />
+                <DiffTabPane ref="diffPane" v-else-if="activeCenterTab?.tabKind === 'diff'" :key="activeCenterTab.id" :tab="activeCenterTab" />
+                <ConflictEditorPane ref="conflictPane" v-else-if="activeCenterTab?.tabKind === 'conflict'" :key="activeCenterTab.id" :tab="activeCenterTab" />
                 <CommitHistoryTabPane v-else-if="activeCenterTab?.tabKind === 'history' || activeCenterTab?.tabKind === 'blockHistory'" :key="activeCenterTab.id" :tab="activeCenterTab" />
                 <BlameTabPane v-else-if="activeCenterTab?.tabKind === 'blame'" :key="activeCenterTab.id" :tab="activeCenterTab" />
                 <CombinedDiffTabPane v-else-if="activeCenterTab?.tabKind === 'combinedDiff'" :key="activeCenterTab.id" :tab="activeCenterTab" />
                 <BrowseRevTabPane v-else-if="activeCenterTab?.tabKind === 'tree'" :key="activeCenterTab.id" :tab="activeCenterTab" />
-                <BlankDiffTabPane v-else-if="activeCenterTab?.tabKind === 'blankDiff'" :key="activeCenterTab.id" :tab="activeCenterTab" />
+                <BlankDiffTabPane ref="blankDiffPane" v-else-if="activeCenterTab?.tabKind === 'blankDiff'" :key="activeCenterTab.id" :tab="activeCenterTab" />
               </div>
             </section>
 
@@ -403,12 +563,12 @@ function openMoreTools() {
               @pointerdown="beginDrag('bottom', $event)"
               @dblclick="resetPane('bottom')"
             />
-            <CommitDetailPane v-if="showRightColumn" class="island" style="grid-area: detail;" />
+            <CommitDetailPane ref="detailPane" v-if="showRightColumn" class="island" style="grid-area: detail;" />
 
             <div v-if="(collapseLeft && narrowDrawer === 'left') || (collapseRight && narrowDrawer === 'right')" class="drawer-backdrop" @click.self="narrowDrawer = 'none'">
               <div class="pane-drawer island" :class="narrowDrawer === 'left' ? 'drawer-left' : 'drawer-right'">
-                <ChangesPane v-if="narrowDrawer === 'left'" />
-                <CommitDetailPane v-else />
+                <ChangesPane ref="changesPane" v-if="narrowDrawer === 'left'" />
+                <CommitDetailPane ref="detailPane" v-else />
               </div>
             </div>
           </main>
@@ -419,7 +579,7 @@ function openMoreTools() {
         <!-- Right Tool Window Stripe -->
         <nav class="tool-stripe right" aria-label="右侧工具栏">
           <div class="stripe-group">
-            <UiTooltip text="提交详情面板" side="left">
+            <UiTooltip text="提交详情面板" :shortcut="shortcutHint('toggleDetail')" side="left">
               <button
                 class="stripe-btn"
                 :class="{ 'subtle-active': state.repositories.length > 0 && state.viewMode === 'single' && (collapseRight ? narrowDrawer === 'right' : state.rightPaneOpen) }"
@@ -430,7 +590,7 @@ function openMoreTools() {
                 <Icons name="panel-right" :size="16" />
               </button>
             </UiTooltip>
-            <UiTooltip text="通知与操作日志" side="left">
+            <UiTooltip text="通知与操作日志" :shortcut="shortcutHint('toggleConsole')" side="left">
               <button
                 class="stripe-btn has-badge-wrap"
                 :class="{ active: state.consoleOpen }"

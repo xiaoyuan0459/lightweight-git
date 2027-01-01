@@ -14,7 +14,8 @@ import {
   schedulePersistDraft, setError, stagedPaths, state, switchCommitMode, t, toggleAmend,
 } from "../stores/appStore";
 import { reformatCommitMessage } from "../utils/commitFormat";
-import { isCommitPreviewShortcut } from "../utils/commitShortcut";
+import { shortcutHint } from "../composables/useShortcuts";
+import { isPlainKey } from "../utils/shortcutKeys";
 import { buildCompactFileTree, collectFolderKeys, flattenFileTree, type FlatTreeRow } from "../utils/fileTree";
 import { canContinueOrAbortOngoingOp, canSkipOngoingOp, formatOngoingOpLabel, normalizeOngoingOp } from "../utils/gitStates";
 import { markOverlayDismissed } from "../utils/overlayGuard";
@@ -62,7 +63,6 @@ const activeChangelistId = ref("all");
 const ctxTarget = ref<{ entry: FileChangeEntry; section: SectionKind } | null>(null);
 
 watch(() => state.activeWorktreeId, () => { activeChangelistId.value = "all"; });
-watch(() => state.triggerFocusMessageTick, () => { void nextTick(() => messageInputRef.value?.focus()); });
 watch(historyMenuOpen, (open) => { if (open) void loadCommitMessageHistory(); });
 
 // Unresolved conflicts are ALWAYS global (never hidden by changelist filters).
@@ -280,6 +280,7 @@ function handleRowSelect(entry: FileChangeEntry, section: SectionKind) {
 }
 
 function handleRowKeyDown(event: KeyboardEvent, entry: FileChangeEntry, section: SectionKind, rowIndex: number) {
+  if (!isPlainKey(event) || event.target !== event.currentTarget) return;
   if (event.key === "ArrowDown" || event.key === "ArrowUp") {
     const delta = event.key === "ArrowDown" ? 1 : -1;
     const rows = flatChangeRows.value;
@@ -299,7 +300,8 @@ function handleRowKeyDown(event: KeyboardEvent, entry: FileChangeEntry, section:
       });
     }
   } else if (event.key === " " && effectiveCommitMode.value === "checkbox") {
-    event.preventDefault(); toggleFileCheck(entry);
+    event.preventDefault();
+    if (!event.repeat && !entry.isConflict) toggleFileCheck(entry);
   } else if (event.key === "Enter") {
     event.preventDefault(); void openEntryDiff(entry, section);
   }
@@ -391,12 +393,53 @@ const authorSourceLabel = computed(() => {
   return "";
 });
 
-function onMessageKeyDown(event: KeyboardEvent) {
-  if (isCommitPreviewShortcut(event, isComposing.value)) {
-    event.preventDefault();
-    if (!validationReason.value) void openCommitPreview(false);
+function focusChanges(message: boolean) {
+  if (message) {
+    messageInputRef.value?.focus();
+    return;
+  }
+  const list = changesTreeRef.value;
+  const row = list?.querySelector<HTMLElement>(".file-row.selected") ?? list?.querySelector<HTMLElement>(".file-row[tabindex]");
+  (row ?? list)?.focus();
+}
+
+function openSelection(action: "openDiff" | "combinedDiff" | "fileHistory" | "blame") {
+  if (state.leftSubTab !== "changes") return;
+  if (action === "combinedDiff") return openWorkingCombinedDiff();
+  const path = state.selectedChangePath;
+  if (!path) return;
+  const hit = ctxLookup.value.get(`conflict:${path}`) ?? ctxLookup.value.get(`${state.selectedChangeSection}:${path}`);
+  if (!hit) return;
+  if (action === "openDiff") return openEntryDiff(hit.entry, hit.section);
+  if (!path.endsWith("/")) return action === "blame" ? openBlameTab(path) : openFileHistoryTab(path);
+}
+
+function previewCommit(andPush: boolean) {
+  if (!isComposing.value && !validationReason.value) return openCommitPreview(andPush);
+}
+
+function changeIndex(event: KeyboardEvent, action: "stage" | "unstage") {
+  const row = event.target as HTMLElement | null;
+  if (!row || !changesTreeRef.value?.contains(row) || !row.dataset.ctxKey) return;
+  const hit = ctxLookup.value.get(row.dataset.ctxKey);
+  if (!hit || hit.entry.isConflict || hit.entry.isIgnored || hit.entry.path.endsWith("/")) return;
+  if (action === "stage" && (hit.section === "unstaged" || hit.section === "untracked")) {
+    return runWithRefresh(wt => api.stagePaths(wt, [hit.entry.path]));
+  }
+  if (action === "unstage" && hit.section === "staged") {
+    return runWithRefresh(wt => api.unstagePaths(wt, [hit.entry.path]));
   }
 }
+
+function reviewChanges(kind: "stashSave" | "shelve" | "confirmRevert") {
+  const targetPaths = selectedOrActivePaths();
+  if (targetPaths.length) state.modal = { kind, targetPaths };
+}
+
+defineExpose({
+  focusChanges, openSelection, previewCommit, reviewChanges, changeIndex,
+  openHistory: () => { historyMenuOpen.value = true; },
+});
 </script>
 
 <template>
@@ -404,14 +447,14 @@ function onMessageKeyDown(event: KeyboardEvent) {
     <!-- 38px Islands Tool Window Header -->
     <div class="island-header">
       <div class="subtabs">
-        <button class="subtab-pill" :class="{ active: state.leftSubTab === 'changes' }" @click="state.leftSubTab = 'changes'">
+        <button class="subtab-pill" :title="shortcutHint('focusCommitPanel')" :class="{ active: state.leftSubTab === 'changes' }" @click="state.leftSubTab = 'changes'">
           <span>{{ t("commit.noun") }}</span>
         </button>
-        <button class="subtab-pill" :class="{ active: state.leftSubTab === 'shelf' }" @click="state.leftSubTab = 'shelf'">
+        <button class="subtab-pill" :title="shortcutHint('showShelf')" :class="{ active: state.leftSubTab === 'shelf' }" @click="state.leftSubTab = 'shelf'">
           <span>{{ t("commit.shelfTab") }}</span>
           <span v-if="state.shelves.length > 0" class="subtab-count">{{ state.shelves.length }}</span>
         </button>
-        <button class="subtab-pill" :class="{ active: state.leftSubTab === 'stash' }" @click="state.leftSubTab = 'stash'">
+        <button class="subtab-pill" :title="shortcutHint('showStash')" :class="{ active: state.leftSubTab === 'stash' }" @click="state.leftSubTab = 'stash'">
           <span>{{ t("commit.stashTab") }}</span>
           <span v-if="state.stashes.length > 0" class="subtab-count">{{ state.stashes.length }}</span>
         </button>
@@ -440,21 +483,21 @@ function onMessageKeyDown(event: KeyboardEvent) {
             <Icons name="alert" :size="14" />
           </button>
         </UiTooltip>
-        <UiDropdown align="end" :width="216" tooltip="更多操作" tooltip-side="bottom">
+        <UiDropdown align="end" :width="294" tooltip="更多操作" tooltip-side="bottom">
           <template #trigger>
             <button class="icon-btn sm" aria-label="更多操作">
               <Icons name="more-v" :size="14" />
             </button>
           </template>
-          <DropdownMenuItem class="ui-menu-item" @select="refreshActiveRepo()">刷新变更</DropdownMenuItem>
+          <DropdownMenuItem class="ui-menu-item" @select="refreshActiveRepo()">刷新变更<span class="ui-menu-shortcut">{{ shortcutHint('refresh') }}</span></DropdownMenuItem>
           <DropdownMenuItem class="ui-menu-item" @select="state.groupChangesByTree = !state.groupChangesByTree">
             <span>{{ state.groupChangesByTree ? "平铺展示路径" : "按目录树分组" }}</span>
           </DropdownMenuItem>
-          <DropdownMenuItem class="ui-menu-item" @select="openWorkingCombinedDiff()">打开工作区组合差异</DropdownMenuItem>
+          <DropdownMenuItem class="ui-menu-item" @select="openWorkingCombinedDiff()">打开工作区组合差异<span class="ui-menu-shortcut">{{ shortcutHint('combinedDiff') }}</span></DropdownMenuItem>
           <DropdownMenuSeparator class="ui-menu-sep" />
-          <DropdownMenuItem class="ui-menu-item" @select="state.modal = { kind: 'shelve', targetPaths: selectedOrActivePaths() }">搁置所选改动…</DropdownMenuItem>
-          <DropdownMenuItem class="ui-menu-item" @select="state.modal = { kind: 'stashSave', targetPaths: selectedOrActivePaths() }">暂存所选改动…</DropdownMenuItem>
-          <DropdownMenuItem class="ui-menu-item danger" @select="state.modal = { kind: 'confirmRevert', targetPaths: selectedOrActivePaths() }">回滚所选改动…</DropdownMenuItem>
+          <DropdownMenuItem class="ui-menu-item" @select="state.modal = { kind: 'shelve', targetPaths: selectedOrActivePaths() }">搁置所选改动…<span class="ui-menu-shortcut">{{ shortcutHint('shelve') }}</span></DropdownMenuItem>
+          <DropdownMenuItem class="ui-menu-item" @select="state.modal = { kind: 'stashSave', targetPaths: selectedOrActivePaths() }">暂存所选改动…<span class="ui-menu-shortcut">{{ shortcutHint('stashSave') }}</span></DropdownMenuItem>
+          <DropdownMenuItem class="ui-menu-item danger" @select="state.modal = { kind: 'confirmRevert', targetPaths: selectedOrActivePaths() }">回滚所选改动…<span class="ui-menu-shortcut">{{ shortcutHint('revert') }}</span></DropdownMenuItem>
           <DropdownMenuSeparator class="ui-menu-sep" />
           <DropdownMenuItem class="ui-menu-item" @select="switchCommitMode(effectiveCommitMode === 'checkbox' ? 'stage' : 'checkbox', 'workspace')">
             切换到{{ effectiveCommitMode === "checkbox" ? "索引区模式" : "勾选模式" }}
@@ -473,19 +516,19 @@ function onMessageKeyDown(event: KeyboardEvent) {
       <!-- Compact Icon Toolbar -->
       <div class="changes-toolbar">
         <div class="tool-group">
-          <UiTooltip text="刷新变更" side="bottom">
+          <UiTooltip text="刷新变更" :shortcut="shortcutHint('refresh')" side="bottom">
             <button class="icon-btn sm" aria-label="刷新变更" @click="refreshActiveRepo"><Icons name="refresh" :size="14" /></button>
           </UiTooltip>
-          <UiTooltip text="回滚所选改动" side="bottom">
+          <UiTooltip text="回滚所选改动" :shortcut="shortcutHint('revert')" side="bottom">
             <button class="icon-btn sm" aria-label="回滚所选改动" @click="state.modal = { kind: 'confirmRevert', targetPaths: selectedOrActivePaths() }"><Icons name="revert" :size="14" /></button>
           </UiTooltip>
-          <UiTooltip text="组合差异" side="bottom">
+          <UiTooltip text="组合差异" :shortcut="shortcutHint('combinedDiff')" side="bottom">
             <button class="icon-btn sm" aria-label="组合差异" @click="openWorkingCombinedDiff"><Icons name="diff" :size="14" /></button>
           </UiTooltip>
-          <UiTooltip text="搁置改动 (Shelve)" side="bottom">
+          <UiTooltip text="搁置改动 (Shelve)" :shortcut="shortcutHint('shelve')" side="bottom">
             <button class="icon-btn sm" aria-label="搁置改动" @click="state.modal = { kind: 'shelve', targetPaths: selectedOrActivePaths() }"><Icons name="shelve" :size="14" /></button>
           </UiTooltip>
-          <UiTooltip text="暂存改动 (Stash)" side="bottom">
+          <UiTooltip text="暂存改动 (Stash)" :shortcut="shortcutHint('stashSave')" side="bottom">
             <button class="icon-btn sm" aria-label="暂存改动" @click="state.modal = { kind: 'stashSave', targetPaths: selectedOrActivePaths() }"><Icons name="stash" :size="14" /></button>
           </UiTooltip>
           <span class="tool-sep" />
@@ -540,7 +583,7 @@ function onMessageKeyDown(event: KeyboardEvent) {
       <div class="ctx-guard" @contextmenu.capture="onTreeContextCapture">
         <ContextMenuRoot>
           <ContextMenuTrigger as-child>
-            <div ref="changesTreeRef" class="changes-tree" role="tree">
+            <div ref="changesTreeRef" class="changes-tree" role="tree" tabindex="-1">
               <div class="changes-vlist" :style="{ height: `${changesVirtualizer.getTotalSize()}px` }">
                 <div
                   v-for="vItem in changesVirtualizer.getVirtualItems()"
@@ -569,6 +612,7 @@ function onMessageKeyDown(event: KeyboardEvent) {
                       class="tree-row file-row"
                       tabindex="0"
                       :class="{ selected: state.selectedChangePath === vrow.entry.path }"
+                      @focus="state.selectedChangePath = vrow.entry.path; state.selectedChangeSection = 'unstaged'"
                       @click="handleRowSelect(vrow.entry, 'unstaged')"
                       @dblclick="openConflictTab(vrow.entry.path)"
                       @keydown="handleRowKeyDown($event, vrow.entry, 'unstaged', vItem.index)"
@@ -648,6 +692,7 @@ function onMessageKeyDown(event: KeyboardEvent) {
                       class="tree-row file-row"
                       :class="{ selected: state.selectedChangePath === vrow.entry.path && state.selectedChangeSection === vrow.sec.section }"
                       tabindex="0"
+                      @focus="state.selectedChangePath = vrow.entry.path; state.selectedChangeSection = vrow.sec.section"
                       @click="handleRowSelect(vrow.entry, vrow.sec.section)"
                       @dblclick="openEntryDiff(vrow.entry, vrow.sec.section)"
                       @keydown="handleRowKeyDown($event, vrow.entry, vrow.sec.section, vItem.index)"
@@ -671,8 +716,8 @@ function onMessageKeyDown(event: KeyboardEvent) {
                         <span v-else-if="isIndeterminate(vrow.entry.path)" class="tag-pill">部分块</span>
                       </template>
                       <button v-if="vrow.entry.isUntracked && vrow.entry.path.endsWith('/')" class="mini-action row-hover-action" @click.stop="expandUntrackedDirectory(vrow.entry.path)">展开</button>
-                      <button v-if="vrow.sec.rowAction === 'stage'" class="mini-action row-hover-action" @click.stop="runWithRefresh((wt) => api.stagePaths(wt, [vrow.entry.path]))">加入索引</button>
-                      <button v-else-if="vrow.sec.rowAction === 'unstage'" class="mini-action row-hover-action" @click.stop="runWithRefresh((wt) => api.unstagePaths(wt, [vrow.entry.path]))">移出索引</button>
+                      <button v-if="vrow.sec.rowAction === 'stage'" :title="vrow.entry.path.endsWith('/') ? undefined : shortcutHint('stageFile')" class="mini-action row-hover-action" @click.stop="runWithRefresh((wt) => api.stagePaths(wt, [vrow.entry.path]))">加入索引</button>
+                      <button v-else-if="vrow.sec.rowAction === 'unstage'" :title="shortcutHint('unstageFile')" class="mini-action row-hover-action" @click.stop="runWithRefresh((wt) => api.unstagePaths(wt, [vrow.entry.path]))">移出索引</button>
                     </div>
                   </template>
 
@@ -721,13 +766,13 @@ function onMessageKeyDown(event: KeyboardEvent) {
               loop
               @escape-key-down="markOverlayDismissed()"
             >
-              <ContextMenuItem class="ui-menu-item" @select="openEntryDiff(ctxTarget.entry, ctxTarget.section)">查看差异</ContextMenuItem>
-              <ContextMenuItem class="ui-menu-item" @select="openFileHistoryTab(ctxTarget.entry.path)">查看文件历史</ContextMenuItem>
-              <ContextMenuItem class="ui-menu-item" @select="openBlameTab(ctxTarget.entry.path)">代码追溯 (Blame)</ContextMenuItem>
+              <ContextMenuItem class="ui-menu-item" @select="openEntryDiff(ctxTarget.entry, ctxTarget.section)">查看差异<span class="ui-menu-shortcut">{{ shortcutHint('openDiff') }}</span></ContextMenuItem>
+              <ContextMenuItem class="ui-menu-item" @select="openFileHistoryTab(ctxTarget.entry.path)">查看文件历史<span class="ui-menu-shortcut">{{ shortcutHint('fileHistory') }}</span></ContextMenuItem>
+              <ContextMenuItem class="ui-menu-item" @select="openBlameTab(ctxTarget.entry.path)">代码追溯 (Blame)<span class="ui-menu-shortcut">{{ shortcutHint('blame') }}</span></ContextMenuItem>
               <ContextMenuItem class="ui-menu-item" @select="copyCtxPath(ctxTarget.entry.path)">复制相对路径</ContextMenuItem>
               <ContextMenuItem class="ui-menu-item" @select="state.activeWorktreeId && api.revealInFileManager(state.activeWorktreeId, ctxTarget.entry.path).catch(setError)">在文件管理器中显示</ContextMenuItem>
               <ContextMenuItem class="ui-menu-item" @select="copyPatchToClipboard([ctxTarget.entry.path])">复制补丁</ContextMenuItem>
-              <ContextMenuItem class="ui-menu-item" @select="state.modal = { kind: 'applyPatch' }">应用补丁…</ContextMenuItem>
+              <ContextMenuItem class="ui-menu-item" @select="state.modal = { kind: 'applyPatch' }">应用补丁…<span class="ui-menu-shortcut">{{ shortcutHint('applyPatch') }}</span></ContextMenuItem>
               <ContextMenuItem v-if="ctxTarget.entry.isUntracked && !ctxTarget.entry.path.endsWith('/')" class="ui-menu-item" @select="intentAddCtx(ctxTarget.entry.path)">标记为待跟踪 (add -N)</ContextMenuItem>
               <ContextMenuItem v-if="!ctxTarget.entry.isUntracked && !ctxTarget.entry.isConflict" class="ui-menu-item danger" @select="state.modal = { kind: 'confirmRevert', targetPaths: [ctxTarget.entry.path] }">回滚本地改动…</ContextMenuItem>
               <ContextMenuSeparator v-if="state.changelists.length > 0" class="ui-menu-sep" />
@@ -755,7 +800,7 @@ function onMessageKeyDown(event: KeyboardEvent) {
 
         <div class="amend-row">
           <div class="commit-flags">
-            <UiTooltip :text="t('commit.amendTooltip')" side="top">
+            <UiTooltip :text="t('commit.amendTooltip')" :shortcut="shortcutHint('toggleAmend')" side="top">
               <label class="inline-check">
                 <input type="checkbox" :checked="state.amendMode" :disabled="Boolean(state.status?.unborn)" @change="toggleAmend(($event.target as HTMLInputElement).checked)" />
                 <span class="amend-label">{{ t("commit.amend") }}</span>
@@ -769,7 +814,7 @@ function onMessageKeyDown(event: KeyboardEvent) {
             </UiTooltip>
           </div>
           <div class="row-gap">
-            <UiPopover v-model:open="historyMenuOpen" side="top" align="end" :width="270" :tooltip="t('commit.history')" tooltip-side="top">
+            <UiPopover v-model:open="historyMenuOpen" side="top" align="end" :width="270" :tooltip="t('commit.history')" :tooltip-shortcut="shortcutHint('commitHistory')" tooltip-side="top">
               <template #trigger>
                 <button class="icon-btn sm" :aria-label="t('commit.history')">
                   <Icons name="history" :size="14" />
@@ -799,19 +844,24 @@ function onMessageKeyDown(event: KeyboardEvent) {
           ref="messageInputRef"
           v-model="state.commitMessage"
           class="commit-textarea"
-          :placeholder="t('commit.placeholder')"
+          :title="t('commit.composerTip', { shortcut: shortcutHint('commitPreview') })"
+          :aria-label="t('shortcuts.focusCommit')"
+          :placeholder="t('commit.placeholder', { shortcut: shortcutHint('commitPreview') })"
           @input="schedulePersistDraft"
           @compositionstart="isComposing = true"
           @compositionend="isComposing = false"
-          @keydown="onMessageKeyDown"
         />
 
         <div v-if="validationReason" class="validation-hint">{{ validationReason }}</div>
 
         <div class="commit-actions">
-          <button class="btn btn-primary" :disabled="Boolean(validationReason)" @click="openCommitPreview(false)">{{ t("commit.action.openPreview") }}</button>
-          <button class="btn" :disabled="Boolean(validationReason)" @click="openCommitPreview(true)">{{ t("commit.action.submitAndPush") }}</button>
-          <UiTooltip :text="t('commit.settings')" side="top">
+          <UiTooltip :text="t('shortcuts.commitPreview')" :shortcut="shortcutHint('commitPreview')">
+            <button class="btn btn-primary" :disabled="Boolean(validationReason)" @click="previewCommit(false)">{{ t("commit.action.openPreview") }}</button>
+          </UiTooltip>
+          <UiTooltip :text="t('shortcuts.commitPushPreview')" :shortcut="shortcutHint('commitPushPreview')">
+            <button class="btn" :disabled="Boolean(validationReason)" @click="previewCommit(true)">{{ t("commit.action.submitAndPush") }}</button>
+          </UiTooltip>
+          <UiTooltip :text="t('commit.settings')" :shortcut="shortcutHint('settings')" side="top">
             <button class="icon-btn sm commit-settings-btn" :aria-label="t('commit.settings')" @click="state.modal = { kind: 'settings' }">
               <Icons name="settings" :size="14" />
             </button>

@@ -7,6 +7,7 @@ defineProps<{ tab: OpenBlankDiffTab }>();
 
 const leftText = ref("");
 const rightText = ref("");
+defineExpose({ hasEdits: () => Boolean(leftText.value || rightText.value) });
 const debouncedLeft = ref("");
 const debouncedRight = ref("");
 const viewMode = ref<"unified" | "split">("split");

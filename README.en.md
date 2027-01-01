@@ -24,6 +24,27 @@ The UI and Git execution layer are implemented independently in TypeScript / Vue
 - **Multi-Repo Operations**: 20-repo overview with explicit active vs. snapshot states, up to 2 optional live file watchers with replacement selection, branch-isolated commit drafts, changelists, Shelves, Stashes, and per-repo preflighted batch fetch / checkout / commit / push.
 - **Collaboration & Advanced Git**: 3-way conflict resolution, Merge, Rebase, Interactive Rebase (`pick` / `reword` / `squash` / `fixup` / `drop` + reorder), Cherry-pick, Revert, Tags, File/Block History, Blame, Worktrees, Submodules, Shallow unshallow, Sparse Checkout, `.git/info/exclude`, and Git LFS (`ls-files` / `fetch` / `pull` / `prune`).
 
+## Keyboard shortcuts
+
+Press **F1** or open **Settings → Shortcuts** to search by action or key, reassign a shortcut, or restore defaults. Menu and button hints follow your changes. The table shows common Windows and Linux defaults. On macOS, check the shortcuts in the app.
+
+| Action | Shortcut |
+| --- | --- |
+| Open a repository, switch repositories, choose a branch | `Ctrl+O`, `Ctrl+E`, `Ctrl+B` |
+| Refresh locally, fetch, preview a fast-forward update | `F5`, `Ctrl+Shift+F`, `Ctrl+T` |
+| Focus changed files, edit the commit message | `Alt+0`, `Ctrl+K` |
+| Preview a commit, commit and push, or push | `Ctrl+Enter`, `Ctrl+Shift+Enter`, `Ctrl+Shift+K` |
+| Show a diff, search, go to a commit or branch | `Ctrl+D`, `Ctrl+F`, `Ctrl+G` |
+| Previous / next file, hunk, search match | `Alt+Shift+←/→`, `Shift+F7` / `F7`, `Shift+F3` / `F3` |
+| Repository overview, main log, operations console | `Alt+1`, `Alt+9`, `Alt+4` |
+| Previous / next tab, close current tab | `Ctrl+Shift+Tab` / `Ctrl+Tab`, `Ctrl+W` |
+
+In the changes list, use ↑ / ↓ to move and Enter to open a diff. Space toggles a checkbox. In staging mode, `Alt+S` and `Alt+U` directly stage or unstage the focused file in the Git index.
+
+In the overview, select repositories first. Use `Ctrl+Shift+F`, `Ctrl+B`, `Ctrl+K` or `Ctrl+Shift+K` to open the batch fetch, checkout, commit or push form or preview. Esc dismisses the active overlay or search bar first.
+
+**The conflict editor handles its own keys first.** On Windows, `Ctrl+Shift+K` deletes the current line in the editor. Press `Ctrl+Z` to undo. Move focus outside the editor before using the push preview shortcut.
+
 ## Previews and recovery
 
 - If a new file occupies the original path of a staged deletion or rename, move the new file aside or unstage the change before shelving or committing it in checkbox mode. Revert and hard reset also check for directories that would obstruct a restored file.
@@ -72,6 +93,8 @@ Trace inclusion in the GitHub URL is off by default. If enabled, only the newest
 ## Development
 
 Install the [prerequisites](#prerequisites), then run `pnpm install --frozen-lockfile` and `pnpm tauri dev`. See the [CI checks](.github/workflows/ci.yml) and [release workflow](.github/workflows/release.yml).
+
+Run `pnpm test` to check shortcut dispatch, conflicts and text input handling. On Windows, run `pnpm tauri build --no-bundle`, then `python tests/shortcuts.windows.py` with Python 3.11 or later and Playwright installed. The test uses a temporary Git repository and a separate WebView2 profile to check saved bindings after restart, commit previews and single-file staging.
 
 ## Memory benchmark
 

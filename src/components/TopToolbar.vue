@@ -8,12 +8,15 @@ import {
   handleGitOpResult, openBlankDiffTab, openGitHubPrModal, openPushPreview, openRemoteReviewInBrowser,
   openRepositoryDialog, openUpdateFfPreview, openWorktreesModal, persistDraftNow, refreshActiveRepo, setError, state, t,
 } from "../stores/appStore";
+import { isMac, shortcutHint } from "../composables/useShortcuts";
+import { isPlainKey } from "../utils/shortcutKeys";
 import BranchContextMenu, { type BranchContextTarget } from "./BranchContextMenu.vue";
 import Icons from "./Icons.vue";
 import UiDropdown from "./ui/UiDropdown.vue";
 import UiPopover from "./ui/UiPopover.vue";
 import UiTooltip from "./ui/UiTooltip.vue";
 
+const emit = defineEmits<{ search: [] }>();
 const mainMenuOpen = ref(false);
 const repoMenuOpen = ref(false);
 const branchMenuOpen = ref(false);
@@ -38,7 +41,6 @@ const branchFilter = ref("");
 const groupBranchesByPath = ref(true);
 const isMaximized = ref(false);
 
-const isMac = typeof navigator !== "undefined" && navigator.platform.toLowerCase().includes("mac");
 const showWinControls = computed(() => !isMac && state.tauriAvailable);
 
 const AVATAR_PALETTE = [
@@ -78,6 +80,17 @@ function focusRepoSearch(event: Event) {
 function focusBranchSearch(event: Event) {
   event.preventDefault();
   void nextTick(() => branchSearchInputRef.value?.focus());
+}
+
+function navigatePicker(event: KeyboardEvent) {
+  if (!isPlainKey(event) || !["ArrowUp", "ArrowDown"].includes(event.key)) return;
+  const target = event.target as HTMLElement;
+  const items = target.closest(".ui-popover")?.querySelectorAll<HTMLElement>(".popover-search-input, .popover-row > button.popover-item");
+  if (!items?.length) return;
+  const index = Array.from(items).indexOf(target);
+  if (index < 0) return;
+  event.preventDefault();
+  items[(index + (event.key === "ArrowUp" ? -1 : 1) + items.length) % items.length].focus();
 }
 
 let unlistenResize: (() => void) | null = null;
@@ -188,13 +201,22 @@ async function toggleTheme() {
   if (state.tauriAvailable) await api.updateSettings(state.settings);
 }
 
-function triggerSearch() {
-  if (state.activeCenterTabId !== "log" && state.centerTabs.some((t) => t.id === state.activeCenterTabId && t.tabKind === "diff")) {
-    state.triggerDiffSearchTick += 1;
-  } else {
-    state.triggerFocusSearchTick += 1;
-  }
+async function fetchCurrent() {
+  const wt = state.activeWorktreeId;
+  if (!wt) return;
+  await runAction(async () => {
+    const result = await api.fetchSingleRepo(wt);
+    if (wt !== state.activeWorktreeId) return;
+    state.bannerNotice = result.summary;
+    await refreshActiveRepo();
+  });
 }
+
+defineExpose({
+  fetchCurrent,
+  openRepoPicker: () => { repoMenuOpen.value = true; },
+  openBranchPicker: () => { branchMenuOpen.value = true; },
+});
 
 const doPushTag = (name: string) => state.activeWorktreeId && runAction(async () => {
   const remote = (await api.listRemotes(state.activeWorktreeId!))[0]?.name ?? "origin";
@@ -211,39 +233,40 @@ const doDeleteTag = (name: string) => state.activeWorktreeId && runAction(async 
 <template>
   <header class="toolbar" :class="{ mac: isMac }">
     <div class="toolbar-left">
-      <UiTooltip text="Lightweight Git · 切换工作区总览" side="bottom">
+      <UiTooltip text="Lightweight Git · 切换工作区总览" :shortcut="shortcutHint('toggleOverview')" side="bottom">
         <button class="brand-btn" aria-label="Lightweight Git" @click="state.repositories.length > 0 && (state.viewMode = state.viewMode === 'overview' && state.activeWorktreeId ? 'single' : 'overview')">
           <Icons name="brand" :size="20" />
         </button>
       </UiTooltip>
 
-      <UiDropdown v-model:open="mainMenuOpen" align="start" :width="244" tooltip="主菜单" tooltip-side="bottom">
+      <UiDropdown v-model:open="mainMenuOpen" align="start" :width="310" tooltip="主菜单" tooltip-side="bottom">
         <template #trigger>
           <button class="icon-btn" :class="{ active: mainMenuOpen }" aria-label="主菜单">
             <Icons name="menu" :size="16" />
           </button>
         </template>
-        <DropdownMenuItem class="ui-menu-item" @select="openRepositoryDialog()"><span>打开仓库…</span></DropdownMenuItem>
-        <DropdownMenuItem class="ui-menu-item" @select="state.modal = { kind: 'initRepo' }"><span>初始化新仓库…</span></DropdownMenuItem>
-        <DropdownMenuItem class="ui-menu-item" @select="state.modal = { kind: 'cloneRepo' }"><span>克隆远程仓库…</span></DropdownMenuItem>
+        <DropdownMenuItem class="ui-menu-item" @select="openRepositoryDialog()"><span>打开仓库…</span><span class="ui-menu-shortcut">{{ shortcutHint('openRepository') }}</span></DropdownMenuItem>
+        <DropdownMenuItem class="ui-menu-item" @select="state.modal = { kind: 'initRepo' }"><span>初始化新仓库…</span><span class="ui-menu-shortcut">{{ shortcutHint('initRepo') }}</span></DropdownMenuItem>
+        <DropdownMenuItem class="ui-menu-item" @select="state.modal = { kind: 'cloneRepo' }"><span>克隆远程仓库…</span><span class="ui-menu-shortcut">{{ shortcutHint('cloneRepo') }}</span></DropdownMenuItem>
         <DropdownMenuSeparator class="ui-menu-sep" />
-        <DropdownMenuItem class="ui-menu-item" @select="openBlankDiffTab()"><span>空白 / 剪贴板文本对比</span></DropdownMenuItem>
+        <DropdownMenuItem class="ui-menu-item" @select="openBlankDiffTab()"><span>空白 / 剪贴板文本对比</span><span class="ui-menu-shortcut">{{ shortcutHint('blankDiff') }}</span></DropdownMenuItem>
         <template v-if="state.activeWorktreeId">
           <DropdownMenuItem class="ui-menu-item" @select="copyPatchToClipboard([])"><span>复制工作区补丁到剪贴板</span></DropdownMenuItem>
-          <DropdownMenuItem class="ui-menu-item" @select="state.modal = { kind: 'applyPatch' }"><span>应用补丁到工作区…</span></DropdownMenuItem>
-          <DropdownMenuItem class="ui-menu-item" @select="openGitHubPrModal('list')"><span>{{ t("pr.menuItem") }}</span></DropdownMenuItem>
+          <DropdownMenuItem class="ui-menu-item" @select="state.modal = { kind: 'applyPatch' }"><span>应用补丁到工作区…</span><span class="ui-menu-shortcut">{{ shortcutHint('applyPatch') }}</span></DropdownMenuItem>
+          <DropdownMenuItem class="ui-menu-item" @select="openGitHubPrModal('list')"><span>{{ t("pr.menuItem") }}</span><span class="ui-menu-shortcut">{{ shortcutHint('pullRequests') }}</span></DropdownMenuItem>
           <DropdownMenuItem class="ui-menu-item" @select="openRemoteReviewInBrowser()"><span>在浏览器中打开 PR / MR 对比页</span></DropdownMenuItem>
           <DropdownMenuSeparator class="ui-menu-sep" />
           <DropdownMenuItem class="ui-menu-item" @select="runAction(async () => { state.modal = { kind: 'remotes', remoteList: await api.listRemotes(state.activeWorktreeId!) }; })"><span>配置远程仓库…</span></DropdownMenuItem>
-          <DropdownMenuItem class="ui-menu-item" @select="openWorktreesModal('worktrees')"><span>Worktree 与特殊仓库管理…</span></DropdownMenuItem>
+          <DropdownMenuItem class="ui-menu-item" @select="openWorktreesModal('worktrees')"><span>Worktree 与特殊仓库管理…</span><span class="ui-menu-shortcut">{{ shortcutHint('worktrees') }}</span></DropdownMenuItem>
         </template>
         <DropdownMenuSeparator class="ui-menu-sep" />
         <DropdownMenuItem class="ui-menu-item" @select="state.modal = { kind: 'feedback' }"><span>{{ t("feedback.title") }}…</span></DropdownMenuItem>
-        <DropdownMenuItem class="ui-menu-item" @select="state.modal = { kind: 'settings' }"><span>设置…</span></DropdownMenuItem>
+        <DropdownMenuItem class="ui-menu-item" @select="state.modal = { kind: 'settings', settingsSection: 'shortcuts' }"><span>{{ t("settings.section.shortcuts") }}…</span><span class="ui-menu-shortcut">{{ shortcutHint('shortcuts') }}</span></DropdownMenuItem>
+        <DropdownMenuItem class="ui-menu-item" @select="state.modal = { kind: 'settings' }"><span>设置…</span><span class="ui-menu-shortcut">{{ shortcutHint('settings') }}</span></DropdownMenuItem>
       </UiDropdown>
 
       <!-- Repository Picker -->
-      <UiPopover v-model:open="repoMenuOpen" align="start" :width="344" @open-auto-focus="focusRepoSearch">
+      <UiPopover v-model:open="repoMenuOpen" align="start" :width="344" tooltip="切换仓库" :tooltip-shortcut="shortcutHint('repoPicker')" tooltip-side="bottom" @open-auto-focus="focusRepoSearch">
         <template #trigger>
           <button class="picker-pill" :class="{ open: repoMenuOpen }" aria-label="切换仓库">
             <span class="repo-avatar" :style="repoAvatarStyle(currentRepoName)">{{ repoInitial(currentRepoName) }}</span>
@@ -254,14 +277,14 @@ const doDeleteTag = (name: string) => state.activeWorktreeId && runAction(async 
 
         <div class="popover-search">
           <Icons name="search" :size="13" class="search-ico" />
-          <input ref="repoSearchInputRef" v-model="repoFilter" class="popover-search-input" placeholder="筛选仓库…" />
+          <input ref="repoSearchInputRef" v-model="repoFilter" class="popover-search-input" placeholder="筛选仓库…" @keydown="navigatePicker" />
         </div>
         <button v-if="state.repositories.length > 0" class="popover-item strong" @click="closeMenus(); state.viewMode = 'overview'">
           <span>全部仓库 ({{ state.repositories.length }})</span>
           <span class="muted">工作区总览</span>
         </button>
         <div class="popover-divider" />
-        <div class="popover-scroll">
+        <div class="popover-scroll" @keydown="navigatePicker">
           <template v-for="(grp, gIdx) in [{ label: '收藏', list: favoriteRepos, fav: true }, { label: '最近', list: recentRepos, fav: false }]" :key="gIdx">
             <template v-if="grp.list.length > 0 || !grp.fav">
               <div class="group-label">{{ grp.label }}</div>
@@ -298,7 +321,7 @@ const doDeleteTag = (name: string) => state.activeWorktreeId && runAction(async 
       </UiPopover>
 
       <!-- Branch Picker -->
-      <UiPopover v-if="state.activeWorktreeId" v-model:open="branchMenuOpen" align="start" :width="416" @open-auto-focus="focusBranchSearch">
+      <UiPopover v-if="state.activeWorktreeId" v-model:open="branchMenuOpen" align="start" :width="416" tooltip="切换分支或标签" :tooltip-shortcut="state.viewMode === 'single' ? shortcutHint('branchPicker') : undefined" tooltip-side="bottom" @open-auto-focus="focusBranchSearch">
         <template #trigger>
           <button class="picker-pill" :class="{ open: branchMenuOpen }" aria-label="切换分支或标签">
             <Icons name="branch" :size="14" class="branch-ico" />
@@ -313,10 +336,10 @@ const doDeleteTag = (name: string) => state.activeWorktreeId && runAction(async 
 
         <div class="popover-search">
           <Icons name="search" :size="13" class="search-ico" />
-          <input ref="branchSearchInputRef" v-model="branchFilter" class="popover-search-input" placeholder="搜索分支或标签…" />
+          <input ref="branchSearchInputRef" v-model="branchFilter" class="popover-search-input" placeholder="搜索分支或标签…" @keydown="navigatePicker" />
         </div>
         <div class="popover-actions">
-          <button class="btn btn-primary" @click="closeMenus(); state.modal = { kind: 'newBranch', branchStartPoint: null }">+ 新建分支…</button>
+          <button class="btn btn-primary" @click="closeMenus(); state.modal = { kind: 'newBranch', branchStartPoint: null }" :title="shortcutHint('newBranch')">+ 新建分支…</button>
           <UiTooltip text="复制当前分支名" side="bottom">
             <button class="icon-btn" aria-label="复制当前分支名" @click="copyCurrentBranchName">
               <Icons name="copy" :size="14" />
@@ -328,7 +351,7 @@ const doDeleteTag = (name: string) => state.activeWorktreeId && runAction(async 
             </button>
           </UiTooltip>
         </div>
-        <div class="popover-scroll">
+        <div class="popover-scroll" @keydown="navigatePicker">
           <div class="group-label">本地分支</div>
           <template v-for="grp in groupedLocalBranches" :key="`loc:${grp.prefix}`">
             <div v-if="grp.prefix" class="subgroup-label">{{ grp.prefix }}/</div>
@@ -393,22 +416,22 @@ const doDeleteTag = (name: string) => state.activeWorktreeId && runAction(async 
 
       <!-- Icon-only VCS Actions matching Rebased MainToolbar -->
       <template v-if="state.activeWorktreeId">
-        <UiTooltip text="获取远程更新 (Fetch)" side="bottom">
-          <button class="icon-btn" aria-label="获取远程更新" @click="runAction(async () => { state.bannerNotice = (await api.fetchSingleRepo(state.activeWorktreeId!)).summary; await refreshActiveRepo(); })">
+        <UiTooltip text="获取远程更新 (Fetch)" :shortcut="state.viewMode === 'single' ? shortcutHint('fetch') : undefined" side="bottom">
+          <button class="icon-btn" aria-label="获取远程更新" @click="fetchCurrent">
             <Icons name="fetch" :size="16" />
           </button>
         </UiTooltip>
-        <UiTooltip text="更新当前分支（仅快进）" shortcut="Ctrl+T" side="bottom">
+        <UiTooltip text="更新当前分支（仅快进）" :shortcut="state.viewMode === 'single' ? shortcutHint('updateFf') : undefined" side="bottom">
           <button class="icon-btn" aria-label="更新当前分支" @click="openUpdateFfPreview">
             <Icons name="update" :size="16" />
           </button>
         </UiTooltip>
-        <UiTooltip text="推送 (Push)" shortcut="Ctrl+Shift+K" side="bottom">
+        <UiTooltip text="推送 (Push)" :shortcut="state.viewMode === 'single' ? shortcutHint('pushPreview') : undefined" side="bottom">
           <button class="icon-btn" aria-label="推送" @click="openPushPreview()">
             <Icons name="push" :size="16" />
           </button>
         </UiTooltip>
-        <UiTooltip :text="t('pr.toolbarTooltip')" side="bottom">
+        <UiTooltip :text="t('pr.toolbarTooltip')" :shortcut="state.viewMode === 'single' ? shortcutHint('pullRequests') : undefined" side="bottom">
           <button class="icon-btn" :aria-label="t('pr.toolbarTooltip')" @click="openGitHubPrModal('list')">
             <Icons name="pull-request" :size="16" />
           </button>
@@ -425,8 +448,8 @@ const doDeleteTag = (name: string) => state.activeWorktreeId && runAction(async 
     <div class="toolbar-drag-spacer" data-tauri-drag-region @dblclick="toggleMaximizeWindow" />
 
     <div class="toolbar-right">
-      <UiTooltip v-if="state.activeWorktreeId && state.viewMode === 'single'" text="搜索" shortcut="Ctrl+F" side="bottom">
-        <button class="icon-btn" aria-label="搜索" @click="triggerSearch">
+      <UiTooltip v-if="state.activeWorktreeId && state.viewMode === 'single'" text="搜索" :shortcut="shortcutHint('search')" side="bottom">
+        <button class="icon-btn" aria-label="搜索" @click="emit('search')">
           <Icons name="search" :size="16" />
         </button>
       </UiTooltip>
@@ -440,7 +463,7 @@ const doDeleteTag = (name: string) => state.activeWorktreeId && runAction(async 
           <Icons name="feedback" :size="16" />
         </button>
       </UiTooltip>
-      <UiTooltip text="设置" side="bottom">
+      <UiTooltip text="设置" :shortcut="shortcutHint('settings')" side="bottom">
         <button class="icon-btn" aria-label="设置" @click="state.modal = { kind: 'settings' }">
           <Icons name="settings" :size="16" />
         </button>

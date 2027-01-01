@@ -12,6 +12,7 @@ import {
   quickStashSilently, refreshActiveRepo, setError, state,
 } from "../stores/appStore";
 import { buildCompactFileTree, collectFolderKeys, flattenFileTree } from "../utils/fileTree";
+import { isPlainKey } from "../utils/shortcutKeys";
 import { markOverlayDismissed } from "../utils/overlayGuard";
 import { formatStashDisplay } from "../utils/stashFormat";
 import FileIcon from "./FileIcon.vue";
@@ -325,6 +326,7 @@ function onPatchContextCapture(event: MouseEvent) {
 }
 
 function handlePatchKeyDown(event: KeyboardEvent, idx: number) {
+  if (!isPlainKey(event)) return;
   if (event.key === "ArrowDown" || event.key === "ArrowUp") {
     const delta = event.key === "ArrowDown" ? 1 : -1;
     if (props.mode === "stash") {
@@ -348,6 +350,7 @@ function handlePatchKeyDown(event: KeyboardEvent, idx: number) {
 }
 
 function handleFileKeyDown(event: KeyboardEvent, file: PatchTreeFile, rowIndex: number) {
+  if (!isPlainKey(event)) return;
   if (event.key === "Enter") {
     event.preventDefault();
     void openPatchFileDiff(file);

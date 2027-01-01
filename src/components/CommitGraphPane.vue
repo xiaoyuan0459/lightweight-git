@@ -13,6 +13,8 @@ import {
   refreshCherryPickedHighlights, reloadLog, reloadLogTab, selectCommit, setError,
   state, uncommitLatest, type OpenLogTab,
 } from "../stores/appStore";
+import { shortcutHint } from "../composables/useShortcuts";
+import { isPlainKey } from "../utils/shortcutKeys";
 import { markOverlayDismissed } from "../utils/overlayGuard";
 import { LOG_ROW_HEIGHT as ROW_HEIGHT } from "../utils/workspaceState";
 import BranchContextMenu, { type BranchContextTarget } from "./BranchContextMenu.vue";
@@ -100,8 +102,24 @@ watch(() => [activeFilterObj.value.text, activeFilterObj.value.matchCase, active
 
 const isThisTabActive = () => (props.logTab ? state.activeCenterTabId === props.logTab.id : state.activeCenterTabId === "log");
 
-watch(() => state.triggerFocusSearchTick, () => { if (isThisTabActive()) void nextTick(() => searchInputRef.value?.focus()); });
-watch(() => state.triggerGoToRefTick, () => { if (isThisTabActive()) { goToRefOpen.value = true; void nextTick(() => goToRefInputRef.value?.focus()); } });
+function focusSearch(locate = false) {
+  if (locate) goToRefOpen.value = true;
+  void nextTick(() => (locate ? goToRefInputRef : searchInputRef).value?.focus());
+}
+
+function dismissLocator() {
+  if (!goToRefOpen.value) return false;
+  goToRefOpen.value = false;
+  return true;
+}
+
+function focusRow() {
+  const list = scrollContainerRef.value;
+  const row = list?.querySelector<HTMLElement>(".commit-row.selected") ?? list?.querySelector<HTMLElement>(".commit-row");
+  (row ?? searchInputRef.value)?.focus();
+}
+
+defineExpose({ focusSearch, dismissLocator, focusRow });
 
 watch(() => state.logScrollRestoreTick, () => {
   if (props.logTab) return;
@@ -487,6 +505,12 @@ function formatTime(ts: number): string {
 }
 
 function onRowKeyDown(event: KeyboardEvent, absIdx: number) {
+  if (!isPlainKey(event)) return;
+  if (event.key === "Enter") {
+    event.preventDefault();
+    if (!event.repeat) void selectCommit(activeCommits.value[absIdx].oid, 0);
+    return;
+  }
   const nextIdx = event.key === "ArrowDown" ? absIdx + 1 : event.key === "ArrowUp" ? absIdx - 1 : -1;
   if (nextIdx < 0 || nextIdx >= activeCommits.value.length) return;
   event.preventDefault();
@@ -548,7 +572,7 @@ async function jumpToRelated(commit: CommitRow, dir: "parent" | "child") {
   <section class="log-pane">
     <div class="log-body">
       <!-- Collapsible Branches Strip / Sidebar -->
-      <UiTooltip v-if="!state.branchesSidebarOpen" text="展开分支侧栏" side="right">
+      <UiTooltip v-if="!state.branchesSidebarOpen" text="展开分支侧栏" :shortcut="shortcutHint('toggleBranches')" side="right">
         <div class="branches-collapsed" aria-label="展开分支侧栏" @click="state.branchesSidebarOpen = true">
           <Icons name="chevron-right" :size="12" class="branches-chev" />
           <span class="branches-vertical">分支</span>
@@ -557,7 +581,7 @@ async function jumpToRelated(commit: CommitRow, dir: "parent" | "child") {
       <aside v-else class="branches-sidebar">
         <div class="branches-head">
           <span class="strong">分支</span>
-          <UiTooltip text="收起分支侧栏" side="bottom">
+          <UiTooltip text="收起分支侧栏" :shortcut="shortcutHint('toggleBranches')" side="bottom">
             <button class="icon-btn sm" aria-label="收起分支侧栏" @click="state.branchesSidebarOpen = false">
               <Icons name="close" :size="12" />
             </button>
@@ -624,7 +648,7 @@ async function jumpToRelated(commit: CommitRow, dir: "parent" | "child") {
         <div class="filter-bar">
           <div class="search-wrap">
             <Icons name="search" :size="13" class="search-ico" />
-            <input ref="searchInputRef" v-model="textFilter" class="filter-input" placeholder="搜索文本或哈希" @keyup.enter="applyFilters" />
+            <input ref="searchInputRef" v-model="textFilter" class="filter-input" placeholder="搜索文本或哈希" :title="shortcutHint('search')" @keyup.enter="applyFilters" />
             <UiTooltip v-if="textFilter" text="清空搜索" side="bottom">
               <button class="inline-x" aria-label="清空" @click="textFilter = ''; applyFilters()">
                 <Icons name="close" :size="11" />
@@ -745,12 +769,12 @@ async function jumpToRelated(commit: CommitRow, dir: "parent" | "child") {
           </div>
 
           <div class="filter-tools-right">
-            <UiTooltip text="定位提交或分支" shortcut="Ctrl+G" side="bottom">
-              <button class="icon-btn sm" :class="{ active: goToRefOpen }" aria-label="定位提交或分支" @click="goToRefOpen = !goToRefOpen">
+            <UiTooltip text="定位提交或分支" :shortcut="shortcutHint('goToRef')" side="bottom">
+              <button class="icon-btn sm" :class="{ active: goToRefOpen }" aria-label="定位提交或分支" @click="goToRefOpen ? dismissLocator() : focusSearch(true)">
                 <Icons name="locate" :size="14" />
               </button>
             </UiTooltip>
-            <UiTooltip text="刷新日志" side="bottom">
+            <UiTooltip text="刷新日志" :shortcut="shortcutHint('refresh')" side="bottom">
               <button class="icon-btn sm" aria-label="刷新日志" @click="doReload()">
                 <Icons name="refresh" :size="14" />
               </button>

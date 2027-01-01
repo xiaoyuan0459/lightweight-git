@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { focusRepository, openRepositoryDialog, state } from "../stores/appStore";
+import { shortcutHint, shortcutLabel } from "../composables/useShortcuts";
 import Icons from "./Icons.vue";
 
 function initialOf(name: string): string {
@@ -42,10 +43,9 @@ function initialOf(name: string): string {
       </div>
 
       <div class="shortcut-hints">
-        <span class="hint-chip"><kbd>Ctrl+K</kbd> 提交</span>
-        <span class="hint-chip"><kbd>Ctrl+F</kbd> 搜索日志</span>
-        <span class="hint-chip"><kbd>Ctrl+T</kbd> 更新</span>
-        <span class="hint-chip"><kbd>Ctrl+Shift+K</kbd> 推送</span>
+        <span v-for="id in (['openRepository', 'cloneRepo', 'initRepo', 'shortcuts'] as const)" :key="id" class="hint-chip">
+          <kbd>{{ shortcutHint(id) }}</kbd> {{ shortcutLabel(id) }}
+        </span>
       </div>
     </div>
   </div>

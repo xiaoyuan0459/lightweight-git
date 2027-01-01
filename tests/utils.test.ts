@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { reformatCommitMessage } from "../src/utils/commitFormat.ts";
-import { isCommitPreviewShortcut } from "../src/utils/commitShortcut.ts";
+import { canRecordCombo, displayCombo, formatCombo, isPlainKey } from "../src/utils/shortcutKeys.ts";
 import { buildCompactFileTree, collectFolderKeys, flattenFileTree } from "../src/utils/fileTree.ts";
 import { applyHighlightRanges, computeIntralineDiff } from "../src/utils/intralineDiff.ts";
 import { markOverlayDismissed, wasOverlayJustDismissed } from "../src/utils/overlayGuard.ts";
@@ -15,17 +15,31 @@ import {
   shouldFlushDraftBeforeBranchChange,
 } from "../src/utils/workspaceState.ts";
 
-test("commit preview ignores text input, IME conversion and key repeats", () => {
-  const enter = { key: "Enter", keyCode: 13, ctrlKey: false, metaKey: false, isComposing: false, repeat: false };
-  assert.equal(isCommitPreviewShortcut(enter, false), false);
-  for (const key of ["ctrlKey", "metaKey"]) {
-    const shortcut = { ...enter, [key]: true };
-    assert.equal(isCommitPreviewShortcut(shortcut, false), true);
-    assert.equal(isCommitPreviewShortcut(shortcut, true), false);
-    for (const change of [{ key: " " }, { keyCode: 229 }, { isComposing: true }, { repeat: true }]) {
-      assert.equal(isCommitPreviewShortcut({ ...shortcut, ...change }, false), false);
-    }
+test("shortcut recording preserves modifiers, ignores IME and keeps common editing keys free", () => {
+  const enter = { key: "Enter", keyCode: 13, isComposing: false } as KeyboardEvent;
+  assert.equal(isPlainKey(enter), true);
+  assert.equal(formatCombo({ ...enter, ctrlKey: true, shiftKey: true }), "Ctrl+Shift+Enter");
+  for (const change of [{ key: "Control" }, { keyCode: 229 }, { isComposing: true }, { getModifierState: () => true }]) {
+    assert.equal(formatCombo({ ...enter, ctrlKey: true, ...change }), "");
   }
+  for (const change of [{ ctrlKey: true }, { defaultPrevented: true }, { metaKey: true }, { isComposing: true }, { keyCode: 229 }]) {
+    assert.equal(isPlainKey({ ...enter, ...change }), false);
+  }
+  for (const key of ["a", "Shift+K", "Escape", "Ctrl+Escape", "Alt+F4", "Meta+Q", "Ctrl+V", "Meta+Shift+Z", "Tab"]) {
+    assert.equal(canRecordCombo(key), false, key);
+  }
+  for (const key of ["Ctrl+Shift+Enter", "Ctrl+Tab", "F1", "Shift+F7", "Alt+M", "Meta+,"]) {
+    assert.equal(canRecordCombo(key), true, key);
+  }
+});
+
+test("macOS Option and shifted digits map back to the shortcut key", () => {
+  assert.equal(formatCombo({ altKey: true, key: "µ", code: "KeyM" } as KeyboardEvent), "Alt+M");
+  assert.equal(formatCombo({ altKey: true, key: "Dead", code: "KeyU" } as KeyboardEvent), "Alt+U");
+  assert.equal(formatCombo({ altKey: true, key: "º", code: "Digit0" } as KeyboardEvent), "Alt+0");
+  assert.equal(formatCombo({ ctrlKey: true, shiftKey: true, key: "!", code: "Digit1" } as KeyboardEvent), "Ctrl+Shift+1");
+  assert.equal(displayCombo("Meta+Alt+D", true), "Cmd+Option+D");
+  assert.equal(displayCombo("Alt+Shift+ArrowLeft", false), "Alt+Shift+←");
 });
 
 test("tokenizeLine classifies Rust keywords, types, functions, strings, numbers, and comments", () => {

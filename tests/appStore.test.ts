@@ -25,6 +25,9 @@ mockIPC(() => null, { shouldMockEvents: true });
 const store = await import("../src/stores/appStore.ts");
 const { api } = await import("../src/api/tauri.ts");
 const { authPrompt, submitGitAuth, cancelGitAuth } = await import("../src/api/authPrompt.ts");
+const { SHORTCUT_DEFINITIONS, handleShortcut, isMac, resolveBindings, shortcutHint, shortcutLabel } = await import("../src/composables/useShortcuts.ts");
+const { canRecordCombo } = await import("../src/utils/shortcutKeys.ts");
+const { vaultPrompt } = await import("../src/api/vaultPrompt.ts");
 const { MAX_LOADED_LOG_COMMITS } = await import("../src/utils/workspaceState.ts");
 
 function makeRepoOverview(worktreeId: string, isActive = false, branchHead = "main") {
@@ -213,7 +216,10 @@ function makeDiag() {
 
 function resetStoreState() {
   store.clearDraftDirty();
+  store.state.settings.keybindings = {};
   Object.assign(store.state, {
+    leftPaneOpen: true,
+    leftSubTab: "changes",
     tauriAvailable: true,
     loadingWorkspace: false,
     repositories: [],
@@ -324,13 +330,200 @@ test("changing commit mode and cancelling amend preserve the draft without Git w
   assert.deepEqual(calls.filter(cmd => !allowed.has(cmd)), []);
 });
 
-test("default shortcut names and bindings are unique on both platforms", async () => {
-  const { SHORTCUT_DEFINITIONS } = await import("../src/composables/useShortcuts.ts");
+test("default shortcut names and bindings are unique on both platforms", () => {
+  for (const def of SHORTCUT_DEFINITIONS) {
+    assert.ok(canRecordCombo(def.defaultWin), def.id);
+    assert.ok(canRecordCombo(def.defaultMac), def.id);
+    assert.ok(!shortcutLabel(def.id).startsWith("shortcuts."), def.id);
+  }
   for (const key of ["id", "defaultWin", "defaultMac"] as const) {
     const entries = SHORTCUT_DEFINITIONS.map(def => def[key].trim().toLowerCase());
     assert.ok(entries.every(Boolean));
     assert.equal(new Set(entries).size, entries.length, key);
   }
+});
+
+function shortcutPress(key: string, options: Partial<KeyboardEvent> = {}, element?: string) {
+  const target = element && {
+    tagName: element.split(".")[0],
+    classList: { contains: (name: string) => element.endsWith("." + name) },
+    isContentEditable: element === "editor",
+    closest: (selector: string) => selector.includes(".cm-editor") && element === "CodeMirror",
+  };
+  const called: string[] = [];
+  const actions = Object.fromEntries(SHORTCUT_DEFINITIONS.map(({ id }) => [id, () => { called.push(id); }]));
+  let prevented = false;
+  const event = { key, target, preventDefault: () => { prevented = true; }, ...options } as KeyboardEvent;
+  handleShortcut(event, actions as Parameters<typeof handleShortcut>[1], () => { called.push("escape"); return true; });
+  return { called, prevented };
+}
+
+function singleWorkspace() {
+  store.state.repositories = [makeRepoOverview("wt1", true)];
+  store.state.activeWorktreeId = "wt1";
+}
+
+function activateDiff() {
+  store.state.centerTabs = [{
+    id: "diff-1", tabKind: "diff", title: "a", source: "changes",
+    target: { kind: "worktreeVsHead", path: "a" }, loading: false, diff: null, error: null,
+  }];
+  store.state.activeCenterTabId = "diff-1";
+}
+
+function pressCombo(combo: string, extra: Partial<KeyboardEvent> = {}) {
+  const parts = combo.split("+");
+  const key = parts.pop()!;
+  return shortcutPress(key.length === 1 ? key.toLowerCase() : key, {
+    ctrlKey: parts.includes("Ctrl"), metaKey: parts.includes("Meta"),
+    altKey: parts.includes("Alt"), shiftKey: parts.includes("Shift"), ...extra,
+  });
+}
+
+for (const platform of ["defaultWin", "defaultMac"] as const) {
+  test(`every ${platform} binding dispatches once, with no repeat or modal fallthrough`, t => {
+    singleWorkspace();
+    store.state.commitModeOverrides.wt1 = "stage";
+    t.after(() => { delete store.state.commitModeOverrides.wt1; });
+    activateDiff();
+    store.state.settings.keybindings = Object.fromEntries(SHORTCUT_DEFINITIONS.map(d => [d.id, d[platform]]));
+    for (const def of SHORTCUT_DEFINITIONS) {
+      const combo = def[platform];
+      assert.deepEqual(pressCombo(combo), { called: [def.id], prevented: true }, combo);
+      assert.deepEqual(pressCombo(combo, { repeat: true }), { called: [], prevented: true }, combo);
+      assert.deepEqual(pressCombo(combo, { isComposing: true }), { called: [], prevented: false }, combo);
+      assert.deepEqual(pressCombo(combo, { defaultPrevented: true }).called, [], combo);
+    }
+    store.state.modal = { kind: "operationPreview" };
+    for (const def of SHORTCUT_DEFINITIONS) {
+      assert.deepEqual(pressCombo(def[platform]).called, [], def.id);
+    }
+  });
+}
+
+test("overview shortcuts only expose workspace operations and never use a hidden diff or index", t => {
+  singleWorkspace();
+  store.state.commitModeOverrides.wt1 = "stage";
+  t.after(() => { delete store.state.commitModeOverrides.wt1; });
+  activateDiff();
+  store.state.viewMode = "overview";
+  const allowed = new Set([
+    "openRepository", "initRepo", "cloneRepo", "settings", "shortcuts", "toggleConsole", "repoPicker",
+    "toggleOverview", "refresh", "fetch", "focusCommit", "pushPreview", "branchPicker",
+  ]);
+  for (const def of SHORTCUT_DEFINITIONS) {
+    const combo = isMac ? def.defaultMac : def.defaultWin;
+    assert.deepEqual(pressCombo(combo).called, allowed.has(def.id) ? [def.id] : [], def.id);
+  }
+});
+
+test("rebinding Enter and hunk navigation updates hints and disables old keys until reset", () => {
+  singleWorkspace();
+  const composer = "TEXTAREA.commit-textarea";
+  const other = isMac ? "Ctrl" : "Meta";
+  store.state.settings.keybindings = { commitPushPreview: `${other}+Enter`, nextHunk: "F8" };
+  assert.deepEqual(shortcutPress("Enter", { ctrlKey: isMac, metaKey: !isMac }, composer).called, ["commitPushPreview"]);
+  assert.deepEqual(shortcutPress("Enter", { ctrlKey: !isMac, metaKey: isMac }, composer).called, ["commitPreview"]);
+  assert.equal(shortcutHint("nextHunk"), "F8");
+  assert.deepEqual(pressCombo("F8").called, []);
+  activateDiff();
+  assert.deepEqual(pressCombo("F8").called, ["nextHunk"]);
+  assert.deepEqual(pressCombo("F7").called, []);
+  store.state.settings.keybindings = {};
+  assert.equal(shortcutHint("nextHunk"), "F7");
+  assert.deepEqual(pressCombo("F8").called, []);
+  assert.deepEqual(pressCombo("F7").called, ["nextHunk"]);
+  assert.deepEqual(shortcutPress("Enter", { ctrlKey: isMac, metaKey: !isMac }, composer).called, ["commitPreview"]);
+});
+
+test("shortcut scopes do not dispatch hidden workspace, changes, index or diff actions", () => {
+  const ctrl = isMac ? { metaKey: true } : { ctrlKey: true };
+  assert.deepEqual(shortcutPress("F1").called, ["shortcuts"]);
+  assert.deepEqual(shortcutPress("o", ctrl).called, ["openRepository"]);
+  assert.deepEqual(shortcutPress("k", ctrl).called, []);
+  singleWorkspace();
+  assert.deepEqual(shortcutPress("t", ctrl).called, ["updateFf"]);
+  store.state.viewMode = "overview";
+  assert.deepEqual(shortcutPress("t", ctrl).called, []);
+  assert.deepEqual(shortcutPress("F5").called, ["refresh"]);
+  store.state.viewMode = "single";
+  store.state.leftSubTab = "stash";
+  assert.deepEqual(shortcutPress("Enter", ctrl).called, []);
+  assert.deepEqual(shortcutPress("k", ctrl).called, ["focusCommit"]);
+  store.state.leftSubTab = "changes";
+  assert.deepEqual(shortcutPress("s", { altKey: true }).called, []);
+  store.state.commitModeOverrides.wt1 = "stage";
+  try {
+    assert.deepEqual(shortcutPress("s", { altKey: true }).called, ["stageFile"]);
+    store.state.leftPaneOpen = false;
+    assert.deepEqual(shortcutPress("s", { altKey: true }).called, []);
+  } finally { delete store.state.commitModeOverrides.wt1; }
+  assert.deepEqual(shortcutPress("F7").called, []);
+  activateDiff();
+  assert.deepEqual(shortcutPress("F7", { shiftKey: true }).called, ["prevHunk"]);
+  assert.deepEqual(shortcutPress("F7", ctrl).called, []);
+  assert.deepEqual(shortcutPress("F3", {}, "INPUT.diff-search-input").called, ["nextMatch"]);
+});
+
+test("commit previews respect composer focus, IME, repeats and custom bindings", () => {
+  singleWorkspace();
+  const composer = "TEXTAREA.commit-textarea";
+  for (const chord of [{ ctrlKey: true }, { metaKey: true }]) {
+    assert.deepEqual(shortcutPress("Enter", chord, composer), { called: ["commitPreview"], prevented: true });
+    for (const change of [{ repeat: true }, { isComposing: true }, { keyCode: 229 }, { defaultPrevented: true }]) {
+      assert.deepEqual(shortcutPress("Enter", { ...chord, ...change }, composer).called, []);
+    }
+  }
+  assert.deepEqual(shortcutPress("Enter", {}, composer), { called: [], prevented: false });
+  assert.deepEqual(shortcutPress("Enter", { ctrlKey: !isMac, metaKey: isMac, shiftKey: true }, composer).called, ["commitPushPreview"]);
+  assert.deepEqual(shortcutPress("Enter", { ctrlKey: true, altKey: true }, composer).called, []);
+  store.state.settings.keybindings.commitPreview = "Ctrl+J";
+  assert.equal(shortcutHint("commitPreview"), "Ctrl+J");
+  assert.deepEqual(shortcutPress("Enter", { ctrlKey: true }, composer).called, []);
+  assert.deepEqual(shortcutPress("Enter", { metaKey: true }, composer).called, []);
+  assert.deepEqual(shortcutPress("j", { ctrlKey: true }, composer).called, ["commitPreview"]);
+});
+
+test("editing, menus and prompts take priority over application actions", () => {
+  singleWorkspace();
+  const ctrl = isMac ? { metaKey: true } : { ctrlKey: true };
+  for (const element of ["INPUT", "TEXTAREA", "SELECT", "editor", "CodeMirror"]) {
+    assert.deepEqual(shortcutPress("d", ctrl, element), { called: [], prevented: false });
+    assert.deepEqual(shortcutPress("k", { ...ctrl, shiftKey: true }, element).called, []);
+  }
+  assert.deepEqual(shortcutPress("F5", { repeat: true }), { called: [], prevented: true });
+  assert.deepEqual(shortcutPress("Escape", {}, "CodeMirror").called, []);
+  assert.deepEqual(shortcutPress("Escape", { defaultPrevented: true }).called, []);
+  assert.deepEqual(shortcutPress("Escape", { repeat: true }).called, []);
+  assert.deepEqual(shortcutPress("Escape").called, ["escape"]);
+  store.state.modal = { kind: "settings" };
+  assert.deepEqual(shortcutPress("F1").called, []);
+  assert.deepEqual(shortcutPress("Escape").called, []);
+  store.state.modal = { kind: "none" };
+  for (const prompt of [authPrompt, vaultPrompt]) {
+    prompt.open = true;
+    try { assert.deepEqual(shortcutPress("k", ctrl).called, []); }
+    finally { prompt.open = false; }
+  }
+  const oldDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { value: { querySelector: () => ({}) }, configurable: true });
+  try { assert.deepEqual(shortcutPress("k", ctrl).called, []); }
+  finally {
+    if (oldDocument) Object.defineProperty(globalThis, "document", oldDocument);
+    else Reflect.deleteProperty(globalThis, "document");
+  }
+});
+
+test("conflicting persisted bindings stay inactive until resolved", () => {
+  singleWorkspace();
+  const overrides = { search: "ctrl+D", pushPreview: "CTRL+d", openDiff: "Ctrl+D" };
+  const map = resolveBindings(overrides, false);
+  assert.deepEqual(map.conflicts, new Set(["search", "openDiff", "pushPreview"]));
+  assert.equal(resolveBindings({}, true).byId.get("openDiff"), "Meta+D");
+  store.state.settings.keybindings = overrides;
+  assert.deepEqual(shortcutPress("d", { ctrlKey: true }).called, []);
+  store.state.settings.keybindings = {};
+  assert.deepEqual(shortcutPress("d", { ctrlKey: !isMac, metaKey: isMac }).called, ["openDiff"]);
 });
 
 test("branch switch flushes active draft to previous branch and isolates editor per branch", async () => {

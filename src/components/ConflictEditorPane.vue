@@ -22,6 +22,11 @@ const hideReferenceSides = ref(false);
 const confirmSaveWithMarkers = ref(false);
 const editorRef = ref<InstanceType<typeof CodeMirrorConflictEditor> | null>(null);
 
+defineExpose({
+  focusSearch: () => editorRef.value?.openSearch(),
+  hasEdits: () => busy.value || Boolean(props.tab.sides && mergedText.value !== props.tab.sides.workingContent.replace(/\r\n?/g, "\n")),
+});
+
 const isPureCrlf = (text: string) => text.includes("\r\n") && !/(?:^|[^\r])\n/.test(text);
 
 watch(() => props.tab.sides, (sides) => {

@@ -2,7 +2,10 @@
 import { computed, ref, watch } from "vue";
 import { api } from "../api/tauri";
 import type { GpgConfig } from "../api/types";
-import { formatCombo, SHORTCUT_DEFINITIONS } from "../composables/useShortcuts";
+import {
+  bindings, defaultBinding, isMac, shortcutHint, shortcutLabel, SHORTCUT_DEFINITIONS, SHORTCUT_SCOPES, type ShortcutDefinition,
+} from "../composables/useShortcuts";
+import { canRecordCombo, displayCombo, formatCombo } from "../utils/shortcutKeys";
 import { applyTheme, effectiveCommitMode, extractMessage, refreshCherryPickedHighlights, setLocale, state, switchCommitMode, t } from "../stores/appStore";
 import AccountCredentialsSection from "./AccountCredentialsSection.vue";
 import GitHooksSection from "./GitHooksSection.vue";
@@ -76,48 +79,65 @@ async function toggleCherryPickSetting() {
   else state.cherryPickedOids = {};
 }
 
-const isMac = typeof navigator !== "undefined" && navigator.platform.toLowerCase().includes("mac");
-function activeShortcutValue(id: string): string {
-  const custom = state.settings.keybindings?.[id];
-  if (custom) return custom;
-  const def = SHORTCUT_DEFINITIONS.find((d) => d.id === id);
-  return def ? (isMac ? def.defaultMac : def.defaultWin) : "";
-}
-
-const shortcutConflicts = computed(() => {
-  const counts = new Map<string, string[]>();
-  for (const def of SHORTCUT_DEFINITIONS) {
-    const val = activeShortcutValue(def.id).toLowerCase();
-    if (!val) continue;
-    const list = counts.get(val);
-    if (list) list.push(def.id); else counts.set(val, [def.id]);
-  }
-  const out = new Set<string>();
-  for (const ids of counts.values()) if (ids.length > 1) for (const id of ids) out.add(id);
-  return out;
+const shortcutFilter = ref("");
+const shortcutError = ref("");
+const savingShortcut = ref(false);
+const shortcutGroups = computed(() => {
+  const query = shortcutFilter.value.trim().toLowerCase();
+  const matches = SHORTCUT_DEFINITIONS.filter(row => !query ||
+    [shortcutLabel(row.id), shortcutHint(row.id), defaultBinding(row)].some(text => text.toLowerCase().includes(query)));
+  return SHORTCUT_SCOPES.map(scope => ({
+    title: t(`shortcuts.${scope}`),
+    rows: matches.filter(row => row.scope === scope),
+  })).filter(group => group.rows.length);
 });
 
-async function onCaptureKey(event: KeyboardEvent, id: string) {
+async function setShortcut(row?: ShortcutDefinition, combo?: string) {
+  if (savingShortcut.value) return;
+  const next = row ? { ...state.settings.keybindings } : {};
+  if (row) {
+    const key = (combo ?? defaultBinding(row)).toLowerCase();
+    const taken = SHORTCUT_DEFINITIONS.find(other => other.id !== row.id &&
+      bindings.value.byId.get(other.id)?.toLowerCase() === key);
+    if (taken) {
+      shortcutError.value = t("shortcuts.taken", { action: shortcutLabel(taken.id) });
+      return;
+    }
+    if (combo && combo !== defaultBinding(row)) next[row.id] = combo;
+    else delete next[row.id];
+  }
+  capturingId.value = null;
+  shortcutError.value = "";
+  savingShortcut.value = true;
+  try {
+    if (state.tauriAvailable) await api.updateSettings({ ...state.settings, keybindings: next });
+    state.settings.keybindings = next;
+  } catch {
+    shortcutError.value = t("shortcuts.failed");
+  } finally {
+    savingShortcut.value = false;
+  }
+}
+
+function onCaptureKey(event: KeyboardEvent, row: ShortcutDefinition) {
+  if (event.key === "Tab" && !(event.ctrlKey || event.metaKey || event.altKey)) return;
   event.preventDefault();
   event.stopPropagation();
-  if (["Control", "Meta", "Alt", "Shift"].includes(event.key)) return;
+  if (event.repeat || event.isComposing || event.keyCode === 229) return;
+  const input = event.currentTarget as HTMLInputElement;
   if (event.key === "Escape") {
-    capturingId.value = null;
-    (event.target as HTMLInputElement | null)?.blur();
+    shortcutError.value = "";
+    input.blur();
     return;
   }
   const combo = formatCombo(event);
   if (!combo) return;
-  state.settings.keybindings = { ...(state.settings.keybindings ?? {}), [id]: combo };
-  capturingId.value = null;
-  (event.target as HTMLInputElement | null)?.blur();
-  await saveSettings();
-}
-
-async function resetShortcuts() {
-  state.settings.keybindings = {};
-  capturingId.value = null;
-  await saveSettings();
+  if (!canRecordCombo(combo)) {
+    shortcutError.value = t("shortcuts.reserved");
+    return;
+  }
+  void setShortcut(row, combo);
+  if (!shortcutError.value) input.blur();
 }
 
 const cacheClearing = ref(false);
@@ -251,25 +271,39 @@ async function clearWorkspaceCaches() {
         </template>
 
         <template v-else-if="activeSection === 'shortcuts'">
-          <div class="btn-row"><h4>快捷键设置</h4><button class="btn" @click="resetShortcuts">恢复默认</button></div>
-          <div v-if="shortcutConflicts.size > 0" class="err-box">检测到重复快捷键绑定，请修改冲突项以免按键被覆盖。</div>
-          <table class="keymap-table">
-            <thead><tr><th>动作</th><th>当前快捷键</th><th>默认 (Win / macOS)</th></tr></thead>
-            <tbody>
-              <tr v-for="row in SHORTCUT_DEFINITIONS" :key="row.id">
-                <td>{{ row.label }}</td>
+          <div class="btn-row">
+            <h4>{{ t("shortcuts.title") }}</h4>
+            <button class="btn" :disabled="savingShortcut" @click="setShortcut()">{{ t("shortcuts.reset") }}</button>
+          </div>
+          <input v-model="shortcutFilter" class="input" type="search" :placeholder="t('shortcuts.filter')" :aria-label="t('shortcuts.filter')" />
+          <div class="muted">{{ t("shortcuts.tips") }}</div>
+          <div v-if="shortcutError || bindings.conflicts.size" class="err-box key-error" role="alert">{{ shortcutError || t("shortcuts.conflicts") }}</div>
+          <div v-if="!shortcutGroups.length" class="muted">{{ t("shortcuts.empty") }}</div>
+          <table v-else class="keymap-table">
+            <thead><tr><th>{{ t("shortcuts.action") }}</th><th>{{ t("shortcuts.binding") }}</th><th>{{ t("shortcuts.default") }}</th></tr></thead>
+            <tbody v-for="group in shortcutGroups" :key="group.title">
+              <tr><th colspan="3" scope="rowgroup">{{ group.title }}</th></tr>
+              <tr v-for="row in group.rows" :key="row.id">
+                <td>{{ shortcutLabel(row.id) }}</td>
                 <td>
                   <input
                     readonly
                     class="input key-capture mono"
-                    :class="{ conflict: shortcutConflicts.has(row.id) }"
-                    :value="capturingId === row.id ? '请按下新组合键…' : activeShortcutValue(row.id)"
-                    @focus="capturingId = row.id"
+                    :disabled="savingShortcut"
+                    :aria-label="shortcutLabel(row.id)"
+                    :class="{ conflict: bindings.conflicts.has(row.id) }"
+                    :value="capturingId === row.id ? t('shortcuts.capture') : shortcutHint(row.id)"
+                    @focus="capturingId = row.id; shortcutError = ''"
                     @blur="capturingId = null"
-                    @keydown="onCaptureKey($event, row.id)"
+                    @keydown="onCaptureKey($event, row)"
                   />
                 </td>
-                <td class="muted mono">{{ row.defaultWin }} / {{ row.defaultMac }}</td>
+                <td class="muted mono">
+                  <div class="btn-row">
+                    <span>{{ displayCombo(defaultBinding(row), isMac) }}</span>
+                    <button v-if="state.settings.keybindings?.[row.id]" class="mini-action" :disabled="savingShortcut" @click="setShortcut(row)">{{ t("shortcuts.restore") }}</button>
+                  </div>
+                </td>
               </tr>
             </tbody>
           </table>
@@ -312,7 +346,10 @@ async function clearWorkspaceCaches() {
 .section-gap { margin-top: 8px !important; }
 .field-row { display: flex; align-items: center; gap: 8px; }
 .btn-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-.keymap-table { width: 100%; border-collapse: collapse; }
+.keymap-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.keymap-table tbody th { background: var(--bg-surface); color: var(--text-strong); }
+.keymap-table td:last-child { min-width: 164px; }
+.key-error { position: sticky; top: 0; z-index: 1; background: var(--bg-surface); }
 .keymap-table th, .keymap-table td { padding: 6px 8px; border-bottom: 1px solid var(--border-subtle); text-align: left; }
 .key-capture { width: 170px; cursor: pointer; }
 .key-capture.conflict { border-color: var(--status-danger); }

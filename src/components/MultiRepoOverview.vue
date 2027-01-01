@@ -5,6 +5,8 @@ import type { RepoOverviewItem } from "../api/types";
 import {
   focusRepository, openBatchFetchPreview, openBatchWritePreview, setError, state, toggleLiveWatchWithPrompt,
 } from "../stores/appStore";
+import { shortcutHint } from "../composables/useShortcuts";
+import { t } from "../i18n";
 import Icons from "./Icons.vue";
 import UiTooltip from "./ui/UiTooltip.vue";
 
@@ -124,6 +126,19 @@ async function batchLocalRefresh() {
   }
 }
 
+function reviewBatch(action: "checkout" | "commit" | "fetch" | "push") {
+  const ids = selectedBatchIds.value;
+  if (!ids.length) {
+    state.bannerNotice = t("shortcuts.selectRepos");
+    return;
+  }
+  if (action === "fetch") return openBatchFetchPreview(ids);
+  if (action === "push") return openBatchWritePreview("push", ids, {});
+  state.modal = { kind: "batchWrite", batchWriteMode: action, batchTargetIds: ids };
+}
+
+defineExpose({ batchLocalRefresh, reviewBatch });
+
 function statusPillLabel(item: RepoOverviewItem): string {
   if (item.record.snapshot && !item.record.snapshot.available) return "不可用";
   if (item.isActive) return "当前";
@@ -161,28 +176,28 @@ function statusPillLabel(item: RepoOverviewItem): string {
       <div class="ov-toolbar">
         <div class="ov-tools-left">
           <span class="muted selected-count">已选 {{ selectedBatchIds.length }}</span>
-          <UiTooltip text="批量本地刷新" side="bottom">
+          <UiTooltip text="批量本地刷新" :shortcut="shortcutHint('refresh')" side="bottom">
             <button class="icon-btn toolbar-icon" :disabled="batchRefreshing" aria-label="批量本地刷新" @click="batchLocalRefresh">
               <Icons name="refresh" :size="15" />
             </button>
           </UiTooltip>
-          <UiTooltip :text="selectedBatchIds.length > 0 ? `批量获取所选 ${selectedBatchIds.length} 个仓库` : '批量获取（请先勾选仓库）'" side="bottom">
-            <button class="icon-btn toolbar-icon primary" :disabled="selectedBatchIds.length === 0" aria-label="批量获取" @click="openBatchFetchPreview(selectedBatchIds)">
+          <UiTooltip :shortcut="shortcutHint('fetch')" :text="selectedBatchIds.length > 0 ? `批量获取所选 ${selectedBatchIds.length} 个仓库` : '批量获取（请先勾选仓库）'" side="bottom">
+            <button class="icon-btn toolbar-icon primary" :disabled="selectedBatchIds.length === 0" aria-label="批量获取" @click="reviewBatch('fetch')">
               <Icons name="fetch" :size="15" />
             </button>
           </UiTooltip>
-          <UiTooltip text="批量切换分支" side="bottom">
-            <button class="icon-btn toolbar-icon" :disabled="selectedBatchIds.length === 0" aria-label="批量切换分支" @click="state.modal = { kind: 'batchWrite', batchWriteMode: 'checkout', batchTargetIds: selectedBatchIds }">
+          <UiTooltip text="批量切换分支" :shortcut="shortcutHint('branchPicker')" side="bottom">
+            <button class="icon-btn toolbar-icon" :disabled="selectedBatchIds.length === 0" aria-label="批量切换分支" @click="reviewBatch('checkout')">
               <Icons name="branch" :size="15" />
             </button>
           </UiTooltip>
-          <UiTooltip text="批量提交" side="bottom">
-            <button class="icon-btn toolbar-icon" :disabled="selectedBatchIds.length === 0" aria-label="批量提交" @click="state.modal = { kind: 'batchWrite', batchWriteMode: 'commit', batchTargetIds: selectedBatchIds }">
+          <UiTooltip text="批量提交" :shortcut="shortcutHint('focusCommit')" side="bottom">
+            <button class="icon-btn toolbar-icon" :disabled="selectedBatchIds.length === 0" aria-label="批量提交" @click="reviewBatch('commit')">
               <Icons name="commit" :size="15" />
             </button>
           </UiTooltip>
-          <UiTooltip text="批量推送" side="bottom">
-            <button class="icon-btn toolbar-icon" :disabled="selectedBatchIds.length === 0" aria-label="批量推送" @click="openBatchWritePreview('push', selectedBatchIds, {})">
+          <UiTooltip text="批量推送" :shortcut="shortcutHint('pushPreview')" side="bottom">
+            <button class="icon-btn toolbar-icon" :disabled="selectedBatchIds.length === 0" aria-label="批量推送" @click="reviewBatch('push')">
               <Icons name="push" :size="15" />
             </button>
           </UiTooltip>

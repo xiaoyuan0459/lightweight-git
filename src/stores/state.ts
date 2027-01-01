@@ -116,7 +116,6 @@ export const state = reactive({
   operationLogs: [] as OperationLogRecord[], consoleOpen: false, comparison: null as RevisionComparison | null,
   selectedCommitOids: [] as string[], newCommitsAvailable: false, expandedOverviewDetails: {} as Record<string, SnapshotDetail>,
   diagnostics: null as DiagnosticsSnapshot | null, modal: { kind: "none" } as ModalState,
-  triggerFocusMessageTick: 0, triggerFocusSearchTick: 0, triggerGoToRefTick: 0, triggerDiffSearchTick: 0,
 });
 
 export const activeRepoItem = computed(() => state.repositories.find((r) => r.record.worktreeId === state.activeWorktreeId) ?? null);

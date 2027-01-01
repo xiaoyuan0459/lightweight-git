@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import { useVirtualizer } from "@tanstack/vue-virtual";
 import { DropdownMenuItem, DropdownMenuSeparator } from "reka-ui";
 import { api } from "../api/tauri";
@@ -14,6 +14,7 @@ import {
   closeDiffTab, effectiveCommitMode, openBlameTab, openBlockHistoryTab, openDiffTab,
   openFileHistoryTab, refreshActiveRepo, setError, stagedPaths, state, stepDiffFile, type OpenDiffTab,
 } from "../stores/appStore";
+import { shortcutHint } from "../composables/useShortcuts";
 import FileIcon from "./FileIcon.vue";
 import Icons from "./Icons.vue";
 import UiDropdown from "./ui/UiDropdown.vue";
@@ -48,10 +49,17 @@ function ensureSegCacheForCurrentDiff() {
 }
 
 watch(searchQuery, () => { activeMatchIdx.value = 0; });
-watch(() => state.triggerDiffSearchTick, () => {
+function focusSearch() {
   searchOpen.value = true;
   void nextTick(() => searchInputRef.value?.focus());
-});
+}
+
+function closeSearch() {
+  if (!searchOpen.value) return false;
+  searchOpen.value = false;
+  searchQuery.value = "";
+  return true;
+}
 
 const targetBadge = computed(() => ({
   worktreeVsHead: "HEAD ↔ 工作区",
@@ -378,7 +386,14 @@ function isActiveHit(rowIndex: number, side: "first" | "second" | "unified"): bo
   return Boolean(hit && hit.rowIndex === rowIndex && hit.side === side);
 }
 
+function onSearchEnter(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229 || event.ctrlKey || event.metaKey || event.altKey) return;
+  event.preventDefault();
+  jumpSearchMatch(event.shiftKey ? -1 : 1);
+}
+
 function jumpSearchMatch(delta: number) {
+  if (!searchOpen.value) return focusSearch();
   const hits = searchHits.value;
   if (hits.length === 0) return;
   activeMatchIdx.value = (activeMatchIdx.value + delta + hits.length) % hits.length;
@@ -402,18 +417,11 @@ function openSelectedBlockHistory() {
   void openBlockHistoryTab(props.tab.target.path, start, end, rev);
 }
 
-const onKeyDown = (event: KeyboardEvent) => {
-  if (state.modal.kind === "none" && event.key === "F7") {
-    event.preventDefault();
-    jumpHunk(event.shiftKey ? -1 : 1);
-  }
-};
-onMounted(() => {
-  window.addEventListener("keydown", onKeyDown);
-});
-onUnmounted(() => {
-  window.removeEventListener("keydown", onKeyDown);
-});
+function toggleView() {
+  viewMode.value = viewMode.value === "split" ? "unified" : "split";
+}
+
+defineExpose({ focusSearch, closeSearch, jumpHunk, jumpSearchMatch, toggleView });
 </script>
 
 <template>
@@ -440,25 +448,25 @@ onUnmounted(() => {
         <button v-if="canEditStageLines && totalSelectedStageLines > 0" class="mini-action primary-mini" @click="applyStageLinesSelection()">
           {{ tab.target.kind === "worktreeVsIndex" ? `+ 加入所选行 (${totalSelectedStageLines})` : `− 移出所选行 (${totalSelectedStageLines})` }}
         </button>
-        <UiTooltip text="上一个文件" shortcut="Alt+Shift+←" side="bottom">
+        <UiTooltip text="上一个文件" :shortcut="shortcutHint('prevDiffFile')" side="bottom">
           <button class="icon-btn sm" aria-label="上一个文件" @click="stepDiffFile(-1)"><Icons name="arrow-left" :size="14" /></button>
         </UiTooltip>
-        <UiTooltip text="下一个文件" shortcut="Alt+Shift+→" side="bottom">
+        <UiTooltip text="下一个文件" :shortcut="shortcutHint('nextDiffFile')" side="bottom">
           <button class="icon-btn sm" aria-label="下一个文件" @click="stepDiffFile(1)"><Icons name="arrow-right" :size="14" /></button>
         </UiTooltip>
         <span class="tool-sep" />
-        <UiTooltip text="上一个代码块" shortcut="Shift+F7" side="bottom">
+        <UiTooltip text="上一个代码块" :shortcut="shortcutHint('prevHunk')" side="bottom">
           <button class="icon-btn sm" aria-label="上一个代码块" @click="jumpHunk(-1)"><Icons name="arrow-up" :size="14" /></button>
         </UiTooltip>
-        <UiTooltip text="下一个代码块" shortcut="F7" side="bottom">
+        <UiTooltip text="下一个代码块" :shortcut="shortcutHint('nextHunk')" side="bottom">
           <button class="icon-btn sm" aria-label="下一个代码块" @click="jumpHunk(1)"><Icons name="arrow-down" :size="14" /></button>
         </UiTooltip>
         <span class="tool-sep" />
-        <UiTooltip text="在差异中搜索" shortcut="Ctrl+F" side="bottom">
-          <button class="icon-btn sm" :class="{ active: searchOpen }" aria-label="在差异中搜索" @click="searchOpen = !searchOpen"><Icons name="search" :size="14" /></button>
+        <UiTooltip text="在差异中搜索" :shortcut="shortcutHint('search')" side="bottom">
+          <button class="icon-btn sm" :class="{ active: searchOpen }" aria-label="在差异中搜索" @click="searchOpen ? closeSearch() : focusSearch()"><Icons name="search" :size="14" /></button>
         </UiTooltip>
-        <UiTooltip :text="viewMode === 'split' ? '切换到统一视图' : '切换到双栏对比'" side="bottom">
-          <button class="icon-btn sm" :class="{ active: viewMode === 'unified' }" :aria-label="viewMode === 'split' ? '切换到统一视图' : '切换到双栏对比'" @click="viewMode = viewMode === 'split' ? 'unified' : 'split'">
+        <UiTooltip :shortcut="shortcutHint('toggleDiffView')" :text="viewMode === 'split' ? '切换到统一视图' : '切换到双栏对比'" side="bottom">
+          <button class="icon-btn sm" :class="{ active: viewMode === 'unified' }" :aria-label="viewMode === 'split' ? '切换到统一视图' : '切换到双栏对比'" @click="toggleView">
             <Icons :name="viewMode === 'split' ? 'side-by-side' : 'unified'" :size="14" />
           </button>
         </UiTooltip>
@@ -468,13 +476,13 @@ onUnmounted(() => {
           </button>
         </UiTooltip>
 
-        <UiDropdown align="end" :width="224" tooltip="更多差异工具" tooltip-side="bottom">
+        <UiDropdown align="end" :width="290" tooltip="更多差异工具" tooltip-side="bottom">
           <template #trigger>
             <button class="icon-btn sm" aria-label="更多差异工具"><Icons name="more-v" :size="14" /></button>
           </template>
-          <DropdownMenuItem class="ui-menu-item" @select="openFileHistoryTab(tab.target.path)">查看文件历史</DropdownMenuItem>
+          <DropdownMenuItem class="ui-menu-item" @select="openFileHistoryTab(tab.target.path)">查看文件历史<span class="ui-menu-shortcut">{{ shortcutHint('fileHistory') }}</span></DropdownMenuItem>
           <DropdownMenuItem class="ui-menu-item" @select="blockHistOpen = !blockHistOpen">查看选区行历史 (-L)…</DropdownMenuItem>
-          <DropdownMenuItem class="ui-menu-item" @select="openBlameTab(tab.target.path, tab.target.kind === 'commitVsParent' ? tab.target.commitOid : null)">查看代码追溯 (Blame)</DropdownMenuItem>
+          <DropdownMenuItem class="ui-menu-item" @select="openBlameTab(tab.target.path, tab.target.kind === 'commitVsParent' ? tab.target.commitOid : null)">查看代码追溯 (Blame)<span class="ui-menu-shortcut">{{ shortcutHint('blame') }}</span></DropdownMenuItem>
           <template v-if="!tab.diff?.readOnly">
             <DropdownMenuSeparator class="ui-menu-sep" />
             <DropdownMenuItem class="ui-menu-item" @select="state.activeWorktreeId && api.revealInFileManager(state.activeWorktreeId, tab.target.path).catch(setError)">在文件管理器中显示</DropdownMenuItem>
@@ -491,23 +499,23 @@ onUnmounted(() => {
           </DropdownMenuItem>
         </UiDropdown>
 
-        <UiTooltip text="关闭差异标签" shortcut="Esc" side="bottom">
+        <UiTooltip text="关闭差异标签" :shortcut="shortcutHint('closeTab')" side="bottom">
           <button class="icon-btn sm" aria-label="关闭差异标签" @click="closeDiffTab(tab.id)"><Icons name="close" :size="14" /></button>
         </UiTooltip>
       </div>
     </div>
 
     <div v-if="searchOpen" class="diff-search-bar">
-      <input ref="searchInputRef" v-model="searchQuery" class="input diff-search-input" placeholder="在当前差异中搜索…" @keyup.enter="jumpSearchMatch(1)" />
+      <input ref="searchInputRef" v-model="searchQuery" class="input diff-search-input" placeholder="在当前差异中搜索…" @keydown.enter="onSearchEnter" />
       <span class="muted">{{ normSearch ? `${totalMatches > 0 ? activeMatchIdx + 1 : 0} / ${totalMatches}` : "输入关键词" }}</span>
-      <UiTooltip text="上一个" side="bottom">
+      <UiTooltip text="上一个" :shortcut="shortcutHint('prevMatch')" side="bottom">
         <button class="icon-btn sm" aria-label="上一个" @click="jumpSearchMatch(-1)"><Icons name="arrow-up" :size="13" /></button>
       </UiTooltip>
-      <UiTooltip text="下一个" side="bottom">
+      <UiTooltip text="下一个" :shortcut="shortcutHint('nextMatch')" side="bottom">
         <button class="icon-btn sm" aria-label="下一个" @click="jumpSearchMatch(1)"><Icons name="arrow-down" :size="13" /></button>
       </UiTooltip>
-      <UiTooltip text="关闭搜索" side="bottom">
-        <button class="icon-btn sm" aria-label="关闭搜索" @click="searchOpen = false; searchQuery = ''"><Icons name="close" :size="13" /></button>
+      <UiTooltip text="关闭搜索" shortcut="Esc" side="bottom">
+        <button class="icon-btn sm" aria-label="关闭搜索" @click="closeSearch"><Icons name="close" :size="13" /></button>
       </UiTooltip>
     </div>
 
